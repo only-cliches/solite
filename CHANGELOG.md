@@ -3,7 +3,7 @@
 User-facing changes are recorded here. Version 0.1.0 summarizes the repository
 history before this changelog was introduced; the repository has no release tags.
 
-## 0.2.0 (unreleased)
+## 0.2.0 Dec 10, 2026
 
 ### Added
 
@@ -20,9 +20,22 @@ history before this changelog was introduced; the repository has no release tags
 - Add the optional `bevy` feature with a 3D overlay plugin, input forwarding,
   state and event access, and a bounded overlay example.
 - Add `Instance::resize_with_scale_factor` for window DPI changes.
+- Add a README example showing how to embed a game font and use it in CSS.
+- Document runtime JSX/TSX and CSS imports, including scaffolded TypeScript
+  editor support.
+- Add crates.io CLI installation and UI scaffolding steps to the README Quickstart.
+- Add a standalone README for the `solite-build` crate and its CLI.
+- Explain in the README that Solite includes its own Rust-based JSX/TSX
+  compiler and bundler.
 
 ### Changed
 
+- Set the core crate's minimum Rust version to 1.87 to match wgpu 30; `solite-build` requires Rust 1.95.
+- Set `solite-build` to version 0.2.0 alongside Solite's upcoming crates.io
+  release.
+- Vendor Solid's JSX compiler core in `solite-build` to remove its Git dependency for crates.io releases.
+- Enable the `solite-build` CLI by default for simpler installation; library
+  dependencies can disable default features.
 - Rewrite the README around embedding a game HUD, including transparent
   compositing, custom fonts, and measured release binary growth with and
   without the JSX compiler.

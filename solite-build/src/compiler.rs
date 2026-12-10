@@ -212,7 +212,7 @@ fn format_diagnostics(label: &str, diagnostics: Vec<oxc_diagnostics::OxcDiagnost
 }
 
 fn transform_jsx_source(path: &Path, source: &str) -> Result<String, CompileError> {
-    use solidjs_compiler::{CompileOptions, Generate, compile};
+    use crate::solidjs_compiler::{CompileOptions, Generate, compile};
 
     let options = CompileOptions {
         filename: Some(path.to_string_lossy().into_owned()),

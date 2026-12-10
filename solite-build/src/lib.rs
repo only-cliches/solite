@@ -8,6 +8,8 @@
 //! keep using `solite::compile_component_source`, `solite::bundle`, etc.
 
 mod compiler;
+#[path = "vendor_solidjs_compiler/mod.rs"]
+mod solidjs_compiler;
 
 pub mod bundle;
 pub mod workflow;

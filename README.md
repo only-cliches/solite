@@ -2,11 +2,13 @@
 
 Solite is a lightweight alternative to embedding Chromium for game UI. Write a HUD, inventory, or menu in JSX/HTML and CSS, then draw it over your 3D scene with the same wgpu device your game already uses. Your game owns the window, input, and frame loop.
 
+Solite includes its own Rust-based JSX/TSX compiler, transpiler, and bundler, so you don't need a Node.js toolchain to build your UI.
+
 Supports **iOS, iPadOS, Android, Windows, macOS, and Linux**.
 
-Accessible HTML5-style inputs and mouse and touch support make interactive controls and drag-and-drop UI feel at home in your game.
+Accessible HTML5-style inputs along with mouse, keyboard and touch support make interactive controls and drag-and-drop UI feel at home in your game.
 
-QuickJS runs the components, Blitz lays out the HTML and CSS, and Vello paints a transparent GPU texture. You can ship the UI and your own fonts inside the game executable. Super lightweight, Solite just adds **20 MB** to your binary size.
+Super lightweight, Solite adds just **20 MB** to your binary size.
 
 ![Solite driving demo with a live HUD over a 3D road scene](demo.gif)
 
@@ -20,22 +22,31 @@ cargo run -p solite-drive-game
 
 Drive with the arrow keys. The speedometer reads from the Rust simulation, and dragging the speed-limit slider sends a new cap back to the car. You can edit the HUD’s TSX and CSS while the debug build is running. [Driving demo](demos/drive_game)
 
-## Add a HUD to your game
+## Quickstart: Add a HUD to your game
 
-Use Solite as a runtime dependency and its JSX/TSX compiler as a Cargo build dependency. This compiles the UI when you build the game and keeps the compiler out of the shipped executable.
+Install the `solite-build` CLI and scaffold the UI files:
+
+```sh
+cargo install solite-build
+solite-build init ui
+```
+
+This creates `ui/index.tsx`, `ui/styles.css`, `ui/tsconfig.json`, and `ui/runtime.d.ts` for editor/type-checking support.
+
+Use Solite as a runtime dependency and its JSX/TSX compiler as a Cargo build dependency. This compiles your JSX/CSS at build time and saves the files into your binary. For the optional workflow that links the compiler into your game and loads TSX/CSS files dynamically, see [runtime compilation](#optional-compile-jsxtsx-from-files-at-runtime) below.
 
 ```toml
 [dependencies]
-solite = { git = "https://github.com/only-cliches/solite" }
+solite = "0.2"
 
 [build-dependencies]
-solite-build = { git = "https://github.com/only-cliches/solite" }
+solite-build = { version = "0.2", default-features = false }
 ```
 
-Default-export the component Solite should mount from `ui/index.tsx`. It can import other components and stylesheets.
+Replace the scaffolded `ui/index.tsx` with your component. It can import other components and stylesheets.
 
 ```tsx
-import "./hud.css";
+import "./styles.css";
 
 export default function Hud() {
   return (
@@ -47,7 +58,7 @@ export default function Hud() {
 }
 ```
 
-Give the panel a translucent background in `ui/hud.css`. The rest of the HUD stays transparent, so the road is visible around the panel and through its background.
+Give the panel a translucent background in `ui/styles.css`. The rest of the HUD stays transparent, so the road is visible around the panel and through its background.
 
 ```css
 .telemetry {
@@ -100,21 +111,36 @@ The draw rectangle is in physical pixels. If the scene animates while the HUD st
 
 ### Use your game’s fonts
 
-Register a font on the mounted instance and refer to that family by name in CSS. Solite accepts TTF, OTF, WOFF, and WOFF2. A game with a font at `assets/Cockpit.otf` can embed it at compile time.
+Bundle a font with your game and register it on the mounted instance before the first render. This example assumes `src/main.rs` and `assets/Cockpit.otf`:
 
 ```rust
-ui.register_font_bytes(
-    "Cockpit",
-    include_bytes!("../assets/Cockpit.otf").to_vec(),
-    solite::FontFormat::Opentype,
-);
+let font = include_bytes!("../assets/Cockpit.otf");
+ui.register_font_bytes("Cockpit", font.to_vec(), solite::FontFormat::Opentype);
 ```
+
+For example, use the registered family for a game's loading screen title:
+
+```tsx
+export default function LoadingScreen() {
+  return (
+    <main class="loading-screen">
+      <h1>ORBITAL</h1>
+      <p>All systems online</p>
+    </main>
+  );
+}
+```
+
+Style the title with that family in your HUD stylesheet:
 
 ```css
-.telemetry { font-family: "Cockpit", sans-serif; }
+.loading-screen h1 {
+  font-family: "Cockpit", sans-serif;
+  letter-spacing: 0.08em;
+}
 ```
 
-Use `ui.register_font_from_path("Cockpit", path)?` for fonts you distribute as files. The default `with_system_fonts` feature also makes installed OS fonts available. [Custom font example](examples/custom_font.rs)
+Solite accepts TTF, OTF, WOFF, and WOFF2. Use `ui.register_font_from_path("Cockpit", path)?` for a font distributed as a separate file. The default `with_system_fonts` feature also makes installed OS fonts available. [Custom font example](examples/custom_font.rs)
 
 ### Connect input, events, and state
 
@@ -153,6 +179,50 @@ scale, safe-area insets, virtual keyboard occlusion, color scheme, and text
 scale. The shared Rust core is checkable on desktop; the Android and iOS folders
 are native wrapper scaffolds for Gradle/Xcode integration.
 
-To scaffold a source tree from this checkout, run `cargo run -p solite-build --features cli -- init ui`. The CLI includes TypeScript declarations, CSS, and templates for live mounting and release bundles. The Solid 2 runtime ships prebuilt, and the Rust-based JSX compiler handles TSX without a Node.js build step. [Project templates](solite-build/templates)
+The CLI includes TypeScript declarations, CSS, and templates for live mounting and release bundles. The Solid 2 runtime ships prebuilt, and the Rust-based JSX compiler handles TSX without a Node.js build step. [Project templates](solite-build/templates)
 
-Solite is in alpha. The core crate requires Rust 1.95+ and wgpu 30. The Bevy feature requires Rust 1.97.1+. [Examples](examples) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+### Optional: compile JSX/TSX from files at runtime
+
+By default, Solite compiles and embeds the JSX/TSX modules and CSS in your game binary. To load UI source files dynamically instead, enable the optional `jsx-compiler` feature as a regular dependency. This links `solite-build` into the game binary and reads TSX and CSS files from disk at runtime, so you can edit them after building the game without rebuilding. Keep the source files available at the configured path. Runtime compilation adds about 6 MB to the binary.
+
+```toml
+[dependencies]
+solite = { version = "0.2", features = ["jsx-compiler"] }
+```
+
+Use the `ui/` files scaffolded in the Quickstart, or run `solite-build init ui` for a fresh source directory. The scaffold includes `index.tsx`, `styles.css`, `tsconfig.json`, and `runtime.d.ts` (plus example host files). The TypeScript config and declarations provide editor and type-checking support for Solite's runtime; the runtime compiler does not read them. Keep the UI source files on disk at the path passed to `SourceProject` so they can be edited after building the game.
+
+The entry module can import JSX/TSX modules and CSS files:
+
+```tsx
+// ui/index.tsx
+import "./styles.css";
+import Status from "./components/status";
+
+export default function Hud() {
+  return <Status />;
+}
+```
+
+```tsx
+// ui/components/status.tsx
+export default function Status() {
+  return <div class="status">Systems online</div>;
+}
+```
+
+```css
+/* ui/styles.css */
+.status { color: white; background: rgba(12, 18, 24, 0.75); padding: 12px; }
+```
+
+Mount from the directory to compile the entry module and its imports while the game runs. The [`SourceProject::mount_live` API](src/workflow.rs) also supports watcher-based development reloads.
+
+```rust
+use solite::workflow::SourceProject;
+
+let project = SourceProject::new("ui");
+let (mut ui, mut events) = project.mount_live(config)?;
+```
+
+Solite is in alpha. The core crate requires Rust 1.87+ and wgpu 30. The `jsx-compiler` feature and `solite-build` require Rust 1.95+; the Bevy feature requires Rust 1.97.1+. [Examples](examples) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

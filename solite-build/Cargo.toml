@@ -1,6 +1,6 @@
 [package]
 name = "solite-build"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "SolidJS JSX/TS compiler and ahead-of-time bundler for solite."
@@ -11,8 +11,9 @@ keywords = ["jsx", "compiler", "bundler", "solite"]
 categories = ["development-tools::build-utils", "compilers"]
 
 [features]
-# The `solite` command-line tool (`init` scaffolder + `build` transpiler).
-# Pulls in clap; the library and build-script API do not need it.
+# The CLI is enabled by default for `cargo install solite-build`. Disable
+# default features when depending on the library from a build script.
+default = ["cli"]
 cli = ["dep:clap"]
 
 [[bin]]
@@ -21,7 +22,9 @@ path = "src/bin/solite-build/main.rs"
 required-features = ["cli"]
 
 [dependencies]
-solidjs-compiler = { git = "https://github.com/solidjs/solid", tag = "solid-js@2.0.4", default-features = false }
+html5ever = "0.39.0"
+htmlize = { version = "1", features = ["unescape"] }
+markup5ever_rcdom = "0.39.0"
 oxc_allocator = "0.135.0"
 oxc_ast = "0.135.0"
 oxc_codegen = "0.135.0"
@@ -30,6 +33,15 @@ oxc_parser = "0.135.0"
 oxc_semantic = "0.135.0"
 oxc_span = "0.135.0"
 oxc_transformer = "0.135.0"
+solid_oxc_allocator = { package = "oxc_allocator", version = "0.144.0" }
+solid_oxc_ast = { package = "oxc_ast", version = "0.144.0" }
+solid_oxc_ast_visit = { package = "oxc_ast_visit", version = "0.144.0" }
+solid_oxc_codegen = { package = "oxc_codegen", version = "0.144.0" }
+solid_oxc_parser = { package = "oxc_parser", version = "0.144.0" }
+solid_oxc_semantic = { package = "oxc_semantic", version = "0.144.0" }
+solid_oxc_span = { package = "oxc_span", version = "0.144.0" }
+solid_oxc_str = { package = "oxc_str", version = "0.144.0" }
+solid_oxc_syntax = { package = "oxc_syntax", version = "0.144.0" }
 relative-path = "1"
 serde_json = "1"
 clap = { version = "4", features = ["derive"], optional = true }

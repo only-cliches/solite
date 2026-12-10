@@ -1,8 +1,8 @@
 [package]
 name = "solite"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.87"
 description = "Embeddable, GPU-accelerated UI for games and native apps: SolidJS reactivity + real HTML/CSS, rendered with Blitz on wgpu."
 repository = "https://github.com/only-cliches/solite"
 homepage = "https://github.com/only-cliches/solite"
@@ -59,7 +59,7 @@ url = "2"
 data-url = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 bytes = "1"
-solite-build = { version = "0.1.0", path = "solite-build", optional = true }
+solite-build = { version = "0.2.0", path = "solite-build", default-features = false, optional = true }
 winit = { version = "0.30", optional = true }
 image = { version = "0.25", optional = true }
 # Pinned to the accesskit version blitz-dom's accessibility feature already

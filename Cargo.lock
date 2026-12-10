@@ -4415,12 +4415,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "napi-build"
-version = "2.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "adb4c45ca811160461dba7eccc68b66702ddb5c9f30afb16007caac3c0eb6e2a"
-
-[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7002,28 +6996,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "solidjs-compiler"
-version = "0.0.0"
-source = "git+https://github.com/solidjs/solid?tag=solid-js%402.0.4#5420b4a7cd739c4c9cc8a6fff59412cae29a2920"
-dependencies = [
- "html5ever",
- "htmlize",
- "markup5ever_rcdom",
- "napi-build",
- "oxc_allocator 0.144.0",
- "oxc_ast 0.144.0",
- "oxc_ast_visit 0.144.0",
- "oxc_codegen 0.144.0",
- "oxc_parser 0.144.0",
- "oxc_semantic 0.144.0",
- "oxc_span 0.144.0",
- "oxc_str 0.144.0",
- "oxc_syntax 0.144.0",
-]
-
-[[package]]
 name = "solite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -7070,20 +7044,31 @@ dependencies = [
 
 [[package]]
 name = "solite-build"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
+ "html5ever",
+ "htmlize",
+ "markup5ever_rcdom",
  "oxc_allocator 0.135.0",
+ "oxc_allocator 0.144.0",
  "oxc_ast 0.135.0",
+ "oxc_ast 0.144.0",
+ "oxc_ast_visit 0.144.0",
  "oxc_codegen 0.135.0",
+ "oxc_codegen 0.144.0",
  "oxc_diagnostics 0.135.0",
  "oxc_parser 0.135.0",
+ "oxc_parser 0.144.0",
  "oxc_semantic 0.135.0",
+ "oxc_semantic 0.144.0",
  "oxc_span 0.135.0",
+ "oxc_span 0.144.0",
+ "oxc_str 0.144.0",
+ "oxc_syntax 0.144.0",
  "oxc_transformer",
  "relative-path 1.9.3",
  "serde_json",
- "solidjs-compiler",
 ]
 
 [[package]]
