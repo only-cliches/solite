@@ -5,7 +5,6 @@ edition = "2024"
 rust-version = "1.87"
 description = "Embeddable, GPU-accelerated UI for games and native apps: SolidJS reactivity + real HTML/CSS, rendered with Blitz on wgpu."
 repository = "https://github.com/only-cliches/solite"
-homepage = "https://github.com/only-cliches/solite"
 license = "MIT"
 readme = "README.md"
 keywords = ["ui", "gui", "gamedev", "solidjs", "wgpu"]

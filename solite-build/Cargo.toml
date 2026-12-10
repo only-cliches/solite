@@ -5,7 +5,6 @@ edition = "2024"
 rust-version = "1.95"
 description = "SolidJS JSX/TS compiler and ahead-of-time bundler for solite."
 repository = "https://github.com/only-cliches/solite"
-homepage = "https://github.com/only-cliches/solite"
 license = "MIT"
 keywords = ["jsx", "compiler", "bundler", "solite"]
 categories = ["development-tools::build-utils", "compilers"]
