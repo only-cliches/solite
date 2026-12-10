@@ -20,6 +20,9 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Changed
 
+- Rewrite the README around embedding a game HUD, including transparent
+  compositing, custom fonts, and measured release binary growth with and
+  without the JSX compiler.
 - Report form labels, control bounds, password roles, and select popup state
   through AccessKit. Honor disabled and read-only controls and make select
   expand and collapse actions idempotent.

@@ -1,158 +1,68 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/solite-size-XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
-
-write_probe() {
-    local dir="$1"
-    local name="$2"
-    local dep_line="$3"
-
-    mkdir -p "$dir/src"
-    cat >"$dir/Cargo.toml" <<EOF
+mkdir -p "$tmpdir/src"
+cat >"$tmpdir/Cargo.toml" <<EOF_MANIFEST
 [package]
-name = "$name"
+name = "solite-size-probe"
 version = "0.1.0"
 edition = "2024"
 
-[dependencies]
-$dep_line
-EOF
+[features]
+core = ["dep:solite"]
+compiler = ["core", "solite/jsx-compiler"]
 
-    cat >"$dir/src/main.rs" <<'EOF'
-use solite::{Instance, InstanceConfig};
+[dependencies]
+solite = { path = "$repo_root", optional = true }
+wgpu = "30.0.1"
+pollster = "0.4"
+EOF_MANIFEST
+cat >"$tmpdir/src/main.rs" <<'EOF_PROBE'
+use std::sync::Arc;
 
 fn main() {
-    let (mut instance, _rx) = Instance::new(
-        InstanceConfig {
-            width: 64,
-            height: 64,
-            stylesheets: vec![],
-            document_scroll: false,
-            base_url: None,
-            initial_state: None,
-            registered_resources: vec![],
-            scale_factor: 1.0,
-        },
-        "import { render } from \"solite-runtime\"; render(() => __sol_createElement(\"div\"), __SOL_ROOT__);",
-    )
-    .expect("create instance");
+    let gpu = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(gpu.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+    let device = Arc::new(device);
+    let queue = Arc::new(queue);
 
-    let _ = instance.tick();
-    let _ = instance.render();
+    #[cfg(feature = "core")]
+    {
+        let source = "export default function App() { return __sol_createElement('div'); }";
+        #[cfg(feature = "compiler")]
+        let source = &solite::compile_component_source(std::path::Path::new("app.jsx"), source).unwrap();
+        let config = solite::InstanceConfig::new(device.clone(), queue.clone(), 64, 64);
+        let (mut ui, _) = solite::Instance::new(config, source).unwrap();
+        ui.tick();
+        std::hint::black_box(ui.render());
+    }
+    std::hint::black_box((gpu, device, queue));
 }
-EOF
-}
+EOF_PROBE
 
-mkdir -p "$tmpdir/baseline/src"
-cat >"$tmpdir/baseline/Cargo.toml" <<'EOF'
-[package]
-name = "baseline"
-version = "0.1.0"
-edition = "2024"
+target_dir="${CARGO_TARGET_DIR:-$tmpdir/target}"
+export CARGO_TARGET_DIR="$target_dir"
 
-[dependencies]
-EOF
-cat >"$tmpdir/baseline/src/main.rs" <<'EOF'
-fn main() {}
-EOF
+for variant in baseline core compiler; do
+    case "$variant" in
+        baseline) cargo build --release --manifest-path "$tmpdir/Cargo.toml" ;;
+        *) cargo build --release --manifest-path "$tmpdir/Cargo.toml" --features "$variant" ;;
+    esac
+    cp "$target_dir/release/solite-size-probe" "$tmpdir/$variant"
+    strip "$tmpdir/$variant"
+done
 
-write_probe \
-    "$tmpdir/solite-core" \
-    "solite-core" \
-    "solite = { path = \"$repo_root\", default-features = false }"
-
-write_probe \
-    "$tmpdir/solite-default" \
-    "solite-default" \
-    "solite = { path = \"$repo_root\" }"
-
-build_release() {
-    local dir="$1"
-    cargo build --release --manifest-path "$dir/Cargo.toml"
-}
-
-build_release "$tmpdir/baseline"
-build_release "$tmpdir/solite-core"
-build_release "$tmpdir/solite-default"
-
-bytes() {
-    wc -c <"$1" | tr -d '[:space:]'
-}
-
-strip_copy_size() {
-    local src="$1"
-    local tmp="$src.stripped"
-    cp "$src" "$tmp"
-    if strip "$tmp" >/dev/null 2>&1; then
-        bytes "$tmp"
-    else
-        rm -f "$tmp"
-        printf 'n/a'
-        return
-    fi
-    rm -f "$tmp"
-}
-
-to_mib() {
-    awk -v bytes="$1" 'BEGIN { printf "%.2f", bytes / 1024 / 1024 }'
-}
-
-report() {
-    local label="$1"
-    local path="$2"
-    local size="$3"
-    local stripped="$4"
-
-    printf "%-16s %10s bytes  %6s MiB" "$label" "$size" "$(to_mib "$size")"
-    if [[ "$stripped" != "n/a" ]]; then
-        printf "  stripped: %10s bytes  %6s MiB" "$stripped" "$(to_mib "$stripped")"
-    else
-        printf "  stripped: unavailable"
-    fi
-    printf "\n"
-    printf "  %s\n" "$path"
-}
-
-baseline_bin="$tmpdir/baseline/target/release/baseline"
-core_bin="$tmpdir/solite-core/target/release/solite-core"
-default_bin="$tmpdir/solite-default/target/release/solite-default"
-
-baseline_size="$(bytes "$baseline_bin")"
-core_size="$(bytes "$core_bin")"
-default_size="$(bytes "$default_bin")"
-
-baseline_stripped="$(strip_copy_size "$baseline_bin")"
-core_stripped="$(strip_copy_size "$core_bin")"
-default_stripped="$(strip_copy_size "$default_bin")"
-
-printf "Release binary sizes\n"
-report "baseline" "$baseline_bin" "$baseline_size" "$baseline_stripped"
-report "solite-core" "$core_bin" "$core_size" "$core_stripped"
-report "solite-default" "$default_bin" "$default_size" "$default_stripped"
-
-printf "\nBinary growth vs baseline\n"
-awk \
-    -v b="$baseline_size" \
-    -v c="$core_size" \
-    -v d="$default_size" \
-    'BEGIN {
-        printf "  core delta:    %10d bytes  %6.2f MiB\n", c - b, (c - b) / 1024 / 1024;
-        printf "  default delta: %10d bytes  %6.2f MiB\n", d - b, (d - b) / 1024 / 1024;
-        printf "  default-core:  %10d bytes  %6.2f MiB\n", d - c, (d - c) / 1024 / 1024;
-    }'
-
-if [[ "$baseline_stripped" != "n/a" && "$core_stripped" != "n/a" && "$default_stripped" != "n/a" ]]; then
-    printf "\nStripped growth vs baseline\n"
-    awk \
-        -v b="$baseline_stripped" \
-        -v c="$core_stripped" \
-        -v d="$default_stripped" \
-        'BEGIN {
-            printf "  core delta:    %10d bytes  %6.2f MiB\n", c - b, (c - b) / 1024 / 1024;
-            printf "  default delta: %10d bytes  %6.2f MiB\n", d - b, (d - b) / 1024 / 1024;
-            printf "  default-core:  %10d bytes  %6.2f MiB\n", d - c, (d - c) / 1024 / 1024;
-        }'
-fi
+baseline=$(stat -c %s "$tmpdir/baseline")
+core=$(stat -c %s "$tmpdir/core")
+compiler=$(stat -c %s "$tmpdir/compiler")
+awk -v b="$baseline" -v c="$core" -v j="$compiler" 'BEGIN {
+    printf "Stripped release binaries (MiB; 1 MiB = 1,048,576 bytes)\n";
+    printf "  wgpu baseline:        %10d bytes  %6.2f MiB\n", b, b / 1048576;
+    printf "  Solite:               %10d bytes  %6.2f MiB  (+%.2f MiB)\n", c, c / 1048576, (c-b) / 1048576;
+    printf "  Solite + compiler:    %10d bytes  %6.2f MiB  (+%.2f MiB)\n", j, j / 1048576, (j-b) / 1048576;
+    printf "  compiler increment:   %10d bytes  %6.2f MiB\n", j-c, (j-c) / 1048576;
+}'
