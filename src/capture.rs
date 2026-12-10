@@ -105,7 +105,9 @@ pub fn capture_texture_to_png(
         Err(err) => return Err(format!("capture_texture_to_png: map wait failed: {err}")),
     }
 
-    let mapped = slice.get_mapped_range();
+    let mapped = slice
+        .get_mapped_range()
+        .map_err(|err| format!("capture_texture_to_png: mapped range failed: {err}"))?;
     let mut rgba = Vec::with_capacity(
         (width as usize)
             .checked_mul(height as usize)

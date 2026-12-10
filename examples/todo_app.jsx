@@ -1,4 +1,4 @@
-import { createMemo, createSignal, render } from "solite-runtime";
+import { createMemo, createSignal } from "solite-runtime";
 
 function TodoApp() {
   const [todos, setTodos] = createSignal([]);
@@ -137,4 +137,4 @@ function TodoApp() {
   );
 }
 
-render(() => <TodoApp />, __SOL_ROOT__);
+export default TodoApp;

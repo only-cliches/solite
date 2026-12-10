@@ -28,20 +28,14 @@ pub(crate) fn stroke_text<'a>(
                     .map(|angle| Affine::skew(angle.to_radians().tan() as f64, 0.0));
 
                 // Styles
-                let node = doc.get_node(style.brush.id).unwrap();
-                let styles = node.primary_styles().unwrap();
+                let styles = doc
+                    .get_node(style.brush.id)
+                    .unwrap()
+                    .primary_styles()
+                    .unwrap();
                 let itext_styles = styles.get_inherited_text();
                 let text_styles = styles.get_text();
-                let placeholder_active = node.attrs().is_some_and(|attrs| {
-                    attrs
-                        .iter()
-                        .any(|attr| attr.name.local.as_ref() == "data-ox-placeholder-active")
-                });
-                let text_color = if placeholder_active {
-                    itext_styles.color.as_color_color().multiply_alpha(0.82)
-                } else {
-                    itext_styles.color.as_color_color()
-                };
+                let text_color = itext_styles.color.as_color_color();
                 let text_decoration_color = text_styles
                     .text_decoration_color
                     .as_absolute()

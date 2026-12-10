@@ -38,7 +38,6 @@ const TEXT_INPUT_CSS: &str = r#"
 "#;
 
 const TEXT_INPUT_COMPONENT: &str = r#"
-import { render } from "solite-runtime";
 
 function App() {
   return (
@@ -54,7 +53,7 @@ function App() {
   );
 }
 
-render(() => App(), __SOL_ROOT__);
+export default App;
 "#;
 
 struct App {

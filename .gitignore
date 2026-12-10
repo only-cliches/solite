@@ -28,5 +28,3 @@ node_modules/
 
 # JS build artifacts
 js/node_modules/
-js/package-lock.json
-js/package.json

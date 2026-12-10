@@ -272,28 +272,28 @@ impl InputState {
 
     fn clamp_number(&self, value: f64) -> f64 {
         let mut next = value;
-        if let Some(min) = self.min {
+        if let Some(min) = self.effective_range_min().or(self.min) {
             next = next.max(min);
         }
-        if let Some(max) = self.max {
+        if let Some(max) = self.effective_range_max().or(self.max) {
             next = next.min(max);
         }
         next
     }
 
     pub fn numeric_value(&self) -> Option<f64> {
-        self.value.parse::<f64>().ok()
+        self.value.parse::<f64>().ok().filter(|n| n.is_finite())
     }
 
     /// Configured `min` attribute, if any. Exposed for the accessibility tree
     /// (slider/number `aria-valuemin`).
     pub fn min(&self) -> Option<f64> {
-        self.min
+        self.effective_range_min().or(self.min)
     }
 
     /// Configured `max` attribute, if any (`aria-valuemax`).
     pub fn max(&self) -> Option<f64> {
-        self.max
+        self.effective_range_max().or(self.max)
     }
 
     /// Effective step (`aria-valuestep`); defaults to 1.0 when unset.
@@ -370,6 +370,9 @@ impl InputState {
     }
 
     pub fn set_numeric_value(&mut self, raw: f64) -> bool {
+        if self.disabled || self.readonly || !self.is_numeric_like() || !raw.is_finite() {
+            return false;
+        }
         let value = InputState::format_number(self.clamp_number(raw));
         if self.value == value {
             return false;
@@ -399,34 +402,7 @@ impl InputState {
     }
 
     pub fn insert_numeric_char(&mut self, ch: char) -> bool {
-        if self.readonly || self.disabled {
-            return false;
-        }
-        if !matches!(ch, '0'..='9' | '.' | '-') {
-            return false;
-        }
-        self.delete_selection_inner();
-        let byte_index = self.byte_index_of(self.caret_chars);
-        let mut next = self.value.clone();
-
-        if ch == '-' {
-            if self.caret_chars != 0 || next.contains('-') {
-                return false;
-            }
-            next.insert(0, '-');
-        } else {
-            next.insert(byte_index, ch);
-        }
-
-        if !Self::normalize_number_string_for_input(&next) {
-            return false;
-        }
-
-        self.value = next;
-        self.caret_chars += 1;
-        self.clear_selection();
-        self.touch_blink_on();
-        true
+        self.insert_numeric_str(ch.encode_utf8(&mut [0; 4]))
     }
 
     #[allow(dead_code)]
@@ -483,18 +459,18 @@ impl InputState {
 
     #[allow(dead_code)]
     pub fn insert_numeric_str(&mut self, text: &str) -> bool {
-        if self.readonly || self.disabled {
+        if self.readonly || self.disabled || text.is_empty() {
             return false;
         }
+        let start = self.selection_start();
+        let (byte_start, byte_end) = self.selection_byte_range();
         let mut preview = self.value.clone();
-        self.delete_selection_inner();
-        let byte_index = self.byte_index_of(self.caret_chars);
-        preview.insert_str(byte_index, text);
+        preview.replace_range(byte_start..byte_end, text);
         if !Self::normalize_number_string_for_input(&preview) {
             return false;
         }
-        self.value.insert_str(byte_index, text);
-        self.caret_chars += text.chars().count();
+        self.value = preview;
+        self.caret_chars = start + text.chars().count();
         self.clear_selection();
         self.touch_blink_on();
         true
@@ -949,7 +925,7 @@ impl InputState {
     }
 
     pub fn select_all(&mut self) -> bool {
-        if self.readonly || self.disabled || !self.input_type.is_text_like() {
+        if self.disabled || !self.input_type.is_text_like() {
             return false;
         }
         let len = self.len_chars();
@@ -1245,6 +1221,25 @@ mod tests {
         assert!(!s.insert('x'));
         assert!(!s.backspace());
         assert!(s.move_left(), "caret movement is still allowed");
+        assert!(s.select_all());
+        assert_eq!(s.selected_text().as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn rejected_numeric_edit_preserves_text_and_selection() {
+        let mut input = InputState::default();
+        input.set_input_type("number");
+        input.set_value("12.34");
+        input.set_selection(3, 5);
+
+        assert!(!input.insert_numeric_char('.'));
+        assert!(!input.insert_numeric_str("x"));
+        assert_eq!(input.value(), "12.34");
+        assert_eq!((input.selection_start(), input.selection_end()), (3, 5));
+
+        assert!(input.insert_numeric_str("56"));
+        assert_eq!(input.value(), "12.56");
+        assert_eq!(input.caret(), 5);
     }
 
     #[test]

@@ -377,9 +377,25 @@ impl DomBridge {
                 Function::new(
                     ctx.clone(),
                     move |node_id: usize, key: String, value: String| -> JsResult<()> {
-                        doc.borrow_mut()
-                            .mutate()
-                            .set_attribute(node_id, attr_qual(&key), &value);
+                        {
+                            let mut doc = doc.borrow_mut();
+                            let name = attr_qual(&key);
+                            if matches!(
+                                key.as_str(),
+                                "checked" | "disabled" | "hidden" | "readonly" | "selected"
+                            ) && !parse_bool_attr(&value)
+                            {
+                                if doc
+                                    .get_node(node_id)
+                                    .and_then(|node| node.attr(name.local.clone()))
+                                    .is_some()
+                                {
+                                    doc.mutate().clear_attribute(node_id, name);
+                                }
+                            } else {
+                                doc.mutate().set_attribute(node_id, name, &value);
+                            }
+                        }
 
                         // Track `<img src>` for `load`/`error` event dispatch.
                         // The element-data check happens AFTER set_attribute so
@@ -661,6 +677,8 @@ impl DomBridge {
                     // Non-event function properties (e.g. "ref") are ignored.
                 } else if (value !== null && value !== undefined) {
                     __sol_setAttr(nodeId, key, String(value));
+                    } else if (['checked', 'disabled', 'hidden', 'readonly', 'selected'].includes(key)) {
+                        __sol_setAttr(nodeId, key, 'false');
                 } else {
                     // null/undefined → remove handler if any
                     var event = __sol_extractEventName(key);

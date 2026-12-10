@@ -216,7 +216,7 @@ impl App {
             self.frame_ms * 0.90 + instant_ms * 0.10
         };
 
-        frame.present();
+        gpu.context.queue.present(frame);
         if let Some(window) = &window {
             window.request_redraw();
         }

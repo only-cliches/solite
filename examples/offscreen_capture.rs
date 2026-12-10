@@ -14,13 +14,12 @@ use solite::{Instance, InstanceConfig};
 // All visual styling lives in CSS, registered through `InstanceConfig.stylesheets`.
 // The component itself only chooses which `class` each element wears.
 const HELLO_COMPONENT: &str = r#"
-import { render } from "solite-runtime";
 
 function App() {
   return <div class="hello">Hello from Solid</div>;
 }
 
-render(() => App(), __SOL_ROOT__);
+export default App;
 "#;
 
 const HELLO_CSS: &str = r#"
@@ -44,18 +43,8 @@ fn main() {
     ));
     let component = compile_offscreen_capture_component_source(HELLO_COMPONENT);
     let (mut instance, _rx) = Instance::new(
-        InstanceConfig {
-            width: 200,
-            height: 200,
-            device: Arc::clone(&device),
-            queue: Arc::clone(&queue),
-            stylesheets: vec![HELLO_CSS.to_string()],
-            document_scroll: false,
-            base_url: None,
-            initial_state: None,
-            registered_resources: vec![],
-            scale_factor: 1.0,
-        },
+        InstanceConfig::new(Arc::clone(&device), Arc::clone(&queue), 200, 200)
+            .with_stylesheet(HELLO_CSS),
         &component,
     )
     .expect("create instance");

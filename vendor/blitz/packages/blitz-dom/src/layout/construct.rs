@@ -222,6 +222,16 @@ pub(crate) fn collect_layout_children(
                 .copied()
                 .map(|child_id| &doc.nodes[child_id])
             {
+                // Comment nodes generate no boxes and must not affect the
+                // inline-vs-block classification: an unstyled comment would
+                // default to display:inline below and force an inline
+                // formatting context on the container, swallowing element
+                // siblings into the inline layout (zero-sizing any
+                // out-of-flow ones).
+                if child.data.kind() == NodeKind::Comment {
+                    continue;
+                }
+
                 // Unwraps on Text and SVG nodes
                 let style = child.primary_styles();
                 let style = style.as_ref();
@@ -644,15 +654,7 @@ fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: usize) {
 
     let element = &mut node.data.downcast_element_mut().unwrap();
     if !matches!(element.special_data, SpecialElementData::CheckboxInput(_)) {
-        // Parse the attribute value: absent → false; "false"/"0"/"off" → false;
-        // any other value (including "") → true (standard HTML boolean attribute).
-        let checked = match element.attr(local_name!("checked")) {
-            None => false,
-            Some(v) => {
-                let v = v.trim().to_ascii_lowercase();
-                !matches!(v.as_str(), "false" | "0" | "off")
-            }
-        };
+        let checked = element.has_attr(local_name!("checked"));
         element.special_data = SpecialElementData::CheckboxInput(checked);
     }
 }

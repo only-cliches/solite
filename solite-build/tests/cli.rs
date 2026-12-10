@@ -78,11 +78,9 @@ fn build_walks_graph_and_rewrites_explicit_extensions() {
     // index.tsx imports a TS helper with an explicit extension + a CSS file.
     fs::write(
         proj.join("index.tsx"),
-        "import { render } from \"solite-runtime\";\n\
-         import { label } from \"./helper.ts\";\n\
+        "import { label } from \"./helper.ts\";\n\
          import \"./styles.css\";\n\
-         function App() { return <div>{label}</div>; }\n\
-         render(() => App(), __SOL_ROOT__);\n",
+         export default function App() { return <div>{label}</div>; }\n",
     )
     .unwrap();
     fs::write(proj.join("helper.ts"), "export const label = \"hi\";\n").unwrap();

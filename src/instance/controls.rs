@@ -327,6 +327,9 @@ impl Instance {
             let Some(state) = map.get_mut(&input_id) else {
                 return TickResult::default();
             };
+            if state.disabled() || state.readonly() {
+                return TickResult::default();
+            }
             if state.is_radio() {
                 if state.checked() {
                     return TickResult::default(); // already selected
@@ -393,9 +396,12 @@ impl Instance {
             )
         });
         if let Some((value, checked, sel_start, sel_end)) = snapshot {
-            return self
+            let mut result = self
                 .js
                 .dispatch_input_event(input_id, &value, checked, sel_start, sel_end);
+            self.needs_paint = true;
+            result.needs_paint = true;
+            return result;
         }
         TickResult::default()
     }
@@ -435,13 +441,10 @@ impl Instance {
 
     /// Handle a mouse click on a select element: toggle open state.
     pub(super) fn handle_select_click(&mut self, select_id: usize) -> TickResult {
-        let was_open = self
-            .js
-            .selects
-            .borrow()
-            .get(&select_id)
-            .map(|s| s.is_open())
-            .unwrap_or(false);
+        let was_open = match self.js.selects.borrow().get(&select_id) {
+            Some(state) if !state.disabled() => state.is_open(),
+            _ => return TickResult::default(),
+        };
         self.set_select_open(select_id, !was_open);
         self.refresh_select_text(select_id);
 
@@ -460,6 +463,9 @@ impl Instance {
             let Some(state) = map.get_mut(&select_id) else {
                 return;
             };
+            if open && state.disabled() {
+                return;
+            }
             let was = state.is_open();
             if open && !was {
                 let active_index = state
@@ -775,9 +781,10 @@ impl Instance {
                 s.selection_end(),
             )
         })?;
-        Some(
+        let mut result =
             self.js
-                .dispatch_input_event(node_id, &snapshot.0, snapshot.1, snapshot.2, snapshot.3),
-        )
+                .dispatch_input_event(node_id, &snapshot.0, snapshot.1, snapshot.2, snapshot.3);
+        result.needs_paint = true;
+        Some(result)
     }
 }

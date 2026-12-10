@@ -339,10 +339,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("index.tsx"),
-            "import { render } from \"solite-runtime\";\n\
-             import \"./styles.css\";\n\
-             function App() { return <div>hi</div>; }\n\
-             render(() => App(), __SOL_ROOT__);\n",
+            "import \"./styles.css\";\n\
+             export default function App() { return <div>hi</div>; }\n",
         )
         .unwrap();
         std::fs::write(dir.join("styles.css"), ".app { color: red; }\n").unwrap();

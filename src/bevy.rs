@@ -1,0 +1,651 @@
+//! Bevy 0.20 integration for a Solite overlay on a marked 3D camera.
+//!
+//! Add [`SolitePlugin`] after Bevy's rendering plugins and put [`SoliteCamera`]
+//! on the camera. Access the UI through [`SoliteUi`] and read [`SoliteEvent`]
+//! messages from normal Bevy systems.
+
+use std::sync::Arc;
+
+use bevy::{
+    camera::CompositingSpace,
+    core_pipeline::{
+        schedule::{Core3d, Core3dSystems},
+        upscaling::upscaling,
+    },
+    input::{
+        ButtonState,
+        keyboard::{Key, KeyCode},
+        mouse::{MouseButton as BevyMouseButton, MouseScrollUnit},
+        touch::TouchPhase as BevyTouchPhase,
+    },
+    prelude::*,
+    render::{
+        ExtractSchedule, MainWorld, RenderApp,
+        extract_component::{ExtractComponent, ExtractComponentPlugin},
+        renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+        view::{ResolvedCompositingSpace, ViewTarget},
+    },
+    window::{PrimaryWindow, WindowEvent},
+};
+use tokio::sync::mpsc;
+
+use crate::{
+    Event, Instance, InstanceConfig, KeyboardEvent, MouseButton, MouseEvent, StateHandle,
+    TouchEvent, TouchPhase, VirtualSourceFile,
+    gpu::{BlitColorSpace, BlitContext, BlitDraw},
+};
+
+/// Logical pixel bounds of the overlay in the primary window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlayRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Marks the 3D camera that composites the overlay.
+#[derive(Component, Clone, Copy, ExtractComponent)]
+#[extract_app(RenderApp)]
+pub struct SoliteCamera;
+
+/// A JS event emitted by the overlay.
+#[derive(Message, Clone, Debug)]
+pub struct SoliteEvent(pub Event);
+
+/// The mounted UI. Access this as a Bevy `NonSend` or `NonSendMut` parameter.
+pub struct SoliteUi {
+    /// Access state, events, and styles on the mounted instance. The plugin
+    /// owns painting; calling `render`, `render_draw`, or `read_pixels` here
+    /// can race with Bevy's pipelined rendering.
+    pub instance: Instance,
+    events: mpsc::UnboundedReceiver<Event>,
+    rect: Option<OverlayRect>,
+    scale: f64,
+    cursor: (f32, f32),
+    focused: bool,
+    keys: std::collections::HashSet<KeyCode>,
+    active_touch: Option<u64>,
+    pending_paint: bool,
+    frame_rect: Option<OverlayRect>,
+}
+
+impl SoliteUi {
+    /// Get the thread-safe state handle for updating the Solid store.
+    pub fn state(&self) -> StateHandle {
+        self.instance.state()
+    }
+
+    /// Whether keyboard events are routed to the overlay.
+    pub fn has_focus(&self) -> bool {
+        self.focused
+    }
+
+    /// Route keyboard input to the overlay, or clear its focused element.
+    /// A subsequent Tab key press selects the first focusable element.
+    pub fn set_keyboard_focus(&mut self, focused: bool) {
+        self.focused = focused;
+        if !focused {
+            self.instance.dispatch_mouse(
+                -1.0,
+                -1.0,
+                MouseEvent::Down {
+                    x: -1.0,
+                    y: -1.0,
+                    button: MouseButton::Left,
+                },
+            );
+        }
+    }
+}
+
+/// Mount a compiled Solite module as an overlay in the primary window.
+#[derive(Clone)]
+pub struct SolitePlugin {
+    source: OverlaySource,
+    stylesheets: Vec<String>,
+    initial_state: Option<serde_json::Value>,
+    rect: Option<OverlayRect>,
+}
+
+#[derive(Clone)]
+enum OverlaySource {
+    Module(String),
+    Files(Vec<VirtualSourceFile>),
+}
+
+impl SolitePlugin {
+    pub fn new(compiled_module: impl Into<String>) -> Self {
+        Self {
+            source: OverlaySource::Module(compiled_module.into()),
+            stylesheets: Vec::new(),
+            initial_state: None,
+            rect: None,
+        }
+    }
+
+    /// Mount precompiled virtual files, such as an AOT bundle's `modules()`.
+    pub fn from_virtual_files(files: Vec<VirtualSourceFile>) -> Self {
+        Self {
+            source: OverlaySource::Files(files),
+            stylesheets: Vec::new(),
+            initial_state: None,
+            rect: None,
+        }
+    }
+
+    /// Compile a JSX or TSX module and use it as the overlay entry point.
+    #[cfg(feature = "jsx-compiler")]
+    pub fn from_jsx(
+        path: impl AsRef<std::path::Path>,
+        source: &str,
+    ) -> Result<Self, crate::CompileError> {
+        Ok(Self::new(crate::compile_component_source(
+            path.as_ref(),
+            source,
+        )?))
+    }
+
+    pub fn with_stylesheet(mut self, css: impl Into<String>) -> Self {
+        self.stylesheets.push(css.into());
+        self
+    }
+
+    pub fn with_initial_state(mut self, state: serde_json::Value) -> Self {
+        self.initial_state = Some(state);
+        self
+    }
+
+    /// Constrain the overlay to a fixed rectangle; by default it fills the window.
+    pub fn with_rect(mut self, rect: OverlayRect) -> Self {
+        assert!(
+            rect.width > 0 && rect.height > 0,
+            "overlay dimensions must be nonzero"
+        );
+        self.rect = Some(rect);
+        self
+    }
+}
+
+#[derive(Resource, Clone)]
+struct OverlaySettings(SolitePlugin);
+
+#[derive(Resource, Clone, Default)]
+struct OverlayDraw(Option<BlitDraw>);
+
+impl Plugin for SolitePlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(OverlaySettings(self.clone()))
+            .add_message::<SoliteEvent>()
+            .add_plugins(ExtractComponentPlugin::<SoliteCamera>::default())
+            .add_systems(PreStartup, mount)
+            .add_systems(PreUpdate, forward_input)
+            .add_systems(PostUpdate, update_ui);
+        let render_app = app
+            .get_sub_app_mut(RenderApp)
+            .expect("SolitePlugin requires Bevy's RenderPlugin");
+        render_app
+            .init_resource::<OverlayDraw>()
+            .add_systems(ExtractSchedule, extract_overlay)
+            .add_systems(
+                Core3d,
+                composite
+                    .after(Core3dSystems::PostProcess)
+                    .after(bevy::ui_render::render_pass::ui_pass)
+                    .before(upscaling),
+            );
+    }
+}
+
+fn mount(world: &mut World) {
+    let settings = world.resource::<OverlaySettings>().0.clone();
+    let device = Arc::new(world.resource::<RenderDevice>().wgpu_device().clone());
+    let queue = Arc::new((**world.resource::<RenderQueue>()).clone());
+    let mut windows = world.query_filtered::<&Window, With<PrimaryWindow>>();
+    let window = windows
+        .single(world)
+        .expect("SolitePlugin requires a primary window");
+    let rect = bounds(settings.rect, window);
+    let scale = window.scale_factor() as f64;
+    let mut config =
+        InstanceConfig::new(device, queue, rect.width, rect.height).with_scale_factor(scale);
+    config.stylesheets = settings.stylesheets;
+    config.initial_state = settings.initial_state;
+    let mounted = match settings.source {
+        OverlaySource::Module(source) => Instance::new_inner(config, &source),
+        OverlaySource::Files(files) => Instance::new_from_virtual_files_inner(config, files),
+    };
+    let (instance, events) = mounted.expect("mount Solite overlay");
+    world.insert_non_send(SoliteUi {
+        instance,
+        events,
+        rect: settings.rect,
+        scale,
+        cursor: (-1.0, -1.0),
+        focused: false,
+        keys: Default::default(),
+        active_touch: None,
+        pending_paint: true,
+        frame_rect: None,
+    });
+}
+
+fn bounds(rect: Option<OverlayRect>, window: &Window) -> OverlayRect {
+    rect.unwrap_or(OverlayRect {
+        x: 0,
+        y: 0,
+        width: window.width().round().max(1.0) as u32,
+        height: window.height().round().max(1.0) as u32,
+    })
+}
+
+fn update_ui(
+    mut ui: NonSendMut<SoliteUi>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut events: MessageWriter<SoliteEvent>,
+) {
+    let Ok(window) = windows.single() else {
+        ui.frame_rect = None;
+        return;
+    };
+    let rect = bounds(ui.rect, window);
+    let scale = window.scale_factor() as f64;
+    if ui.instance.size() != (rect.width, rect.height) || ui.scale != scale {
+        ui.instance
+            .resize_with_scale_factor(rect.width, rect.height, scale);
+        ui.scale = scale;
+    }
+    let tick = ui.instance.tick();
+    ui.pending_paint |= tick.needs_paint;
+    let physical = |n: u32| (n as f64 * scale).round() as u32;
+    ui.frame_rect = Some(OverlayRect {
+        x: physical(rect.x),
+        y: physical(rect.y),
+        width: physical(rect.width).max(1),
+        height: physical(rect.height).max(1),
+    });
+    while let Ok(event) = ui.events.try_recv() {
+        events.write(SoliteEvent(event));
+    }
+}
+
+fn render_pending(ui: &mut SoliteUi, draw: &mut OverlayDraw) {
+    let Some(rect) = ui.frame_rect else {
+        draw.0 = None;
+        return;
+    };
+    if ui.pending_paint || draw.0.is_none() {
+        draw.0 = Some(
+            ui.instance
+                .render_draw(rect.x, rect.y, rect.width, rect.height),
+        );
+        ui.pending_paint = false;
+    }
+}
+
+fn extract_overlay(
+    mut main_world: ResMut<MainWorld>,
+    mut draw: ResMut<OverlayDraw>,
+    _main_thread: bevy::ecs::system::NonSendMarker,
+) {
+    // Extraction waits for the previous render submission before repainting the shared texture.
+    if let Some(mut ui) = main_world.get_non_send_mut::<SoliteUi>() {
+        render_pending(&mut ui, &mut draw);
+    } else {
+        draw.0 = None;
+    }
+}
+
+// shortcut: IME composition and accessibility are not forwarded; connect them when supported by the host integration.
+fn forward_input(
+    mut ui: NonSendMut<SoliteUi>,
+    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
+    mut input: MessageReader<WindowEvent>,
+) {
+    let Ok((window_id, window)) = windows.single() else {
+        return;
+    };
+    let rect = bounds(ui.rect, window);
+    for event in input.read() {
+        match event {
+            WindowEvent::CursorMoved(e) if e.window == window_id => {
+                ui.cursor = (e.position.x - rect.x as f32, e.position.y - rect.y as f32);
+                let (x, y) = ui.cursor;
+                ui.instance.dispatch_mouse(x, y, MouseEvent::Move { x, y });
+            }
+            WindowEvent::CursorLeft(e) if e.window == window_id => {
+                ui.cursor = (-1.0, -1.0);
+                ui.instance
+                    .dispatch_mouse(-1.0, -1.0, MouseEvent::Move { x: -1.0, y: -1.0 });
+            }
+            WindowEvent::MouseButtonInput(e) if e.window == window_id => {
+                let button = match e.button {
+                    BevyMouseButton::Left => MouseButton::Left,
+                    BevyMouseButton::Right => MouseButton::Right,
+                    BevyMouseButton::Middle => MouseButton::Middle,
+                    _ => continue,
+                };
+                let (x, y) = ui.cursor;
+                if e.state == ButtonState::Pressed && button == MouseButton::Left {
+                    ui.focused =
+                        x >= 0.0 && y >= 0.0 && x < rect.width as f32 && y < rect.height as f32;
+                }
+                let event = match e.state {
+                    ButtonState::Pressed => MouseEvent::Down { x, y, button },
+                    ButtonState::Released => MouseEvent::Up { x, y, button },
+                };
+                ui.instance.dispatch_mouse(x, y, event);
+            }
+            WindowEvent::MouseWheel(e) if e.window == window_id => {
+                let factor = if e.unit == MouseScrollUnit::Line {
+                    16.0
+                } else {
+                    1.0
+                };
+                let (x, y) = ui.cursor;
+                ui.instance.dispatch_mouse(
+                    x,
+                    y,
+                    MouseEvent::Wheel {
+                        x,
+                        y,
+                        delta_x: e.x * factor,
+                        delta_y: e.y * factor,
+                    },
+                );
+            }
+            WindowEvent::TouchInput(e) if e.window == window_id => {
+                let x = e.position.x - rect.x as f32;
+                let y = e.position.y - rect.y as f32;
+                let phase = match e.phase {
+                    BevyTouchPhase::Started => TouchPhase::Started,
+                    BevyTouchPhase::Moved => TouchPhase::Moved,
+                    BevyTouchPhase::Ended => TouchPhase::Ended,
+                    BevyTouchPhase::Canceled => TouchPhase::Cancelled,
+                };
+                if phase == TouchPhase::Started {
+                    if ui.active_touch.is_some() {
+                        continue;
+                    }
+                    ui.focused =
+                        x >= 0.0 && y >= 0.0 && x < rect.width as f32 && y < rect.height as f32;
+                    if !ui.focused {
+                        ui.instance.dispatch_mouse(
+                            -1.0,
+                            -1.0,
+                            MouseEvent::Down {
+                                x: -1.0,
+                                y: -1.0,
+                                button: MouseButton::Left,
+                            },
+                        );
+                        continue;
+                    }
+                    ui.active_touch = Some(e.id);
+                } else if ui.active_touch != Some(e.id) {
+                    continue;
+                }
+                ui.instance.dispatch_touch(TouchEvent {
+                    id: e.id,
+                    phase,
+                    x,
+                    y,
+                });
+                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                    ui.active_touch = None;
+                }
+            }
+            WindowEvent::KeyboardInput(e) if e.window == window_id => {
+                let pressed = e.state == ButtonState::Pressed;
+                if pressed {
+                    ui.keys.insert(e.key_code);
+                } else {
+                    ui.keys.remove(&e.key_code);
+                }
+                if !ui.focused {
+                    continue;
+                }
+                let key = match &e.logical_key {
+                    Key::Space => " ".to_owned(),
+                    Key::Character(value) => e
+                        .text
+                        .as_ref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(value)
+                        .to_string(),
+                    Key::Unidentified(_) => "Unidentified".to_owned(),
+                    Key::Dead(Some(ch)) => ch.to_string(),
+                    Key::Dead(None) => String::new(),
+                    key => format!("{key:?}"),
+                };
+                let active = |a, b| ui.keys.contains(&a) || ui.keys.contains(&b);
+                let event = KeyboardEvent {
+                    key,
+                    code: format!("{:?}", e.key_code),
+                    key_code: 0,
+                    repeat: e.repeat,
+                    shift_key: active(KeyCode::ShiftLeft, KeyCode::ShiftRight),
+                    ctrl_key: active(KeyCode::ControlLeft, KeyCode::ControlRight),
+                    alt_key: active(KeyCode::AltLeft, KeyCode::AltRight),
+                    meta_key: active(KeyCode::SuperLeft, KeyCode::SuperRight),
+                };
+                if pressed {
+                    ui.instance.dispatch_key_down(event);
+                } else {
+                    ui.instance.dispatch_key_up(event);
+                }
+            }
+            WindowEvent::WindowFocused(e) if e.window == window_id && !e.focused => {
+                ui.focused = false;
+                ui.cursor = (-1.0, -1.0);
+                ui.keys.clear();
+                if let Some(id) = ui.active_touch.take() {
+                    ui.instance.dispatch_touch(TouchEvent {
+                        id,
+                        phase: TouchPhase::Cancelled,
+                        x: -1.0,
+                        y: -1.0,
+                    });
+                }
+                ui.instance.dispatch_mouse(
+                    -1.0,
+                    -1.0,
+                    MouseEvent::Down {
+                        x: -1.0,
+                        y: -1.0,
+                        button: MouseButton::Left,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn composite(
+    view: ViewQuery<(&ViewTarget, Option<&ResolvedCompositingSpace>), With<SoliteCamera>>,
+    draw: Res<OverlayDraw>,
+    mut pipelines: Local<
+        std::collections::HashMap<
+            (bevy::render::render_resource::TextureFormat, BlitColorSpace),
+            BlitContext,
+        >,
+    >,
+    mut ctx: RenderContext,
+) {
+    let Some(draw) = draw.0.as_ref() else {
+        return;
+    };
+    let (target, resolved_space) = view.into_inner();
+    let color_space = match ResolvedCompositingSpace::space(resolved_space) {
+        Some(CompositingSpace::Srgb) => BlitColorSpace::Srgb,
+        Some(CompositingSpace::Oklab) => BlitColorSpace::Oklab,
+        _ => BlitColorSpace::Linear,
+    };
+    let device = ctx.render_device().wgpu_device().clone();
+    let pipeline = pipelines
+        .entry((target.main_texture_format(), color_space))
+        .or_insert_with(|| {
+            BlitContext::for_color_space(&device, target.main_texture_format(), color_space)
+        });
+    let attachment = target.get_unsampled_color_attachment();
+    pipeline.encode_blit_to_view(
+        &device,
+        ctx.command_encoder(),
+        attachment.view,
+        target.main_texture().width(),
+        target.main_texture().height(),
+        std::slice::from_ref(draw),
+        attachment.ops.load,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::{
+        input::{keyboard::KeyboardInput, mouse::MouseButtonInput, touch::TouchInput},
+        window::CursorMoved,
+    };
+
+    #[derive(Resource, Default)]
+    struct ObservedFocus(bool);
+
+    fn observe_focus(ui: NonSend<SoliteUi>, mut observed: ResMut<ObservedFocus>) {
+        observed.0 = ui.has_focus();
+    }
+
+    #[test]
+    fn overlay_forwards_input_and_repaints_after_scale_change() {
+        let gpu = pollster::block_on(crate::gpu::GpuContext::headless()).expect("headless GPU");
+        let files = vec![
+            VirtualSourceFile {
+                path: "index.js".into(),
+                source: r#"
+                                        import { click } from "./handler.js";
+                    function App() {
+                        const button = __sol_createElement("button");
+                        __sol_setProperty(button, "onClick", click);
+                        __sol_setProperty(button, "onKeyDown", (event) => sendEvent("key", JSON.stringify({ key: event.key })));
+                        return button;
+                    }
+                    export default App;
+                "#
+                .into(),
+            },
+            VirtualSourceFile {
+                path: "handler.js".into(),
+                source: "export function click() { sendEvent('clicked', '{}'); }".into(),
+            },
+        ];
+        let settings = SolitePlugin::from_virtual_files(files)
+            .with_stylesheet("button { width: 100px; height: 40px; background: red; }")
+            .with_rect(OverlayRect {
+                x: 10,
+                y: 20,
+                width: 120,
+                height: 60,
+            });
+        let mut app = App::new();
+        app.add_message::<WindowEvent>()
+            .add_message::<SoliteEvent>()
+            .insert_resource(OverlaySettings(settings))
+            .insert_resource(RenderDevice::new((*gpu.device).clone()))
+            .insert_resource(RenderQueue::new((*gpu.queue).clone()))
+            .init_resource::<ObservedFocus>()
+            .add_systems(PreStartup, mount)
+            .add_systems(Startup, |_: NonSend<SoliteUi>| {})
+            .add_systems(PreUpdate, forward_input)
+            .add_systems(Update, observe_focus)
+            .add_systems(PostUpdate, update_ui);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.update();
+        let mut draw = OverlayDraw::default();
+        render_pending(&mut app.world_mut().non_send_mut::<SoliteUi>(), &mut draw);
+        assert!(draw.0.is_some());
+        assert_eq!(
+            app.world()
+                .non_send::<SoliteUi>()
+                .instance
+                .texture()
+                .width(),
+            120
+        );
+        app.world_mut()
+            .write_message(WindowEvent::CursorMoved(CursorMoved {
+                window,
+                position: Vec2::new(30.0, 30.0),
+                delta: None,
+            }));
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            app.world_mut()
+                .write_message(WindowEvent::MouseButtonInput(MouseButtonInput {
+                    button: BevyMouseButton::Left,
+                    state,
+                    window,
+                }));
+        }
+        app.update();
+        render_pending(&mut app.world_mut().non_send_mut::<SoliteUi>(), &mut draw);
+        let events = app
+            .world()
+            .resource::<bevy::ecs::message::Messages<SoliteEvent>>();
+        let mut cursor = events.get_cursor();
+        assert!(cursor.read(events).any(|event| event.0.name == "clicked"));
+        assert!(app.world().non_send::<SoliteUi>().has_focus());
+        assert!(app.world().resource::<ObservedFocus>().0);
+        app.world_mut()
+            .write_message(WindowEvent::KeyboardInput(KeyboardInput {
+                key_code: KeyCode::KeyA,
+                logical_key: Key::Character("a".into()),
+                state: ButtonState::Pressed,
+                text: Some("a".into()),
+                repeat: false,
+                window,
+            }));
+        app.update();
+        let events = app
+            .world()
+            .resource::<bevy::ecs::message::Messages<SoliteEvent>>();
+        let mut cursor = events.get_cursor();
+        assert!(
+            cursor
+                .read(events)
+                .any(|event| event.0.name == "key" && event.0.payload["key"] == "a")
+        );
+        let mut cursor = events.get_cursor_current();
+        for phase in [BevyTouchPhase::Started, BevyTouchPhase::Ended] {
+            app.world_mut()
+                .write_message(WindowEvent::TouchInput(TouchInput {
+                    phase,
+                    position: Vec2::new(30.0, 30.0),
+                    window,
+                    force: None,
+                    id: 7,
+                }));
+        }
+        app.update();
+        let events = app
+            .world()
+            .resource::<bevy::ecs::message::Messages<SoliteEvent>>();
+        assert!(cursor.read(events).any(|event| event.0.name == "clicked"));
+        app.world_mut()
+            .entity_mut(window)
+            .get_mut::<Window>()
+            .unwrap()
+            .resolution
+            .set_scale_factor_override(Some(2.0));
+        app.update();
+        assert_eq!(
+            app.world()
+                .non_send::<SoliteUi>()
+                .instance
+                .texture()
+                .width(),
+            240
+        );
+    }
+}

@@ -157,15 +157,13 @@ impl Hud {
     }
 
     pub fn draw(&mut self) -> BlitDraw {
-        let view = self.instance.render().clone();
         let scale = self.scale_factor;
-        BlitDraw {
-            view,
-            x: 0,
-            y: 0,
-            width: ((self.width as f64) * scale).round().max(1.0) as u32,
-            height: ((self.height as f64) * scale).round().max(1.0) as u32,
-        }
+        self.instance.render_draw(
+            0,
+            0,
+            ((self.width as f64) * scale).round().max(1.0) as u32,
+            ((self.height as f64) * scale).round().max(1.0) as u32,
+        )
     }
 
     fn config(
@@ -181,18 +179,12 @@ impl Hud {
         if let Some(obj) = initial_state.as_object_mut() {
             obj.insert("maxSpeed".to_string(), json!(max_speed_mph));
         }
-        InstanceConfig {
-            width: width.max(1),
-            height: height.max(1),
-            scale_factor,
-            device,
-            queue,
-            stylesheets: ui_stylesheets(),
-            document_scroll: false,
-            base_url: Some(format!("file://{}/", ui_dir().display())),
-            initial_state: Some(initial_state),
-            registered_resources: Vec::new(),
-        }
+        let mut config = InstanceConfig::new(device, queue, width.max(1), height.max(1))
+            .with_scale_factor(scale_factor)
+            .with_initial_state(initial_state);
+        config.stylesheets = ui_stylesheets();
+        config.base_url = Some(format!("file://{}/", ui_dir().display()));
+        config
     }
 }
 
@@ -501,7 +493,7 @@ mod tests {
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll");
-        let data = slice.get_mapped_range();
+        let data = slice.get_mapped_range().expect("read mapped HUD buffer");
         let mut pixels = Vec::with_capacity((width * height * 4) as usize);
         for row in 0..height {
             let start = (row * padded) as usize;
@@ -691,7 +683,9 @@ mod tests {
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll");
-        let data = slice.get_mapped_range();
+        let data = slice
+            .get_mapped_range()
+            .expect("read mapped composite buffer");
         let mut pixels = Vec::with_capacity((width * height * 4) as usize);
         for row in 0..height {
             let start = (row * padded) as usize;

@@ -10,7 +10,7 @@ pollster = "0.4"
 serde_json = "1"
 solite = { path = "../..", features = ["winit", "jsx-compiler"] }
 tokio = { version = "1", features = ["sync"] }
-wgpu = "29"
+wgpu = "30.0.1"
 winit = "0.30"
 
 [build-dependencies]

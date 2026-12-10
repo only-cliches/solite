@@ -26,6 +26,7 @@ use std::fmt;
 use std::sync::Arc;
 
 const BLIT_SHADER: &str = r#"
+override COLOR_SPACE: u32 = 0u;
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
 
@@ -62,9 +63,36 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    return textureSample(tex, samp, in.uv);
+    let color = textureSample(tex, samp, in.uv);
+    if COLOR_SPACE == 0u {
+        return color;
+    }
+    let rgb = select(color.rgb / 12.92, pow((color.rgb + 0.055) / 1.055, vec3<f32>(2.4)), color.rgb > vec3<f32>(0.04045));
+    if COLOR_SPACE == 1u {
+        return vec4<f32>(rgb, color.a);
+    }
+    let lms = pow(vec3<f32>(
+        dot(rgb, vec3<f32>(0.4122214708, 0.5363325363, 0.0514459929)),
+        dot(rgb, vec3<f32>(0.2119034982, 0.6806995451, 0.1073969566)),
+        dot(rgb, vec3<f32>(0.0883024619, 0.2817188376, 0.6299787005))
+    ), vec3<f32>(1.0 / 3.0));
+    return vec4<f32>(
+        dot(lms, vec3<f32>(0.2104542553, 0.7936177850, -0.0040720468)),
+        dot(lms, vec3<f32>(1.9779984951, -2.4285922050, 0.4505937099)),
+        dot(lms, vec3<f32>(0.0259040371, 0.7827717662, -0.8086757660)),
+        color.a
+    );
 }
 "#;
+
+// Vello stores sRGB values; Bevy's camera target may use a different space.
+#[cfg(feature = "bevy")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum BlitColorSpace {
+    Srgb,
+    Linear,
+    Oklab,
+}
 
 /// Error raised while bootstrapping the GPU.
 #[derive(Debug)]
@@ -112,6 +140,7 @@ impl GpuContext {
                 power_preference: wgpu::PowerPreference::None,
                 compatible_surface,
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
             .map_err(|err| GpuError::Adapter(err.to_string()))?;
@@ -201,6 +230,24 @@ pub struct BlitDraw {
 impl BlitContext {
     /// Build the shared pipeline for a framebuffer texture format.
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        Self::create(device, format, 0)
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) fn for_color_space(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        color_space: BlitColorSpace,
+    ) -> Self {
+        let mode = match color_space {
+            BlitColorSpace::Srgb => 0,
+            BlitColorSpace::Linear => 1,
+            BlitColorSpace::Oklab => 2,
+        };
+        Self::create(device, format, mode)
+    }
+
+    fn create(device: &wgpu::Device, format: wgpu::TextureFormat, color_space: u32) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("solite blit bgl"),
             entries: &[
@@ -257,7 +304,10 @@ impl BlitContext {
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("COLOR_SPACE", color_space as f64)],
+                    ..Default::default()
+                },
             }),
             multiview_mask: None,
             cache: None,
@@ -346,6 +396,7 @@ impl BlitContext {
         });
 
         pass.set_pipeline(&self.pipeline);
+        let max_size = device.limits().max_texture_dimension_2d;
         for draw in draws {
             let x = draw.x.min(target_width);
             let y = draw.y.min(target_height);
@@ -371,7 +422,14 @@ impl BlitContext {
             });
 
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+            pass.set_viewport(
+                x as f32,
+                y as f32,
+                draw.width.min(max_size) as f32,
+                draw.height.min(max_size) as f32,
+                0.0,
+                1.0,
+            );
             pass.set_scissor_rect(x, y, width, height);
             pass.draw(0..6, 0..1);
         }
@@ -411,7 +469,7 @@ pub fn present_to_surface(
     };
 
     if draws.is_empty() {
-        frame.present();
+        queue.present(frame);
         return false;
     }
 
@@ -429,7 +487,7 @@ pub fn present_to_surface(
         return true;
     }
 
-    frame.present();
+    queue.present(frame);
     false
 }
 
@@ -469,11 +527,248 @@ fn surface_config(
     wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,
+        color_space: wgpu::SurfaceColorSpace::Auto,
         width: width.max(1),
         height: height.max(1),
         present_mode: wgpu::PresentMode::AutoVsync,
         alpha_mode,
         view_formats: vec![],
         desired_maximum_frame_latency: 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipped_blit_preserves_texture_scale() {
+        let gpu = pollster::block_on(GpuContext::headless()).expect("headless GPU");
+        let extent = |width| wgpu::Extent3d {
+            width,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let texture = |width, usage| {
+            gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: extent(width),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let source = texture(
+            4,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &source,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[
+                255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255,
+            ],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(16),
+                rows_per_image: Some(1),
+            },
+            extent(4),
+        );
+        let target = texture(
+            2,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let blit = BlitContext::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        blit.blit(
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            2,
+            1,
+            &[BlitDraw {
+                view: source.create_view(&wgpu::TextureViewDescriptor::default()),
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 1,
+            }],
+        )
+        .expect("blit");
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
+                },
+            },
+            extent(2),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |result| result.expect("map output"));
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll GPU");
+        let pixels = slice.get_mapped_range().expect("read output");
+        assert_eq!(&pixels[..8], &[255, 0, 0, 255, 255, 0, 0, 255]);
+    }
+
+    #[cfg(feature = "bevy")]
+    #[test]
+    fn bevy_blit_converts_srgb_to_each_compositing_space() {
+        let gpu = pollster::block_on(GpuContext::headless()).expect("headless GPU");
+        let size = wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let texture = |format, usage| {
+            gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let source = texture(
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        for (format, color_space) in [
+            (wgpu::TextureFormat::Rgba8Unorm, BlitColorSpace::Srgb),
+            (wgpu::TextureFormat::Rgba8UnormSrgb, BlitColorSpace::Linear),
+            (wgpu::TextureFormat::Rgba16Float, BlitColorSpace::Oklab),
+        ] {
+            let alpha = if color_space == BlitColorSpace::Oklab {
+                255
+            } else {
+                128
+            };
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &source,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &[128, 128, 128, alpha],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4),
+                    rows_per_image: Some(1),
+                },
+                size,
+            );
+            let target = texture(
+                format,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            );
+            let blit = BlitContext::for_color_space(&gpu.device, format, color_space);
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            blit.encode_blit_to_view(
+                &gpu.device,
+                &mut encoder,
+                &target.create_view(&wgpu::TextureViewDescriptor::default()),
+                1,
+                1,
+                &[BlitDraw {
+                    view: source.create_view(&wgpu::TextureViewDescriptor::default()),
+                    x: 0,
+                    y: 0,
+                    width: 1,
+                    height: 1,
+                }],
+                wgpu::LoadOp::Clear(wgpu::Color {
+                    r: 1.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                }),
+            );
+            gpu.queue.submit([encoder.finish()]);
+            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 256,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &target,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(1),
+                    },
+                },
+                size,
+            );
+            gpu.queue.submit([encoder.finish()]);
+            let slice = buffer.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |result| result.expect("map output"));
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("poll GPU");
+            let pixels = slice.get_mapped_range().expect("read output");
+            if color_space == BlitColorSpace::Oklab {
+                let l = u16::from_le_bytes([pixels[0], pixels[1]]);
+                assert!(
+                    (0x38c0..=0x38d8).contains(&l),
+                    "unexpected Oklab lightness {l:#x}"
+                );
+            } else if color_space == BlitColorSpace::Srgb {
+                assert!(
+                    (190..=193).contains(&pixels[0]) && (63..=65).contains(&pixels[1]),
+                    "unexpected sRGB blend: {:?}",
+                    &pixels[..4]
+                );
+            } else {
+                assert!(
+                    (203..=206).contains(&pixels[0]) && (91..=94).contains(&pixels[1]),
+                    "unexpected linear blend: {:?}",
+                    &pixels[..4]
+                );
+            }
+        }
     }
 }

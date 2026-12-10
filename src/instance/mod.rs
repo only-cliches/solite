@@ -64,6 +64,47 @@ pub struct InstanceConfig {
     pub registered_resources: Vec<(String, Vec<u8>)>,
 }
 
+impl InstanceConfig {
+    /// Create a configuration using logical pixel dimensions and the host GPU.
+    pub fn new(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            scale_factor: 1.0,
+            device,
+            queue,
+            stylesheets: Vec::new(),
+            document_scroll: false,
+            base_url: None,
+            initial_state: None,
+            registered_resources: Vec::new(),
+        }
+    }
+
+    /// Add a stylesheet before the component is mounted.
+    pub fn with_stylesheet(mut self, css: impl Into<String>) -> Self {
+        self.stylesheets.push(css.into());
+        self
+    }
+
+    /// Set the physical pixels per logical pixel.
+    pub fn with_scale_factor(mut self, scale_factor: f64) -> Self {
+        self.scale_factor = scale_factor;
+        self
+    }
+
+    /// Set the state available when the component mounts.
+    pub fn with_initial_state(mut self, state: serde_json::Value) -> Self {
+        self.initial_state = Some(state);
+        self
+    }
+}
+
 /// Opaque identifier for a stylesheet registered via
 /// [`Instance::add_stylesheet`]. Pass to [`Instance::replace_stylesheet`] or
 /// [`Instance::remove_stylesheet`] to update or drop the sheet.
@@ -193,6 +234,7 @@ pub struct Instance {
     texture: wgpu::Texture,
     texture_view: wgpu::TextureView,
     state: StateHandle,
+    synced: crate::synced::SyncRegistry,
     #[allow(dead_code)]
     event_tx: tokio::sync::mpsc::UnboundedSender<Event>,
     container_id: usize,

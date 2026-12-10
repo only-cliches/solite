@@ -1,4 +1,3 @@
-import { render } from "solite-runtime";
 
 function App() {
   const targetLabel = globalThis.state.targetLabel || "Pane";
@@ -184,4 +183,4 @@ function App() {
   );
 }
 
-render(() => App(), __SOL_ROOT__);
+export default App;

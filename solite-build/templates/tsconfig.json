@@ -11,7 +11,8 @@
     "noImplicitAny": false,
     "types": [],
     "paths": {
-      "solite-runtime": ["./runtime.d.ts"]
+      "solite-runtime": ["./runtime.d.ts"],
+      "solid-js": ["./runtime.d.ts"]
     }
   },
   "include": ["index.tsx", "runtime.d.ts"]

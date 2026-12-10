@@ -14,11 +14,20 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  Errored,
+  For,
+  flush,
+  Loading,
+  Match,
   onCleanup,
+  Repeat,
+  Reveal,
+  Show,
+  Switch,
   untrack,
 } from "solid-js";
-import { createRenderer } from "solid-js/universal";
-import { createStore } from "solid-js/store";
+import { createRenderer } from "@solidjs/universal";
+import { createStore } from "solid-js";
 
 // Opaque wrapper for a Rust-side blitz-dom node ID.
 export interface NodeHandle {
@@ -113,9 +122,15 @@ const setStateForParts = (parts: PathPart[], value: unknown): void => {
     stateMap = nextState as unknown as Record<string, unknown>;
     setStateForPath = nextSetter;
     proxyCache.clear();
+    flush();
     return;
   }
-  (setStateForPath as (...args: any[]) => void)(...parts, value);
+  (setStateForPath as (update: (draft: any) => void) => void)((draft) => {
+    let target = draft;
+    for (const part of parts.slice(0, -1)) target = target[part];
+    target[parts[parts.length - 1]] = value;
+  });
+  flush();
 };
 
 const propToPart = (raw: string | symbol): PathPart | undefined => {
@@ -255,7 +270,7 @@ const applyStatePatch = (path: string, value: unknown): void => {
     proxyCache.clear();
     return;
   }
-  (setStateForPath as (...args: any[]) => void)(...parts, value);
+  setStateForParts(parts, value);
 };
 
 // Host can initialize and inspect this object directly in JS code:
@@ -300,6 +315,90 @@ globalThis.__sol_apply_state_patch = (path: string, value_json: string) => {
   }
   applyStatePatch(path, value);
 };
+
+type SyncSource = "rust" | "js";
+type SyncListener = (value: unknown, source: SyncSource) => void;
+
+const syncedSlots = new Map<string, {
+  value: ReturnType<typeof createSignal<unknown>>;
+  writable: boolean | undefined;
+  listeners: Set<SyncListener>;
+}>();
+const syncedWrites = new Map<string, string>();
+
+function syncedSlot(name: string) {
+  let slot = syncedSlots.get(name);
+  if (!slot) {
+    slot = { value: createSignal<unknown>(undefined), writable: undefined, listeners: new Set() };
+    syncedSlots.set(name, slot);
+  }
+  return slot;
+}
+
+function freezeSnapshot(value: unknown): unknown {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) freezeSnapshot(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export const synced = {
+  get<T = unknown>(name: string): T | undefined {
+    return syncedSlot(name).value[0]() as T | undefined;
+  },
+  set(name: string, value: unknown): void {
+    const writable = syncedSlots.get(name)?.writable;
+    if (writable === undefined) throw new Error("Unknown synced value: " + name);
+    if (!writable) throw new Error("Synced value is read-only: " + name);
+    const json = JSON.stringify(value);
+    if (json === undefined) throw new TypeError("Synced values require a JSON representation");
+    syncedWrites.set(name, json);
+  },
+  onChange<T = unknown>(name: string, listener: (value: T, source: SyncSource) => void): () => void {
+    const listeners = syncedSlot(name).listeners;
+    const notify: SyncListener = (value, source) => listener(value as T, source);
+    listeners.add(notify);
+    return () => { listeners.delete(notify); };
+  },
+};
+
+Object.assign(globalThis, {
+  synced,
+  __sol_publish_synced(json: string, source: SyncSource) {
+    const updates = JSON.parse(json) as [string, unknown, boolean][];
+    const notify: Array<() => void> = [];
+    for (const [name, raw, writable] of updates) {
+      const slot = syncedSlot(name);
+      const initialized = slot.writable !== undefined;
+      const value = freezeSnapshot(raw);
+      slot.writable = writable;
+      slot.value[1](() => value);
+      if (initialized) {
+        for (const listener of slot.listeners) {
+          notify.push(() => {
+            try {
+              listener(value, source);
+            } catch (error) {
+              console.error(error);
+            }
+          });
+        }
+      }
+    }
+    // Solid publishes signal writes on flush, so listeners can read the new snapshot.
+    flush();
+    for (const listener of notify) listener();
+    if (notify.length > 0) flush();
+  },
+  __sol_take_synced_writes() {
+    if (syncedWrites.size === 0) return null;
+    const writes = Array.from(syncedWrites, ([name, json]) => [name, JSON.parse(json)]);
+    syncedWrites.clear();
+    return JSON.stringify(writes);
+  },
+  __sol_has_synced_writes: () => syncedWrites.size > 0,
+});
 
 const runtimeEventListeners = new Map<string, Set<RuntimeEventListener>>();
 
@@ -397,31 +496,6 @@ const classListToString = (value: unknown): string => {
     .join(" ");
 };
 
-// Track attributes we've already warned about so a list of N offending rows
-// produces one message, not N. The branch fires at element creation, not per
-// frame, so this only guards against repeated component instances.
-const warnedAttributeFns = new Set<string>();
-
-const warnUncalledAttributeFn = (name: string): void => {
-  const warn = (globalThis as any).__sol_dev_warn;
-  // `__sol_dev_warn` is only installed in debug builds; optional chaining keeps
-  // this zero-cost (the template literal is not built) in release.
-  if (typeof warn !== "function" || warnedAttributeFns.has(name)) {
-    return;
-  }
-  warnedAttributeFns.add(name);
-  const message =
-    `attribute \`${name}\` was given a function instead of a value, so it is ` +
-    `applied once and never updates. Call the getter in the attribute — e.g. ` +
-    `\`${name}={fn()}\` not \`${name}={fn}\` — so it is wrapped in a reactive effect.`;
-  warn(message);
-  // Mirror into a global array for host/test introspection. Only reached in
-  // dev builds (guarded by the host binding above), so release stays clean.
-  const sink = ((globalThis as any).__sol_dev_warnings =
-    (globalThis as any).__sol_dev_warnings || []);
-  sink.push(message);
-};
-
 const applyRuntimeProperty = (
   node: NodeHandle | number,
   name: string,
@@ -429,26 +503,12 @@ const applyRuntimeProperty = (
   _prev?: unknown,
 ): unknown => {
   const id = unwrap(node);
-  const event =
-    typeof name === "string"
-      ? (globalThis as any).__sol_extractEventName?.(name)
-      : null;
 
   if (name === "ref") {
     if (typeof value === "function") {
       return untrack(() => (value as (node: NodeHandle | number) => unknown)(node));
     }
     return value;
-  }
-
-  if (typeof value === "function" && event == null) {
-    // A function reaching a non-event, non-ref attribute means it was passed by
-    // reference (`attr={fn}`) instead of called (`attr={fn()}`). The compiler
-    // only wraps call/member expressions in a reactive effect, so the bare-
-    // reference form is applied once and never updates. Warn (dev builds only),
-    // then degrade gracefully by calling it once.
-    warnUncalledAttributeFn(name);
-    value = (value as () => unknown)();
   }
 
   if (name === "style") {
@@ -490,6 +550,14 @@ const renderer = createRenderer<NodeHandle>({
 const render = (code: unknown, root: number | NodeHandle | null) =>
   renderer.render(code, typeof root === "number" ? wrap(root) : root);
 
+const mountDefault = (component: unknown, root: number): void => {
+  if (typeof component !== "function") {
+    throw new TypeError("The UI entry module must default export a component function");
+  }
+  render(component, root);
+};
+(globalThis as any).__sol_mount_default = mountDefault;
+
 // JSX-compatible createElement: handles `createElement(tag, props, ...children)`
 // produced by esbuild's `--jsx=transform --jsx-factory=createElement`.
 // Single-arg calls (Solid-internal) still work.
@@ -518,7 +586,10 @@ const jsxCreateElement = (
       // Functions whose names start with `on` are event handlers — pass
       // through verbatim. Other functions are reactive value getters.
       if (typeof value === "function" && !/^on[A-Z]/.test(key)) {
-        createEffect(() => applyRuntimeProperty(id, key, value()));
+        createEffect(
+          () => value(),
+          (next) => applyRuntimeProperty(id, key, next),
+        );
       } else {
         applyRuntimeProperty(id, key, value);
       }
@@ -544,8 +615,7 @@ const jsxCreateElement = (
       !Array.isArray(v) &&
       typeof v !== "object";
 
-    createEffect(() => {
-      const value = getter();
+    createEffect(getter, (value) => {
       if (
         prevWasSingleText &&
         prevInsertedIds.length === 1 &&
@@ -618,7 +688,6 @@ const jsxCreateElement = (
 export const createComponent = renderer.createComponent;
 export const createElement = jsxCreateElement;
 export const createTextNode = renderer.createTextNode;
-export { render };
 export const effect = renderer.effect;
 export const insertNode = renderer.insertNode;
 export const insert = renderer.insert;
@@ -626,17 +695,7 @@ export const memo = renderer.memo;
 export const spread = renderer.spread;
 export const setProp = renderer.setProp;
 export const mergeProps = renderer.mergeProps;
-// The JSX compiler always emits a prelude that imports `use` and `For` from
-// the runtime, even when the component doesn't reference them. Re-export them
-// here so the import resolves; `For` provides Solid's standard <For> helper
-// for list rendering, and `use` exposes the `use:` directive primitive.
+// The universal compiler always imports its renderer helpers from this module.
 export const use = renderer.use;
-const _For = (props: { each?: any[]; children: (item: any, index: () => number) => any; fallback?: any }) => {
-  const each = props.each;
-  if (!each || !each.length) {
-    return typeof props.fallback === "function" ? props.fallback() : props.fallback;
-  }
-  return each.map((item, index) => props.children(item, () => index));
-};
-export { _For as For };
-export { createEffect, createMemo, createSignal, onCleanup, untrack };
+export { Errored, For, Loading, Match, Repeat, Reveal, Show, Switch };
+export { createEffect, createMemo, createSignal, createStore, flush, onCleanup, untrack };

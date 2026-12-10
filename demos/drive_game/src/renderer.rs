@@ -684,7 +684,7 @@ mod tests {
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll");
-        let data = slice.get_mapped_range();
+        let data = slice.get_mapped_range().expect("read mapped scene buffer");
 
         let mut pixels = Vec::with_capacity((width * height * 4) as usize);
         for row in 0..height {

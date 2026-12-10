@@ -16,7 +16,6 @@ use solite::{Instance, InstanceConfig, MouseButton, MouseEvent, capture::capture
 // writes global state and a controlled `value` binding so this example
 // exercises the same update path as reactive JSX-based `<select>` usage.
 const COMPONENT: &str = r#"
-import { render } from "solite-runtime";
 
 function App() {
   function mkOpt(value, text, disabled) {
@@ -50,7 +49,7 @@ function App() {
   );
 }
 
-render(() => <App />, __SOL_ROOT__);
+export default App;
 "#;
 
 const CSS: &str = r#"

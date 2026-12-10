@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use blitz_dom::BaseDocument;
 use relative_path::{RelativePath, RelativePathBuf};
 use rquickjs::loader::{BuiltinLoader, BuiltinResolver, FileResolver, Loader};
-use rquickjs::{Context, Ctx, Error, Module, Object, Runtime, Value};
+use rquickjs::{Context, Ctx, Error, Function, Module, Object, Runtime, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use url::Url;
 
@@ -26,7 +26,7 @@ use crate::state::StateHandle;
 use solite_build as compiler;
 
 const SOLID_RUNTIME: &str = include_str!("../../js/dist/runtime.js");
-const SOLID_JS_RUNTIME: &str = r#"export { createEffect, createMemo, createSignal, onCleanup, untrack } from "solite-runtime";"#;
+const SOLID_JS_RUNTIME: &str = r#"export { createEffect, createMemo, createSignal, createStore, Errored, flush, For, Loading, Match, onCleanup, Repeat, Reveal, Show, Switch, untrack } from "solite-runtime";"#;
 
 const DEFAULT_JOB_BUDGET: u32 = 256;
 const MODULE_PATTERNS: [&str; 6] = ["{}.js", "{}.mjs", "{}.jsx", "{}.ts", "{}.tsx", "{}.css"];
@@ -425,7 +425,7 @@ impl JsContext {
                 .set("__SOL_ROOT__", container_id)
                 .map_err(|err| JsContextError::MountError(err.to_string()))?;
 
-            let bytes = component_source.as_bytes().to_vec();
+            let bytes = format!("import \"solite-runtime\";\n{component_source}").into_bytes();
             let module = Module::declare(ctx.clone(), module_path, bytes)
                 .map_err(|err| {
                     let caught = ctx.catch();
@@ -438,7 +438,7 @@ impl JsContext {
                     ))
                 })?;
 
-            let (_m, _promise) = module.eval().map_err(|err| {
+            let (module, _promise) = module.eval().map_err(|err| {
                 JsContextError::MountError(format!(
                     "failed to evaluate module '{module_path}': {err}",
                 ))
@@ -449,6 +449,23 @@ impl JsContext {
                     break;
                 }
             }
+
+            let component: Function = module.get("default").map_err(|err| {
+                JsContextError::MountError(format!(
+                    "entry module '{module_path}' must default export a component function: {err}",
+                ))
+            })?;
+            let mount: Function = ctx
+                .globals()
+                .get("__sol_mount_default")
+                .map_err(|err| JsContextError::MountError(err.to_string()))?;
+            mount
+                .call::<_, ()>((component, container_id))
+                .map_err(|err| {
+                    JsContextError::MountError(format!(
+                        "failed to mount default export from '{module_path}': {err}",
+                    ))
+                })?;
 
             let init_state =
                 serde_json::to_string(&state.snapshot()).unwrap_or_else(|_| "{}".into());
@@ -461,6 +478,11 @@ impl JsContext {
             );
             ctx.eval::<rquickjs::Value, _>(init_code)
                 .map_err(|err| JsContextError::MountError(format!("failed to initialize state: {err}")))?;
+            for _ in 0..DEFAULT_JOB_BUDGET {
+                if !ctx.execute_pending_job() {
+                    break;
+                }
+            }
             Ok(())
         })
     }
@@ -491,6 +513,61 @@ impl JsContext {
             needs_paint: has_patches || jobs_ran > 0,
             jobs_pending: self.runtime.is_job_pending(),
         }
+    }
+
+    pub(crate) fn publish_synced(
+        &self,
+        updates: &[crate::synced::SyncUpdate],
+        source: &str,
+    ) -> bool {
+        if updates.is_empty() {
+            return false;
+        }
+        self.context.with(|ctx| {
+            let result = ctx
+                .globals()
+                .get::<_, rquickjs::Function>("__sol_publish_synced")
+                .and_then(|publish| {
+                    publish.call::<_, ()>((serde_json::to_string(updates).unwrap(), source))
+                });
+            if let Err(error) = result {
+                eprintln!("Could not publish synced values: {error}");
+                if error.is_exception() {
+                    ctx.catch();
+                }
+            }
+        });
+        true
+    }
+
+    pub(crate) fn take_synced_writes(&self) -> Vec<(String, serde_json::Value)> {
+        self.context.with(|ctx| {
+            let result = ctx
+                .globals()
+                .get::<_, rquickjs::Function>("__sol_take_synced_writes")
+                .and_then(|take| take.call::<_, Option<String>>(()));
+            match result {
+                Ok(Some(json)) => serde_json::from_str(&json).unwrap_or_default(),
+                Ok(None) => Vec::new(),
+                Err(error) => {
+                    eprintln!("Could not read synced writes: {error}");
+                    if error.is_exception() {
+                        ctx.catch();
+                    }
+                    Vec::new()
+                }
+            }
+        })
+    }
+
+    pub(crate) fn synced_work_pending(&self) -> bool {
+        self.runtime.is_job_pending()
+            || self.context.with(|ctx| {
+                ctx.globals()
+                    .get::<_, rquickjs::Function>("__sol_has_synced_writes")
+                    .and_then(|pending| pending.call::<_, bool>(()))
+                    .unwrap_or(false)
+            })
     }
 
     // ── Event dispatch ────────────────────────────────────────────────────────
@@ -1171,7 +1248,12 @@ fn make_key_event<'js>(
 struct SoliteModuleLoader;
 
 impl Loader for SoliteModuleLoader {
-    fn load<'js>(&mut self, ctx: &Ctx<'js>, path: &str) -> rquickjs::Result<Module<'js>> {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        path: &str,
+        _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
+    ) -> rquickjs::Result<Module<'js>> {
         if path.ends_with(".css") {
             let css_text = std::fs::read_to_string(path)
                 .map_err(|err| Error::new_loading_message(path, err.to_string()))?;
@@ -1197,7 +1279,12 @@ fn is_jsx_or_ts_module(path: &Path) -> bool {
 struct CssLoader;
 
 impl Loader for CssLoader {
-    fn load<'js>(&mut self, ctx: &Ctx<'js>, path: &str) -> rquickjs::Result<Module<'js>> {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        path: &str,
+        _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
+    ) -> rquickjs::Result<Module<'js>> {
         if !path.ends_with(".css") {
             return Err(Error::new_loading(path));
         }
@@ -1282,6 +1369,7 @@ impl rquickjs::loader::Resolver for VirtualModuleResolver {
         _ctx: &Ctx<'js>,
         base: &str,
         name: &str,
+        _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
         let resolved = if !name.starts_with('.') {
             None
@@ -1313,7 +1401,12 @@ impl VirtualModuleLoader {
 }
 
 impl Loader for VirtualModuleLoader {
-    fn load<'js>(&mut self, ctx: &Ctx<'js>, path: &str) -> rquickjs::Result<Module<'js>> {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        path: &str,
+        _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
+    ) -> rquickjs::Result<Module<'js>> {
         let path_ref = RelativePath::new(path);
         let Some(source) = self.modules.files.get(path_ref) else {
             return Err(Error::new_loading(path));
@@ -1373,15 +1466,14 @@ mod tests {
         std::fs::write(
             &module_path,
             r#"
-            import { render } from "solite-runtime";
-            import { tag } from "./child";
+                        import { tag } from "./child";
             globalThis.__resolved_module = tag;
             function App() {
               const d = __sol_createElement("div");
               __sol_insertNode(d, __sol_createTextNode(globalThis.__resolved_module), null);
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
         )
         .expect("write main");
@@ -1434,15 +1526,14 @@ mod tests {
         std::fs::write(
             &module_path,
             r#"
-            import { render } from "solite-runtime";
-            import { tag } from "./child.tsx";
+                        import { tag } from "./child.tsx";
             globalThis.__resolved_module = tag;
             function App() {
               const d = __sol_createElement("div");
               __sol_insertNode(d, __sol_createTextNode(globalThis.__resolved_module), null);
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
         )
         .expect("write main");
@@ -1480,15 +1571,14 @@ mod tests {
         std::fs::write(
             &module_path,
             r#"
-            import { render } from "solite-runtime";
-            import "./styles.css";
+                        import "./styles.css";
             function App() {
               const d = __sol_createElement("div");
               __sol_setProperty(d, "class", "tagged");
               __sol_setProperty(d, "style", "display:block; width:40px; height:40px;");
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
         )
         .expect("write main");
@@ -1568,8 +1658,7 @@ mod tests {
             VirtualSourceFile {
                 path: "app.tsx".to_string(),
                 source: r#"
-                import { render } from "solite-runtime";
-                import { createEffect, createSignal } from "solid-js";
+                                import { createEffect, createSignal } from "solid-js";
                 import { label } from "./child";
 
                 globalThis.__label = label;
@@ -1578,15 +1667,15 @@ mod tests {
                 function App() {
                   const [count, setCount] = createSignal(1);
                   globalThis.__setCount = setCount;
-                  createEffect(() => {
-                    globalThis.__count = count();
+                  createEffect(() => count(), (value) => {
+                    globalThis.__count = value;
                   });
                   const d = __sol_createElement("div");
                   __sol_insertNode(d, __sol_createTextNode(label), null);
                   return d;
                 }
 
-                render(() => App(), __SOL_ROOT__);
+                export default App;
                 "#
                 .to_string(),
             },
@@ -1601,11 +1690,10 @@ mod tests {
         let state = StateHandle::new(json!({}));
         let (tx, _rx) = mpsc::unbounded_channel();
 
-        let _ = js.mount_with_module_path(
+        let mount_result = js.mount_with_module_path(
             "app.tsx",
             r#"
-            import { render } from "solite-runtime";
-            import { createEffect, createSignal } from "solid-js";
+                        import { createEffect, createSignal } from "solid-js";
             import { label } from "./child";
 
             globalThis.__label = label;
@@ -1614,20 +1702,24 @@ mod tests {
             function App() {
               const [count, setCount] = createSignal(1);
               globalThis.__setCount = setCount;
-              createEffect(() => {
-                globalThis.__count = count();
+              createEffect(() => count(), (value) => {
+                globalThis.__count = value;
               });
               const d = __sol_createElement("div");
               __sol_insertNode(d, __sol_createTextNode(label), null);
               return d;
             }
 
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
             None,
             tx,
+        );
+        assert!(
+            mount_result.is_ok(),
+            "virtual Solid mount failed: {mount_result:?}"
         );
 
         let label: String = js.context.with(|ctx| ctx.eval("__label")).expect("label");
@@ -1655,12 +1747,11 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const d = __sol_createElement("div");
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -1688,15 +1779,14 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const btn = __sol_createElement("button");
               __sol_setProperty(btn, "onKeyDown", (event) => {
                 sendEvent("down", JSON.stringify(event));
               });
               return btn;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -1746,15 +1836,14 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const btn = __sol_createElement("button");
               __sol_setProperty(btn, "onWheel", (event) => {
                 sendEvent("wheel", JSON.stringify(event));
               });
               return btn;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -1796,8 +1885,7 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const parent = __sol_createElement("div");
               const child = __sol_createElement("div");
               __sol_setProperty(parent, "onScroll", (event) => {
@@ -1807,7 +1895,7 @@ mod tests {
               __sol_insertNode(parent, child, null);
               return parent;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -1852,13 +1940,12 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const btn = __sol_createElement("button");
               __sol_setProperty(btn, "onClick", () => {});
               return btn;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -1893,15 +1980,14 @@ mod tests {
         // Component that records which node_id it gets for the button.
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            globalThis.__btn_id = null;
+                        globalThis.__btn_id = null;
             function App() {
               const btn = __sol_createElement("button");
               globalThis.__btn_id = btn;
               __sol_setProperty(btn, "onClick", () => {});
               return btn;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2008,15 +2094,14 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const d = __sol_createElement("div");
               __sol_setProperty(d, "style", "color:white");
               const t = __sol_createTextNode("hello");
               __sol_insertNode(d, t, null);
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2047,14 +2132,13 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            globalThis.__read_counter = () => globalThis.state.counter;
+                        globalThis.__read_counter = () => globalThis.state.counter;
             function App() {
               const d = __sol_createElement("div");
               __sol_insertNode(d, __sol_createTextNode("state bridge"), null);
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2084,8 +2168,7 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            globalThis.__write_state = () => {
+                        globalThis.__write_state = () => {
               globalThis.state.counter = 42;
               globalThis.state.items = [];
               globalThis.state.items[0] = "first";
@@ -2097,7 +2180,7 @@ mod tests {
               __sol_insertNode(d, __sol_createTextNode("proxy"), null);
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2134,8 +2217,7 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            const originalApply = globalThis.__sol_apply_state_patch;
+                        const originalApply = globalThis.__sol_apply_state_patch;
             globalThis.__patchLog = [];
             if (typeof originalApply === "function") {
               globalThis.__sol_apply_state_patch = (path, value) => {
@@ -2148,7 +2230,7 @@ mod tests {
               __sol_insertNode(d, __sol_createTextNode("patch-order"), null);
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2197,8 +2279,7 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            addEventListener("host:ping", (event) => {
+                        addEventListener("host:ping", (event) => {
               globalThis.state.lastMessage = event.detail.message;
               sendEvent("seen", JSON.stringify({
                 type: event.type,
@@ -2211,7 +2292,7 @@ mod tests {
               __sol_insertNode(d, __sol_createTextNode("runtime events"), null);
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2243,8 +2324,7 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            globalThis.__runtimeEventCalls = 0;
+                        globalThis.__runtimeEventCalls = 0;
             const listener = () => {
               globalThis.__runtimeEventCalls += 1;
             };
@@ -2255,7 +2335,7 @@ mod tests {
               __sol_insertNode(d, __sol_createTextNode("runtime remove"), null);
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2281,15 +2361,14 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const btn = __sol_createElement("button");
               __sol_setProperty(btn, "onClick", () => {
                 globalThis.state.count = (globalThis.state.count || 0) + 1;
               });
               return btn;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2321,12 +2400,11 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const d = __sol_createElement("div");
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2366,8 +2444,7 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const parent = __sol_createElement("div");
               const child = __sol_createElement("button");
               __sol_setProperty(parent, "onMouseOver", (event) => {
@@ -2376,7 +2453,7 @@ mod tests {
               __sol_insertNode(parent, child, null);
               return parent;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2422,13 +2499,12 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const btn = __sol_createElement("button");
               __sol_setProperty(btn, "onClick", () => sendEvent("clicked", "{}"));
               return btn;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2470,15 +2546,14 @@ mod tests {
         // Build: container → parent_div → child_span (handler on parent_div)
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const parent = __sol_createElement("div");
               __sol_setProperty(parent, "onClick", () => {});
               const child = __sol_createElement("span");
               __sol_insertNode(parent, child, null);
               return parent;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2508,15 +2583,14 @@ mod tests {
 
         let _ = js.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const parent = __sol_createElement("div");
               __sol_setProperty(parent, "onClick", () => sendEvent("parent_clicked", "{}"));
               const child = __sol_createElement("span");
               __sol_insertNode(parent, child, null);
               return parent;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             container_id,
             &state,
@@ -2555,13 +2629,12 @@ mod tests {
 
         let _ = js1.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const btn = __sol_createElement("button");
               __sol_setProperty(btn, "onClick", () => {});
               return btn;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             cid1,
             &state,
@@ -2571,12 +2644,11 @@ mod tests {
 
         let _ = js2.mount(
             r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const t = __sol_createTextNode("other");
               return t;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
             cid2,
             &state,

@@ -778,7 +778,19 @@ impl BaseDocument {
     pub fn deep_clone_node(&mut self, node_id: usize) -> usize {
         // Load existing node
         let node = &self.nodes[node_id];
-        let data = node.data.clone();
+        let mut data = node.data.clone();
+
+        match &mut data {
+            NodeData::Element(elem) | NodeData::AnonymousBlock(elem) => {
+                if let Some(arc) = elem.style_attribute.as_mut() {
+                    let read_guard = self.guard().read();
+                    let block = arc.read_with(&read_guard);
+                    *arc = ServoArc::new(self.guard().wrap(block.clone()));
+                }
+            }
+            _ => {}
+        }
+
         let children = node.children.clone();
 
         // Create new node
@@ -1131,6 +1143,10 @@ impl BaseDocument {
 
     pub fn snapshot_node(&mut self, node_id: usize) {
         let node = &mut self.nodes[node_id];
+        // Stylo cannot invalidate a snapshot until the node has a computed style.
+        if node.primary_styles().is_none() {
+            return;
+        }
         let opaque_node_id = TNode::opaque(&&*node);
         node.has_snapshot = true;
         node.snapshot_handled
@@ -1539,9 +1555,6 @@ impl BaseDocument {
         let mut bubble_x = 0.0;
         let mut bubble_y = 0.0;
 
-        // taffy's `scroll_width`/`scroll_height` already return the maximum
-        // scrollable distance (content_size - size, floored at 0), so they
-        // are the upper bound for scroll_offset directly.
         let scroll_width = node.final_layout.scroll_width() as f64;
         let scroll_height = node.final_layout.scroll_height() as f64;
 

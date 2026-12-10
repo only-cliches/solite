@@ -1,7 +1,7 @@
-import { render, createSignal } from "solite-runtime";
+import { createSignal } from "solite-runtime";
 import "./styles.css";
 
-function App() {
+export default function App() {
   const [count, setCount] = createSignal(0);
 
   return (
@@ -13,5 +13,3 @@ function App() {
     </main>
   );
 }
-
-render(() => App(), __SOL_ROOT__);

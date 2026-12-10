@@ -2,6 +2,7 @@
 name = "solite"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 description = "Embeddable, GPU-accelerated UI for games and native apps: SolidJS reactivity + real HTML/CSS, rendered with Blitz on wgpu."
 repository = "https://github.com/only-cliches/solite"
 homepage = "https://github.com/only-cliches/solite"
@@ -11,13 +12,13 @@ keywords = ["ui", "gui", "gamedev", "solidjs", "wgpu"]
 categories = ["gui", "game-development", "rendering"]
 
 [workspace]
-members = ["solite-build", "demos/drive_game"]
+members = ["solite-build", "demos/drive_game", "demos/bevy_overlay"]
 # The vendored blitz packages are their own workspace; keep them out of ours.
 exclude = ["vendor"]
 resolver = "2"
 
 [features]
-default = ["with_system_fonts", "jsx-compiler"]
+default = ["with_system_fonts"]
 with_system_fonts = ["blitz-dom/system_fonts"]
 jsx-compiler = ["dep:solite-build"]
 # Optional screenshot capture helper (`solite::capture`) with opt-in `image` support.
@@ -33,26 +34,25 @@ winit = ["dep:winit"]
 # readers (NVDA / VoiceOver / Orca) see a live tree. Implies `winit` because
 # the adapter is winit-facing.
 a11y = ["winit", "dep:accesskit", "dep:accesskit_winit"]
+# Bevy plugin for a single UI overlay on a 3D camera.
+bevy = ["dep:bevy"]
 
 [dependencies]
-blitz-dom = { version = "=0.3.0-alpha.4", path = "vendor/blitz/packages/blitz-dom", default-features = false, features = ["svg", "woff", "accessibility", "file_input", "custom-widget", "incremental"] }
-blitz-paint = { version = "=0.3.0-alpha.4", path = "vendor/blitz/packages/blitz-paint" }
-blitz-traits = { version = "=0.3.0-alpha.4", path = "vendor/blitz/packages/blitz-traits" }
+blitz-dom = { version = "=0.3.0-alpha.6", path = "vendor/blitz/packages/blitz-dom", default-features = false, features = ["svg", "woff", "accessibility", "file_input", "custom-widget", "incremental"] }
+blitz-paint = { version = "=0.3.0-alpha.6", path = "vendor/blitz/packages/blitz-paint" }
+blitz-traits = { version = "=0.3.0-alpha.6", path = "vendor/blitz/packages/blitz-traits" }
 anyrender = "0.11"
-anyrender_vello = "0.11"
-# Used directly by the paint path to render straight into a host-owned texture
-# (see src/vello_scene.rs). Pinned to the version anyrender_vello 0.11 resolves
-# to so the vello::Scene types are identical.
-vello = { version = "=0.9.0", features = ["wgpu"] }
+vello = { version = "0.12.1", features = ["wgpu"] }
 kurbo = "0.13"
 peniko = "0.6"
 parley = { version = "0.10", default-features = false, features = ["std"] }
 stylo = "0.18"
 style_dom = { version = "0.18", package = "stylo_dom" }
 relative-path = "1"
-wgpu = { version = "29" }
-rquickjs = { version = "0.9", features = ["loader", "macro"] }
+wgpu = "30.0.1"
+rquickjs = { version = "0.14", features = ["loader", "macro"] }
 tokio = { version = "1", features = ["sync"] }
+serde = "1"
 serde_json = "1"
 notify = "6"
 url = "2"
@@ -67,13 +67,13 @@ image = { version = "0.25", optional = true }
 # 0.33 depends on this exact accesskit and on winit 0.30.
 accesskit = { version = "=0.24", optional = true }
 accesskit_winit = { version = "0.33", optional = true }
+bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_render", "bevy_core_pipeline", "bevy_ui_render", "bevy_window"], optional = true }
 
 [dev-dependencies]
 winit = "0.30"
 pollster = "0.4"
-# Used by tests/solid_universal_fixtures.rs to re-format JS for parity checks.
+# Used by tests/solid_universal_fixtures.rs to validate generated JavaScript.
 oxc_allocator = "0.135.0"
-oxc_codegen = "0.135.0"
 oxc_parser = "0.135.0"
 oxc_span = "0.135.0"
 image = "0.25"

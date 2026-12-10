@@ -19,8 +19,21 @@ use crate::touch::{ActiveTouch, GestureMode, Momentum, TOUCH_HIT_SLOP};
 use accesskit::{Action, ActionData, ActionRequest, Node as A11yNode, Role, Toggled, TreeUpdate};
 
 impl Instance {
+    /// Register a typed value. Its initial snapshot is published on the next tick.
+    pub fn register_synced<T: serde::Serialize + serde::de::DeserializeOwned>(
+        &mut self,
+        name: impl Into<String>,
+        initial: T,
+        mode: crate::SyncMode,
+    ) -> Result<crate::Synced<T>, crate::SyncError> {
+        self.synced
+            .register(name.into(), initial, mode, self.wake.clone())
+    }
+
     pub fn tick(&mut self) -> TickResult {
+        let published = self.js.publish_synced(&self.synced.begin_tick(), "rust");
         let mut result = self.js.tick(&self.state, 256);
+        result.needs_paint |= published;
 
         // Advance the caret blink on the focused native input, if any. The
         // toggle is driven from inside tick() rather than from a separate
@@ -65,6 +78,15 @@ impl Instance {
             }
             if r.jobs_pending {
                 result.jobs_pending = true;
+            }
+        }
+
+        if !self.synced.is_empty() {
+            let writes = self.js.take_synced_writes();
+            let updates = self.synced.end_tick(writes);
+            if self.js.publish_synced(&updates, "js") {
+                result.needs_paint = true;
+                result.jobs_pending |= self.js.synced_work_pending();
             }
         }
 
@@ -138,6 +160,17 @@ impl Instance {
         &self.texture_view
     }
 
+    /// Paint and prepare a texture draw at the given physical pixel rectangle.
+    pub fn render_draw(&mut self, x: u32, y: u32, width: u32, height: u32) -> crate::gpu::BlitDraw {
+        crate::gpu::BlitDraw {
+            view: self.render().clone(),
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
     /// Access the instance output texture backing the last paint.
     pub fn texture(&self) -> &wgpu::Texture {
         &self.texture
@@ -194,7 +227,9 @@ impl Instance {
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll read_pixels");
-        let data = slice.get_mapped_range();
+        let data = slice
+            .get_mapped_range()
+            .expect("read mapped texture buffer");
         let mut pixels = Vec::with_capacity(unpadded * height as usize);
         for row in 0..height as usize {
             let start = row * padded;
@@ -257,6 +292,16 @@ impl Instance {
         // Update painter output buffers with new physical dimensions.
         self.painter.resize(phys_w, phys_h);
         self.needs_paint = true;
+    }
+
+    /// Resize the output and update the physical pixels per logical pixel.
+    pub fn resize_with_scale_factor(&mut self, width: u32, height: u32, scale_factor: f64) {
+        assert!(
+            scale_factor.is_finite() && scale_factor > 0.0,
+            "invalid scale factor"
+        );
+        self.scale_factor = scale_factor;
+        self.resize(width, height);
     }
 
     fn document_coords_for_client(&self, x: f32, y: f32) -> (f32, f32) {
@@ -669,176 +714,179 @@ impl Instance {
             MouseEvent::Down { .. } | MouseEvent::Up { .. } => {}
         };
 
-        let event_name = match event {
-            MouseEvent::Down {
-                button: MouseButton::Left,
-                ..
-            } => {
-                let hit_id = self.hit_node_id(x, y);
+        let event_name =
+            match event {
+                MouseEvent::Down {
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    let hit_id = self.hit_node_id(x, y);
 
-                // Click landed on a popup option: commit the selection and close.
-                if let Some(hit_id) = hit_id {
-                    if let Some((sel_id, opt_idx)) = self.popup_option_for_hit(hit_id) {
-                        let disabled = self
-                            .js
-                            .selects
-                            .borrow()
-                            .get(&sel_id)
-                            .and_then(|s| s.options.get(opt_idx).map(|o| o.disabled))
-                            .unwrap_or(true);
-                        if !disabled {
-                            if let Some(state) = self.js.selects.borrow_mut().get_mut(&sel_id) {
-                                state.set_selected_index(Some(opt_idx));
-                            }
-                            self.set_select_open(sel_id, false);
-                            self.refresh_select_text(sel_id);
-                            let select_snapshot = self
+                    // Click landed on a popup option: commit the selection and close.
+                    if let Some(hit_id) = hit_id {
+                        if let Some((sel_id, opt_idx)) = self.popup_option_for_hit(hit_id) {
+                            let disabled = self
                                 .js
                                 .selects
                                 .borrow()
                                 .get(&sel_id)
-                                .map(|s| (s.value().unwrap_or_default(), s.selected_index()));
-                            if let Some((value, selected_index)) = select_snapshot {
-                                return self.js.dispatch_select_change_event(
-                                    sel_id,
-                                    &value,
-                                    selected_index,
+                                .and_then(|s| {
+                                    s.options.get(opt_idx).map(|o| s.disabled() || o.disabled)
+                                })
+                                .unwrap_or(true);
+                            if !disabled {
+                                if let Some(state) = self.js.selects.borrow_mut().get_mut(&sel_id) {
+                                    state.set_selected_index(Some(opt_idx));
+                                }
+                                self.set_select_open(sel_id, false);
+                                self.refresh_select_text(sel_id);
+                                let select_snapshot =
+                                    self.js.selects.borrow().get(&sel_id).map(|s| {
+                                        (s.value().unwrap_or_default(), s.selected_index())
+                                    });
+                                if let Some((value, selected_index)) = select_snapshot {
+                                    return self.js.dispatch_select_change_event(
+                                        sel_id,
+                                        &value,
+                                        selected_index,
+                                    );
+                                }
+                                return TickResult::default();
+                            }
+                            // Disabled option click: swallow and keep open.
+                            return TickResult {
+                                needs_paint: false,
+                                jobs_pending: false,
+                            };
+                        }
+                    }
+
+                    // Click landed somewhere outside any open select+popup: close
+                    // those popups (a click on the select itself is dispatched via
+                    // handle_select_click below).
+                    let owning_select = hit_id.and_then(|id| self.select_owning_hit(id));
+                    let open_selects: Vec<usize> = self
+                        .js
+                        .selects
+                        .borrow()
+                        .iter()
+                        .filter(|(_, s)| s.is_open())
+                        .map(|(id, _)| *id)
+                        .collect();
+                    for select_id in open_selects {
+                        if Some(select_id) != owning_select {
+                            self.set_select_open(select_id, false);
+                        }
+                    }
+
+                    let old_focus = self.focused_node_id;
+                    let hit_id = self.hit_node_id(x, y);
+                    if hit_id.is_some_and(|id| disabled_control_at(&self.doc.borrow(), id)) {
+                        return TickResult::default();
+                    }
+                    let focus_id = hit_id.map(|hit_id| {
+                        let doc = self.doc.borrow();
+                        self.js
+                            .find_handler_up(&doc, hit_id, "focus")
+                            .or_else(|| self.js.find_handler_up(&doc, hit_id, "keydown"))
+                            .unwrap_or(hit_id)
+                    });
+
+                    // :active pseudo-class flips on while the mouse button is held
+                    // over `hit_id`. Repaint is needed so any matching CSS rule
+                    // re-evaluates.
+                    if self.set_active_to_node(hit_id) {
+                        self.needs_paint = true;
+                    }
+
+                    let mut result = TickResult::default();
+
+                    match focus_id {
+                        Some(focus_id) => {
+                            if old_focus != Some(focus_id) {
+                                result = combine_tick_result(
+                                    result,
+                                    self.set_focused_node(Some(focus_id), x, y),
                                 );
                             }
-                            return TickResult::default();
                         }
-                        // Disabled option click: swallow and keep open.
-                        return TickResult {
-                            needs_paint: false,
-                            jobs_pending: false,
-                        };
+                        None => {
+                            result = combine_tick_result(result, self.set_focused_node(None, x, y));
+                            if result.needs_paint {
+                                self.needs_paint = true;
+                            }
+                            return result;
+                        }
                     }
-                }
 
-                // Click landed somewhere outside any open select+popup: close
-                // those popups (a click on the select itself is dispatched via
-                // handle_select_click below).
-                let owning_select = hit_id.and_then(|id| self.select_owning_hit(id));
-                let open_selects: Vec<usize> = self
-                    .js
-                    .selects
-                    .borrow()
-                    .iter()
-                    .filter(|(_, s)| s.is_open())
-                    .map(|(id, _)| *id)
-                    .collect();
-                for select_id in open_selects {
-                    if Some(select_id) != owning_select {
-                        self.set_select_open(select_id, false);
-                    }
-                }
+                    let Some(hit_id) = hit_id else {
+                        return result;
+                    };
 
-                let old_focus = self.focused_node_id;
-                let hit_id = self.hit_node_id(x, y);
-                let focus_id = hit_id.map(|hit_id| {
-                    let doc = self.doc.borrow();
-                    self.js
-                        .find_handler_up(&doc, hit_id, "focus")
-                        .or_else(|| self.js.find_handler_up(&doc, hit_id, "keydown"))
-                        .unwrap_or(hit_id)
-                });
+                    // Native inputs: handle before JS click dispatch.
+                    let input_kind = self
+                        .js
+                        .inputs
+                        .borrow()
+                        .get(&hit_id)
+                        .map(|s| (s.is_checked_like(), s.is_range()));
 
-                // :active pseudo-class flips on while the mouse button is held
-                // over `hit_id`. Repaint is needed so any matching CSS rule
-                // re-evaluates.
-                if self.set_active_to_node(hit_id) {
-                    self.needs_paint = true;
-                }
-
-                let mut result = TickResult::default();
-
-                match focus_id {
-                    Some(focus_id) => {
-                        if old_focus != Some(focus_id) {
-                            result = combine_tick_result(
+                    match input_kind {
+                        Some((true, _)) => {
+                            // Checkbox / radio: toggle on click (mirrors Space/Enter).
+                            return combine_tick_result(
                                 result,
-                                self.set_focused_node(Some(focus_id), x, y),
+                                self.handle_checked_input_click(hit_id),
                             );
                         }
-                    }
-                    None => {
-                        result = combine_tick_result(result, self.set_focused_node(None, x, y));
-                        if result.needs_paint {
+                        Some((_, true)) => {
+                            // Range slider: set value from click x, begin drag.
+                            let (doc_x, _) = self.document_coords_for_client(x, y);
+                            if let Some(r) = self.update_range_from_x(hit_id, doc_x) {
+                                result = combine_tick_result(result, r);
+                            }
+                            self.range_drag_id = Some(hit_id);
                             self.needs_paint = true;
+                            result.needs_paint = true;
+                            return result;
                         }
+                        _ => {}
+                    }
+
+                    // Native selects: toggle open state on click.
+                    if self.js.selects.borrow().contains_key(&hit_id) {
+                        result = combine_tick_result(result, self.handle_select_click(hit_id));
                         return result;
                     }
-                }
 
-                let Some(hit_id) = hit_id else {
-                    return result;
-                };
+                    let handler_node = {
+                        let doc = self.doc.borrow();
+                        self.js.find_handler_up(&doc, hit_id, "click")
+                    };
 
-                // Native inputs: handle before JS click dispatch.
-                let input_kind = self
-                    .js
-                    .inputs
-                    .borrow()
-                    .get(&hit_id)
-                    .map(|s| (s.is_checked_like(), s.is_range()));
+                    if let Some(handler_node) = handler_node {
+                        return combine_tick_result(
+                            result,
+                            self.js.dispatch_event(handler_node, "click", x, y),
+                        );
+                    }
 
-                match input_kind {
-                    Some((true, _)) => {
-                        // Checkbox / radio: toggle on click (mirrors Space/Enter).
-                        result =
-                            combine_tick_result(result, self.handle_checked_input_click(hit_id));
+                    if result.needs_paint {
                         self.needs_paint = true;
-                        result.needs_paint = true;
-                        return result;
                     }
-                    Some((_, true)) => {
-                        // Range slider: set value from click x, begin drag.
-                        let (doc_x, _) = self.document_coords_for_client(x, y);
-                        if let Some(r) = self.update_range_from_x(hit_id, doc_x) {
-                            result = combine_tick_result(result, r);
-                        }
-                        self.range_drag_id = Some(hit_id);
-                        self.needs_paint = true;
-                        result.needs_paint = true;
-                        return result;
-                    }
-                    _ => {}
-                }
-
-                // Native selects: toggle open state on click.
-                if self.js.selects.borrow().contains_key(&hit_id) {
-                    result = combine_tick_result(result, self.handle_select_click(hit_id));
                     return result;
                 }
-
-                let handler_node = {
-                    let doc = self.doc.borrow();
-                    self.js.find_handler_up(&doc, hit_id, "click")
-                };
-
-                if let Some(handler_node) = handler_node {
-                    return combine_tick_result(
-                        result,
-                        self.js.dispatch_event(handler_node, "click", x, y),
-                    );
-                }
-
-                if result.needs_paint {
-                    self.needs_paint = true;
-                }
-                return result;
-            }
-            MouseEvent::Down {
-                button: MouseButton::Right,
-                ..
-            } => "contextmenu",
-            MouseEvent::Down {
-                button: MouseButton::Middle,
-                ..
-            } => "auxclick",
-            MouseEvent::Up { .. } => "mouseup",
-            MouseEvent::Move { .. } | MouseEvent::Wheel { .. } => unreachable!(),
-        };
+                MouseEvent::Down {
+                    button: MouseButton::Right,
+                    ..
+                } => "contextmenu",
+                MouseEvent::Down {
+                    button: MouseButton::Middle,
+                    ..
+                } => "auxclick",
+                MouseEvent::Up { .. } => "mouseup",
+                MouseEvent::Move { .. } | MouseEvent::Wheel { .. } => unreachable!(),
+            };
 
         // Any mouse-up clears :active. We do this regardless of which button
         // released — browser :active is cleared on any release that ends the
@@ -1342,6 +1390,14 @@ impl Instance {
         let Some(focused_id) = self.focused_node_id else {
             return TickResult::default();
         };
+        {
+            let doc = self.doc.borrow();
+            if disabled_control_at(&doc, focused_id)
+                || crate::focus::is_hidden_in_document(&doc, focused_id)
+            {
+                return TickResult::default();
+            }
+        }
 
         // If the focused node is a native `<input>`, the engine owns editing:
         // apply the keystroke to the InputState, refresh the visible text
@@ -1850,35 +1906,116 @@ impl Instance {
         let mut update = doc.build_accessibility_tree();
         let inputs = self.js.inputs.borrow();
         let selects = self.js.selects.borrow();
+        let mut ids = std::collections::HashMap::new();
+        let mut labels = std::collections::HashMap::<_, Vec<_>>::new();
+        doc.visit(|id, node| {
+            if let Some(element) = node.element_data() {
+                if let Some(dom_id) = element.attr(LocalName::from("id")) {
+                    ids.entry(dom_id.to_owned()).or_insert(NodeId(id as u64));
+                }
+                if element.name.local.as_ref() == "label"
+                    && let Some(target) = element.attr(LocalName::from("for"))
+                {
+                    labels
+                        .entry(target.to_owned())
+                        .or_default()
+                        .push(NodeId(id as u64));
+                }
+            }
+        });
 
         for (node_id, node) in update.nodes.iter_mut() {
             if node_id.0 == u64::MAX {
                 continue;
             }
             let id = node_id.0 as usize;
+            let Some(dom_node) = doc.get_node(id) else {
+                continue;
+            };
+            if let Some(rect) = doc.get_client_bounding_rect(id) {
+                let scale = self.scale_factor;
+                node.set_bounds(accesskit::Rect::new(
+                    rect.x * scale,
+                    rect.y * scale,
+                    (rect.x + rect.width) * scale,
+                    (rect.y + rect.height) * scale,
+                ));
+            }
+            if crate::focus::is_hidden_node(dom_node) {
+                node.set_hidden();
+            }
 
-            // Registry-backed live state takes priority over the DOM.
+            if let Some(element) = dom_node.element_data() {
+                enrich_a11y_node_from_attrs(node, element);
+                if inputs.contains_key(&id) || selects.contains_key(&id) {
+                    // Synthetic display text is the control's value, never its name.
+                    node.clear_labelled_by();
+                    let mut names = element
+                        .attr(LocalName::from("id"))
+                        .and_then(|id| labels.get(id))
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut parent = dom_node.parent;
+                    while let Some(ancestor) = parent.and_then(|id| doc.get_node(id)) {
+                        if ancestor.element_data().is_some_and(|e| {
+                            e.name.local.as_ref() == "label"
+                                && e.attr(LocalName::from("for")).is_none()
+                        }) {
+                            names.push(NodeId(ancestor.id as u64));
+                            break;
+                        }
+                        parent = ancestor.parent;
+                    }
+                    if node.label().is_none() && !names.is_empty() {
+                        node.set_labelled_by(names);
+                    }
+                }
+                if let Some(refs) = element.attr(LocalName::from("aria-labelledby")) {
+                    let names: Vec<_> = refs
+                        .split_ascii_whitespace()
+                        .filter_map(|name| ids.get(name).copied())
+                        .filter(|name| name != node_id)
+                        .collect();
+                    if !names.is_empty() {
+                        node.clear_label();
+                        node.set_labelled_by(names);
+                    }
+                }
+            }
+
+            // Registry-backed state takes priority over static attributes.
             if let Some(state) = inputs.get(&id) {
                 enrich_input_a11y_node(node, state);
             } else if let Some(state) = selects.get(&id) {
                 node.set_role(Role::ComboBox);
                 node.set_value(state.current_label());
+                node.set_expanded(state.is_open());
                 node.add_action(Action::Focus);
                 node.add_action(Action::Click);
-                node.add_action(Action::Expand);
-                node.add_action(Action::Collapse);
+                node.add_action(if state.is_open() {
+                    Action::Collapse
+                } else {
+                    Action::Expand
+                });
                 if state.disabled() {
                     node.set_disabled();
                 }
             }
 
-            // DOM-derived ARIA / intrinsic semantics.
-            if let Some(element) = doc.get_node(id).and_then(|n| n.element_data()) {
-                enrich_a11y_node_from_attrs(node, element);
+            if crate::focus::is_disabled_control(dom_node) {
+                node.set_disabled();
+            }
+            if node.is_disabled() || node.is_hidden() {
+                node.clear_actions();
+            } else if self.focused_node_id == Some(id) {
+                node.add_action(Action::Blur);
             }
         }
 
-        update.focus = NodeId(self.focused_node_id.map_or(u64::MAX, |id| id as u64));
+        update.focus = self
+            .focused_node_id
+            .filter(|&id| !a11y_target_unavailable(&doc, id))
+            .map_or(NodeId(u64::MAX), |id| NodeId(id as u64));
         update
     }
 
@@ -1890,12 +2027,27 @@ impl Instance {
         if req.target_node.0 == u64::MAX {
             return TickResult::default();
         }
-        let node_id = req.target_node.0 as usize;
+        let Ok(node_id) = usize::try_from(req.target_node.0) else {
+            return TickResult::default();
+        };
+        if req.target_tree != accesskit::TreeId::ROOT
+            || a11y_target_unavailable(&self.doc.borrow(), node_id)
+        {
+            return TickResult::default();
+        }
         let (cx, cy) = self.node_center_client(node_id).unwrap_or((0.0, 0.0));
 
         match req.action {
-            Action::Focus => self.set_focused_node(Some(node_id), cx, cy),
-            Action::Blur => self.set_focused_node(None, cx, cy),
+            Action::Focus => {
+                let mut result = self.set_focused_node(Some(node_id), cx, cy);
+                result.needs_paint |= self.needs_paint;
+                result
+            }
+            Action::Blur if self.focused_node_id == Some(node_id) => {
+                let mut result = self.set_focused_node(None, cx, cy);
+                result.needs_paint |= self.needs_paint;
+                result
+            }
             Action::Increment => self.step_number_input(node_id, 1).unwrap_or_default(),
             Action::Decrement => self.step_number_input(node_id, -1).unwrap_or_default(),
             Action::SetValue => match &req.data {
@@ -1905,16 +2057,20 @@ impl Instance {
                 }
                 _ => TickResult::default(),
             },
-            Action::Click | Action::Expand | Action::Collapse => {
-                self.activate_node_via_a11y(node_id, cx, cy)
-            }
-            Action::ScrollIntoView => {
-                self.doc
-                    .borrow_mut()
-                    .scroll_node_by(node_id, 0.0, 0.0, |_| {});
-                self.needs_paint = true;
+            Action::Click => self.activate_node_via_a11y(node_id, cx, cy),
+            Action::Expand | Action::Collapse => {
+                let open = req.action == Action::Expand;
+                let changed = self
+                    .js
+                    .selects
+                    .borrow()
+                    .get(&node_id)
+                    .is_some_and(|s| !s.disabled() && s.is_open() != open);
+                if changed {
+                    self.set_select_open(node_id, open);
+                }
                 TickResult {
-                    needs_paint: true,
+                    needs_paint: changed,
                     jobs_pending: false,
                 }
             }
@@ -1937,9 +2093,7 @@ impl Instance {
         ))
     }
 
-    /// Activate a node from an accessibility Click/Expand/Collapse: toggle a
-    /// checkbox/radio, open a select, else synthesize a pointer click at its
-    /// center so JS click handlers fire normally.
+    /// Activate the requested node without hit testing at its position.
     #[cfg(feature = "a11y")]
     fn activate_node_via_a11y(&mut self, node_id: usize, cx: f32, cy: f32) -> TickResult {
         if self
@@ -1954,25 +2108,9 @@ impl Instance {
         if self.js.selects.borrow().contains_key(&node_id) {
             return self.handle_select_click(node_id);
         }
-        let down = self.dispatch_mouse(
-            cx,
-            cy,
-            MouseEvent::Down {
-                x: cx,
-                y: cy,
-                button: MouseButton::Left,
-            },
-        );
-        let up = self.dispatch_mouse(
-            cx,
-            cy,
-            MouseEvent::Up {
-                x: cx,
-                y: cy,
-                button: MouseButton::Left,
-            },
-        );
-        combine_tick_result(down, up)
+        let result = self.js.dispatch_event(node_id, "click", cx, cy);
+        self.needs_paint |= result.needs_paint;
+        result
     }
 
     /// Set a text/number/range input's value from an accessibility SetValue
@@ -1984,10 +2122,23 @@ impl Instance {
             let Some(state) = inputs.get_mut(&node_id) else {
                 return TickResult::default();
             };
-            if state.disabled() || state.readonly() {
+            if state.disabled() || state.readonly() || state.is_checked_like() {
                 return TickResult::default();
             }
-            state.set_value(value);
+            let changed = if state.is_numeric_like() && !(state.is_number() && value.is_empty()) {
+                value
+                    .parse::<f64>()
+                    .ok()
+                    .is_some_and(|value| state.set_numeric_value(value))
+            } else if state.value() != value {
+                state.set_value(value);
+                true
+            } else {
+                false
+            };
+            if !changed {
+                return TickResult::default();
+            }
         }
         self.refresh_input_text(node_id);
         let snapshot = self.js.inputs.borrow().get(&node_id).map(|s| {
@@ -2002,8 +2153,11 @@ impl Instance {
             return TickResult::default();
         };
         self.needs_paint = true;
-        self.js
-            .dispatch_input_event(node_id, &value, checked, sel_start, sel_end)
+        let mut result = self
+            .js
+            .dispatch_input_event(node_id, &value, checked, sel_start, sel_end);
+        result.needs_paint = true;
+        result
     }
 
     /// A `Notify` handle that fires whenever an async source (e.g. a tokio task
@@ -2187,6 +2341,19 @@ fn is_button_node(doc: &BaseDocument, node_id: usize) -> bool {
         .is_some_and(|e| e.name.local.as_ref() == "button")
 }
 
+fn disabled_control_at(doc: &BaseDocument, mut node_id: usize) -> bool {
+    while let Some(node) = doc.get_node(node_id) {
+        if crate::focus::is_disabled_control(node) {
+            return true;
+        }
+        let Some(parent) = node.parent else {
+            break;
+        };
+        node_id = parent;
+    }
+    false
+}
+
 fn hit_visible_node_id(doc: &BaseDocument, node_id: usize, x: f32, y: f32) -> Option<usize> {
     let node = doc.get_node(node_id)?;
     let local_x = x - node.final_layout.location.x;
@@ -2291,6 +2458,9 @@ fn apply_input_key(
     let Some(state) = map.get_mut(&input_id) else {
         return (false, false);
     };
+    if state.disabled() {
+        return (false, false);
+    }
 
     let has_modifier = event.ctrl_key || event.meta_key || event.alt_key;
     let with_shift = event.shift_key;
@@ -2299,7 +2469,7 @@ fn apply_input_key(
         return match event.key.as_str() {
             // Browser checkboxes/radios toggle on Space/Enter.
             " " | "Space" | "Enter" => {
-                if has_modifier {
+                if has_modifier || state.readonly() {
                     return (false, false);
                 }
 
@@ -2519,9 +2689,11 @@ fn enrich_input_a11y_node(node: &mut A11yNode, state: &crate::input::InputState)
         node.add_action(Action::Decrement);
         node.add_action(Action::SetValue);
     } else {
-        node.set_role(Role::TextInput);
-        // Don't leak masked content; expose the real value for plain text.
-        if !state.is_password() {
+        if state.is_password() {
+            node.set_role(Role::PasswordInput);
+            node.clear_value();
+        } else {
+            node.set_role(Role::TextInput);
             node.set_value(state.value());
         }
         if let Some(placeholder) = state.placeholder() {
@@ -2529,6 +2701,38 @@ fn enrich_input_a11y_node(node: &mut A11yNode, state: &crate::input::InputState)
         }
         node.add_action(Action::SetValue);
     }
+    if state.readonly() {
+        for action in [
+            Action::SetValue,
+            Action::Increment,
+            Action::Decrement,
+            Action::Click,
+        ] {
+            node.remove_action(action);
+        }
+    }
+}
+
+#[cfg(feature = "a11y")]
+fn a11y_target_unavailable(doc: &BaseDocument, id: usize) -> bool {
+    if crate::focus::is_hidden_in_document(doc, id) || disabled_control_at(doc, id) {
+        return true;
+    }
+    let mut current = doc.get_node(id);
+    while let Some(node) = current {
+        if node.element_data().is_some_and(|element| {
+            element
+                .attr(LocalName::from("aria-hidden"))
+                .is_some_and(aria_truthy)
+                || element
+                    .attr(LocalName::from("aria-disabled"))
+                    .is_some_and(aria_truthy)
+        }) {
+            return true;
+        }
+        current = node.parent.and_then(|parent| doc.get_node(parent));
+    }
+    false
 }
 
 /// Apply DOM-derived ARIA semantics (attributes + intrinsic element role) onto
@@ -2560,16 +2764,15 @@ fn enrich_a11y_node_from_attrs(node: &mut A11yNode, element: &blitz_dom::Element
     }
 
     match element.name.local.as_ref() {
-        "a" if has_href => {
+        "a" if has_href && element.attr(LocalName::from("role")).is_none() => {
             node.set_role(Role::Link);
-            node.add_action(Action::Click);
-            node.add_action(Action::Focus);
         }
-        "button" => {
-            node.add_action(Action::Click);
-            node.add_action(Action::Focus);
-        }
+        "label" => node.set_role(Role::Label),
         _ => {}
+    }
+    if matches!(node.role(), Role::Button | Role::Link) {
+        node.add_action(Action::Click);
+        node.add_action(Action::Focus);
     }
 }
 

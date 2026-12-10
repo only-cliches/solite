@@ -21,6 +21,7 @@ pub async fn init_headless_device(
             power_preference,
             compatible_surface: None,
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         })
         .await
         .expect("no adapter available");

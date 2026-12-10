@@ -18,13 +18,12 @@ use winit::window::{Window, WindowId};
 
 // Simple M1-style example: 200×200 Solid + Blitz rendering into a winit window.
 const HELLO_COMPONENT: &str = r#"
-import { render } from "solite-runtime";
 
 function App() {
   return <div class="hello">Hello from Solid</div>;
 }
 
-render(() => App(), __SOL_ROOT__);
+export default App;
 "#;
 
 const HELLO_CSS: &str = r#"

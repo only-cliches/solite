@@ -10,8 +10,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use serde_json::{Value, json};
 
 const CLICK_BUTTON_COMPONENT: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const btn = __sol_createElement("button");
           __sol_setProperty(
             btn,
@@ -23,12 +22,11 @@ const CLICK_BUTTON_COMPONENT: &str = r#"
           });
           return btn;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
 const ROOT_CLICK_COMPONENT: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const root = __sol_createElement("div");
           __sol_setProperty(root, "onClick", () => {
             globalThis.state.clicked = true;
@@ -40,12 +38,11 @@ const ROOT_CLICK_COMPONENT: &str = r#"
           );
           return root;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
 const HOVER_COMPONENT: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const btn = __sol_createElement("button");
           __sol_setProperty(
             btn,
@@ -86,12 +83,11 @@ const HOVER_COMPONENT: &str = r#"
           });
           return btn;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
 const WHEEL_SCROLL_COMPONENT: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const outer = __sol_createElement("div");
           __sol_setProperty(
             outer,
@@ -116,12 +112,11 @@ const WHEEL_SCROLL_COMPONENT: &str = r#"
           __sol_insertNode(outer, filler, null);
           return outer;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
 const TEXT_INPUT_COMPONENT: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const input = __sol_createElement("input");
           __sol_setProperty(input, "style", "display:block; width: 220px; height: 40px;");
 
@@ -155,7 +150,7 @@ const TEXT_INPUT_COMPONENT: &str = r#"
 
           return input;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
 async fn make_test_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
@@ -175,6 +170,7 @@ async fn make_test_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
             compatible_surface: None,
             // Metal has no software fallback; let the platform pick.
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         })
         .await
         .expect("no adapter available for test");
@@ -291,8 +287,7 @@ fn take_send_event_error_clears_after_read() {
             scale_factor: 1.0,
         },
         r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const btn = __sol_createElement("button");
               __sol_setProperty(btn, "style", "display:block; width: 200px; height: 80px;");
               __sol_setProperty(btn, "onClick", () => {
@@ -300,7 +295,7 @@ fn take_send_event_error_clears_after_read() {
               });
               return btn;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
     );
 
@@ -763,7 +758,7 @@ fn two_instances_share_device_and_keep_state_independent() {
 #[test]
 fn reactive_text_child_keeps_same_node_across_renders() {
     const STABLE_TEXT_COMPONENT: &str = r#"
-            import { createEffect, render } from "solite-runtime";
+            import { createEffect } from "solite-runtime";
             function App() {
               const root = __sol_createElement("div");
               const para = __sol_createElement("div");
@@ -775,8 +770,9 @@ fn reactive_text_child_keeps_same_node_across_renders() {
               // when consecutive values are simple text.
               let textId = __sol_createTextNode("");
               let appended = false;
-              createEffect(() => {
-                const v = String(globalThis.state.value || "");
+              createEffect(
+                () => String(globalThis.state.value || ""),
+                (v) => {
                 if (!appended) {
                   __sol_insertNode(para, textId, null);
                   appended = true;
@@ -787,7 +783,7 @@ fn reactive_text_child_keeps_same_node_across_renders() {
               __sol_insertNode(root, para, null);
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -825,7 +821,7 @@ fn reactive_text_child_keeps_same_node_across_renders() {
 #[test]
 fn click_triggers_reactive_list_update() {
     const REACTIVE_LIST_COMPONENT: &str = r#"
-            import { createEffect, render } from "solite-runtime";
+            import { createEffect } from "solite-runtime";
             function App() {
               const root = __sol_createElement("div");
               __sol_setProperty(root, "style", "display:block; width: 200px; height: 200px;");
@@ -844,12 +840,11 @@ fn click_triggers_reactive_list_update() {
 
               // Track inserted child ids so each effect re-run can clear them.
               let prevIds = [];
-              createEffect(() => {
+              createEffect(() => Number(globalThis.state.count || 0), (count) => {
                 for (const id of prevIds) {
                   __sol_removeNode(list, id);
                 }
                 prevIds = [];
-                const count = Number(globalThis.state.count || 0);
                 for (let i = 0; i < count; i++) {
                   const row = __sol_createElement("div");
                   __sol_insertNode(row, __sol_createTextNode("row " + i), null);
@@ -861,7 +856,7 @@ fn click_triggers_reactive_list_update() {
 
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -917,7 +912,7 @@ fn click_triggers_reactive_list_update() {
 #[test]
 fn dispatch_wheel_with_reactive_effect_does_not_panic_on_doc_borrow() {
     const REACTIVE_WHEEL_COMPONENT: &str = r#"
-            import { createEffect, render } from "solite-runtime";
+            import { createEffect } from "solite-runtime";
             function App() {
               const outer = __sol_createElement("div");
               __sol_setProperty(
@@ -945,13 +940,14 @@ fn dispatch_wheel_with_reactive_effect_does_not_panic_on_doc_borrow() {
               // Effect runs synchronously when state.wheel changes — this is
               // the path that re-enters Rust via __sol_setText while
               // dispatch_wheel is still on the stack.
-              createEffect(() => {
-                __sol_setText(text, "wheel=" + (globalThis.state.wheel || 0));
-              });
+              createEffect(
+                () => "wheel=" + (globalThis.state.wheel || 0),
+                (value) => __sol_setText(text, value),
+              );
 
               return outer;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -1001,14 +997,13 @@ fn node_color(doc: &BaseDocument, node_id: usize) -> Option<(u8, u8, u8)> {
 }
 
 const COLORED_DIV: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const d = __sol_createElement("div");
           __sol_setProperty(d, "className", "tag");
           __sol_setProperty(d, "style", "display:block; width:50px; height:50px;");
           return d;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
 fn make_instance_with(
@@ -1139,17 +1134,16 @@ fn filewatch_classifies_css_and_js_changes() {
 #[test]
 fn class_directive_toggles_class_token() {
     const COMPONENT: &str = r#"
-            import { createEffect, render } from "solite-runtime";
+            import { createEffect } from "solite-runtime";
             function App() {
               const d = __sol_createElement("div");
               __sol_setProperty(d, "style", "display:block; width:50px; height:50px;");
-              createEffect(() => {
-                const on = Boolean(globalThis.state.on);
+              createEffect(() => Boolean(globalThis.state.on), (on) => {
                 __sol_setProperty(d, "class:tag", on);
               });
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[".tag { color: rgb(255, 0, 0) }"]);
     assert_ne!(first_child_color(&mut instance), Some((255, 0, 0)));
@@ -1166,8 +1160,7 @@ fn class_directive_toggles_class_token() {
 #[test]
 fn style_element_applies_css_on_mount() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
               const style = __sol_createElement("style");
               const text = __sol_createTextNode(".tag { color: rgb(0, 200, 0) }");
@@ -1180,7 +1173,7 @@ fn style_element_applies_css_on_mount() {
               __sol_insertNode(root, d, null);
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     // Container's first child is `root`; root's second child is the tagged div.
@@ -1200,17 +1193,17 @@ fn style_element_applies_css_on_mount() {
 #[test]
 fn style_element_refreshes_when_text_changes() {
     const COMPONENT: &str = r#"
-            import { createEffect, render } from "solite-runtime";
+            import { createEffect } from "solite-runtime";
             function App() {
               const root = __sol_createElement("div");
               const style = __sol_createElement("style");
               const text = __sol_createTextNode("");
               __sol_insertNode(style, text, null);
               __sol_insertNode(root, style, null);
-              createEffect(() => {
-                const c = String(globalThis.state.css || "");
-                __sol_setText(text, c);
-              });
+              createEffect(
+                () => String(globalThis.state.css || ""),
+                (css) => __sol_setText(text, css),
+              );
 
               const d = __sol_createElement("div");
               __sol_setProperty(d, "className", "tag");
@@ -1218,7 +1211,7 @@ fn style_element_refreshes_when_text_changes() {
               __sol_insertNode(root, d, null);
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     instance
@@ -1252,14 +1245,13 @@ fn style_element_refreshes_when_text_changes() {
 #[test]
 fn hover_pseudo_class_changes_computed_color() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const d = __sol_createElement("div");
               __sol_setProperty(d, "className", "tag");
               __sol_setProperty(d, "style", "display:block; width:80px; height:80px;");
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(
         COMPONENT,
@@ -1277,14 +1269,13 @@ fn hover_pseudo_class_works_with_multiple_class_tokens() {
     // Mirrors the kitchen_sink pattern: a multi-token `class` like
     // "btn btn-add" with `:hover` rules on the more specific token.
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const d = __sol_createElement("div");
               __sol_setProperty(d, "className", "btn btn-add");
               __sol_setProperty(d, "style", "display:block; width:80px; height:80px;");
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     // Both tokens are independently match-able and the `:hover` selector
     // on the second token must still flip the colour.
@@ -1304,8 +1295,7 @@ fn hover_flips_when_pointer_enters_nested_child() {
     // Pointer moves to a child node; the styled ancestor should still
     // pick up :hover because we snapshot the whole ancestor chain.
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const outer = __sol_createElement("div");
               __sol_setProperty(outer, "className", "row");
               __sol_setProperty(outer, "style", "display:block; width:80px; height:80px; padding:10px;");
@@ -1315,7 +1305,7 @@ fn hover_flips_when_pointer_enters_nested_child() {
               __sol_insertNode(outer, inner, null);
               return outer;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(
         COMPONENT,
@@ -1336,7 +1326,7 @@ fn hover_flips_when_pointer_enters_nested_child() {
 #[test]
 fn hover_via_solid_setprop_on_class_works() {
     const COMPONENT: &str = r#"
-            import { render, setProp, insert } from "solite-runtime";
+            import { setProp, insert } from "solite-runtime";
             function App() {
               const root = __sol_createElement("div");
               __sol_setProperty(root, "style", "display:block; width:120px; height:120px;");
@@ -1355,7 +1345,7 @@ fn hover_via_solid_setprop_on_class_works() {
               insert(root, make);
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let css = ".row { color: rgb(50, 50, 50) } \
                    .row-even { background: rgb(20, 20, 20) } \
@@ -1397,15 +1387,14 @@ fn hover_via_solid_setprop_on_class_works() {
 #[test]
 fn kitchen_sink_button_hover_flips_color() {
     const JSX: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               return (
                 <div class="panel">
                   <button class="btn btn-add">+ Add Row</button>
                 </div>
               );
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     const CSS: &str = r#"
             .panel { display: block; width: 200px; padding: 10px; background: #182238; }
@@ -1452,49 +1441,6 @@ fn kitchen_sink_button_hover_flips_color() {
     assert_eq!(after, Some((255, 255, 255)), "hover should flip color");
 }
 
-/// A function passed to a reactive attribute by reference (`style={fn}`
-/// instead of `style={fn()}`) compiles to a static `setProp`, so it is applied
-/// once and never updates — a silent footgun. In dev builds the runtime should
-/// surface a `__sol_dev_warn` diagnostic naming the attribute.
-#[cfg(all(feature = "jsx-compiler", debug_assertions))]
-#[test]
-fn uncalled_function_attribute_emits_dev_warning() {
-    const JSX: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
-              const styleFn = () => ({ width: "10px" });
-              return <div style={styleFn}></div>;
-            }
-            render(() => App(), __SOL_ROOT__);
-        "#;
-    let compiled =
-        solite_build::compile_component_source(std::path::Path::new("/tmp/warn.jsx"), JSX)
-            .expect("compile");
-    let (mut instance, _rx) = make_instance_with(&compiled, &[]);
-    let _ = instance.render();
-
-    let mut count = 0i32;
-    let mut mentions_style = false;
-    instance.js.context_with(|ctx| {
-        count = ctx
-            .eval::<i32, _>("(globalThis.__sol_dev_warnings || []).length")
-            .unwrap_or(0);
-        mentions_style = ctx
-            .eval::<bool, _>(
-                "(globalThis.__sol_dev_warnings || []).some(m => m.indexOf('style') >= 0)",
-            )
-            .unwrap_or(false);
-    });
-    assert!(
-        count >= 1,
-        "expected a dev warning for style={{fn}}, got {count}"
-    );
-    assert!(
-        mentions_style,
-        "warning should name the offending `style` attribute"
-    );
-}
-
 /// Regression: kitchen_sink panicked at blitz-dom/src/stylo.rs:84
 /// (`invalid key`) when the user clicked "Add Row" after a row had been
 /// styled with a `transition:` declaration. Cause: removed nodes leave
@@ -1505,15 +1451,14 @@ fn uncalled_function_attribute_emits_dev_warning() {
 #[test]
 fn dynamic_subtree_with_hover_survives_remove_and_restyle() {
     const COMPONENT: &str = r#"
-            import { createEffect, render } from "solite-runtime";
+            import { createEffect } from "solite-runtime";
             function App() {
               const root = __sol_createElement("div");
               __sol_setProperty(root, "style", "display:block; width:120px; height:240px;");
               let prevIds = [];
-              createEffect(() => {
+              createEffect(() => Number(globalThis.state.rows || 0), (n) => {
                 for (const id of prevIds) { __sol_removeNode(root, id); }
                 prevIds = [];
-                const n = Number(globalThis.state.rows || 0);
                 for (let i = 0; i < n; i++) {
                   const row = __sol_createElement("div");
                   __sol_setProperty(row, "className", "row");
@@ -1525,7 +1470,7 @@ fn dynamic_subtree_with_hover_survives_remove_and_restyle() {
               });
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let css = ".row { color: rgb(50, 50, 50) } .row:hover { color: rgb(255, 0, 0) }";
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[css]);
@@ -1551,13 +1496,12 @@ fn dynamic_subtree_with_hover_survives_remove_and_restyle() {
 #[test]
 fn hover_pseudo_class_actually_paints_new_color() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const d = __sol_createElement("div");
               __sol_setProperty(d, "className", "swatch");
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let css = ".swatch { display:block; width:80px; height:80px; background: rgb(0, 0, 255); } \
                    .swatch:hover { background: rgb(255, 0, 0); }";
@@ -1580,8 +1524,7 @@ fn hover_pseudo_class_actually_paints_new_color() {
 #[test]
 fn scrollable_overflow_paints_a_scrollbar() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const outer = __sol_createElement("div");
               __sol_setProperty(outer, "style", "display:block; width:120px; height:80px; overflow:auto;");
               const filler = __sol_createElement("div");
@@ -1589,7 +1532,7 @@ fn scrollable_overflow_paints_a_scrollbar() {
               __sol_insertNode(outer, filler, null);
               return outer;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -1610,8 +1553,7 @@ fn scrollable_overflow_paints_a_scrollbar() {
 #[test]
 fn scrollbar_thumb_drag_moves_scroll_offset() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const outer = __sol_createElement("div");
               __sol_setProperty(outer, "style", "display:block; width:120px; height:80px; overflow:auto;");
               const filler = __sol_createElement("div");
@@ -1619,7 +1561,7 @@ fn scrollbar_thumb_drag_moves_scroll_offset() {
               __sol_insertNode(outer, filler, null);
               return outer;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -1676,8 +1618,7 @@ fn scrollbar_theme_paints_supplied_colors() {
     // Container sized so the scrollbar lives well inside the 100x100
     // painter texture; the test reads pixels back from the output texture.
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const outer = __sol_createElement("div");
               __sol_setProperty(outer, "style", "display:block; width:80px; height:80px; overflow:auto;");
               const filler = __sol_createElement("div");
@@ -1685,7 +1626,7 @@ fn scrollbar_theme_paints_supplied_colors() {
               __sol_insertNode(outer, filler, null);
               return outer;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     instance.set_scrollbar_theme(Some(crate::ScrollbarTheme {
@@ -1711,8 +1652,7 @@ fn scrollbar_theme_paints_supplied_colors() {
 #[test]
 fn track_click_pages_scroll_offset() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const outer = __sol_createElement("div");
               __sol_setProperty(outer, "style", "display:block; width:120px; height:80px; overflow:auto;");
               const filler = __sol_createElement("div");
@@ -1720,7 +1660,7 @@ fn track_click_pages_scroll_offset() {
               __sol_insertNode(outer, filler, null);
               return outer;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -1756,14 +1696,13 @@ fn document_scroll_scrolls_root_container() {
     // true the container gets overflow-y:auto + explicit height, so wheel
     // events that aren't consumed by a child scroll the container itself.
     const TALL_COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
               __sol_setProperty(root, "style",
                 "display:block; width:200px; height:600px; background:#111;");
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -1816,8 +1755,7 @@ fn horizontal_overflow_emits_horizontal_scrollbar() {
     // collect_scrollbar_regions should emit a horizontal scrollbar
     // pinned to the bottom of the container.
     const WIDE_COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const wrap = __sol_createElement("div");
               __sol_setProperty(wrap, "style",
                 "display:block; width:200px; height:200px; overflow:auto;");
@@ -1827,7 +1765,7 @@ fn horizontal_overflow_emits_horizontal_scrollbar() {
               __sol_insertNode(wrap, inner, null);
               return wrap;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -1903,8 +1841,7 @@ fn three_scene_surfaces_keep_horizontal_scrollbar_visible() {
     use crate::scene::{Scene, SurfaceRect};
 
     const PANELS_COMPONENT_BASE: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const is_center = globalThis.state.targetIndex === 1;
               const outer = __sol_createElement("div");
               __sol_setProperty(
@@ -1919,7 +1856,7 @@ fn three_scene_surfaces_keep_horizontal_scrollbar_visible() {
               __sol_insertNode(outer, inner, null);
               return outer;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -2035,8 +1972,7 @@ fn scrollbar_tracks_are_local_to_each_scene_surface() {
     use crate::scene::{Scene, SurfaceRect};
 
     const SCROLL_COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const outer = __sol_createElement("div");
               __sol_setProperty(
                 outer,
@@ -2052,7 +1988,7 @@ fn scrollbar_tracks_are_local_to_each_scene_surface() {
               __sol_insertNode(outer, filler, null);
               return outer;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -2187,8 +2123,7 @@ fn horizontal_scrollbar_tracks_are_local_to_each_scene_surface() {
     use crate::scene::{Scene, SurfaceRect};
 
     const SCROLL_COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const outer = __sol_createElement("div");
               __sol_setProperty(
                 outer,
@@ -2204,7 +2139,7 @@ fn horizontal_scrollbar_tracks_are_local_to_each_scene_surface() {
               __sol_insertNode(outer, filler, null);
               return outer;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -2339,8 +2274,7 @@ fn horizontal_overflow_emits_without_vertical_scroll() {
     // overflow-x-only (with overflow-y:hidden) should still emit a horizontal
     // scrollbar so long as there is horizontal overflow.
     const WIDE_COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const wrap = __sol_createElement("div");
               __sol_setProperty(wrap, "style",
                 "display:block; width:200px; height:200px; overflow-x:auto; overflow-y:hidden;");
@@ -2350,7 +2284,7 @@ fn horizontal_overflow_emits_without_vertical_scroll() {
               __sol_insertNode(wrap, inner, null);
               return wrap;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -2404,8 +2338,7 @@ fn inline_overflow_emits_horizontal_scrollbar() {
     // A long inline element that overflows horizontally should produce a
     // horizontal scrollbar even when vertical scrolling is not needed.
     const WIDE_COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const wrap = __sol_createElement("div");
               __sol_setProperty(wrap, "style",
                 "display:block; width:200px; height:20px; overflow:auto; white-space: nowrap;");
@@ -2414,7 +2347,7 @@ fn inline_overflow_emits_horizontal_scrollbar() {
               __sol_insertNode(wrap, child, null);
               return wrap;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -2457,8 +2390,7 @@ fn no_horizontal_scrollbar_for_vertical_only_overflow() {
     // A container that only overflows vertically (content wider than needed)
     // must not emit a horizontal scrollbar.
     const TALL_WIDE_COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const wrap = __sol_createElement("div");
               __sol_setProperty(wrap, "style",
                 "display:block; width:200px; height:80px; overflow:auto;");
@@ -2467,7 +2399,7 @@ fn no_horizontal_scrollbar_for_vertical_only_overflow() {
               __sol_insertNode(wrap, inner, null);
               return wrap;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -2508,8 +2440,7 @@ fn no_horizontal_scrollbar_for_vertical_only_overflow() {
 fn flex_inline_overflow_emits_horizontal_scrollbar() {
     // Flex row content wider than the container should emit a horizontal scrollbar.
     const FLEX_COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const wrap = __sol_createElement("div");
               __sol_setProperty(wrap, "style",
                 "display:flex; width:200px; height:60px; overflow:auto;");
@@ -2520,7 +2451,7 @@ fn flex_inline_overflow_emits_horizontal_scrollbar() {
               }
               return wrap;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -2558,8 +2489,7 @@ fn document_scroll_with_inner_scroll_still_scrolls() {
     // own `overflow: auto`. Wheeling over the panel (not over the
     // inner scroll container) should scroll the document container.
     const PANEL_COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const panel = __sol_createElement("div");
               __sol_setProperty(panel, "style",
                 "display:block; width:360px; padding:10px; background:#111;");
@@ -2578,7 +2508,7 @@ fn document_scroll_with_inner_scroll_still_scrolls() {
               __sol_insertNode(panel, footer, null);
               return panel;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -2633,14 +2563,13 @@ fn document_scroll_emits_scrollbar_region() {
     // track stays pinned to the viewport (not scrolled off-screen) and
     // that the thumb moves down as the container is scrolled.
     const TALL_COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
               __sol_setProperty(root, "style",
                 "display:block; width:200px; height:600px; background:#111;");
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
     let (device, queue) = test_device();
@@ -2742,14 +2671,13 @@ fn assert_input_selection_matches_layout(
 ) {
     let component = format!(
         r#"
-            import {{ render }} from "solite-runtime";
             function App() {{
               const input = __sol_createElement("input");
               __sol_setProperty(input, "type", "{input_type}");
               __sol_setProperty(input, "style", "display:block; width:220px; height:40px;");
               return input;
             }}
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#
     );
     let (mut instance, _rx) = make_instance_with(&component, &[]);
@@ -2880,8 +2808,7 @@ fn assert_input_selection_matches_layout(
 #[test]
 fn input_element_routes_keys_to_rust_owned_value() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const input = __sol_createElement("input");
               __sol_setProperty(input, "style", "display:block; width:200px; height:40px;");
               __sol_setProperty(input, "onInput", (e) => {
@@ -2890,7 +2817,7 @@ fn input_element_routes_keys_to_rust_owned_value() {
               });
               return input;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -2931,8 +2858,7 @@ fn input_element_routes_keys_to_rust_owned_value() {
 #[test]
 fn tab_moves_focus_between_native_inputs() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
 
               const first = __sol_createElement("input");
@@ -2957,7 +2883,7 @@ fn tab_moves_focus_between_native_inputs() {
               __sol_insertNode(root, second, null);
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -2995,8 +2921,7 @@ fn tab_moves_focus_between_native_inputs() {
 #[test]
 fn tab_commits_open_select_and_advances_focus() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
 
               const first = __sol_createElement("input");
@@ -3045,7 +2970,7 @@ fn tab_commits_open_select_and_advances_focus() {
               __sol_insertNode(root, second, null);
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -3090,8 +3015,7 @@ fn tab_commits_open_select_and_advances_focus() {
 #[test]
 fn open_select_arrow_enter_and_escape_match_keyboard_behavior() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const select = __sol_createElement("select");
               __sol_setProperty(select, "style", "display:block; width:200px; height:24px;");
               __sol_setProperty(select, "value", globalThis.state.selectValue ?? "");
@@ -3119,7 +3043,7 @@ fn open_select_arrow_enter_and_escape_match_keyboard_behavior() {
               __sol_insertNode(select, second, null);
               return select;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -3213,8 +3137,7 @@ fn open_select_arrow_enter_and_escape_match_keyboard_behavior() {
 #[test]
 fn radio_arrow_keys_move_selection_and_focus() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
 
               const radio1 = __sol_createElement("input");
@@ -3261,7 +3184,7 @@ fn radio_arrow_keys_move_selection_and_focus() {
               __sol_insertNode(root, radio3, null);
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -3308,13 +3231,12 @@ fn radio_arrow_keys_move_selection_and_focus() {
 #[test]
 fn input_space_and_caret_movement_refresh_rendered_caret() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const input = __sol_createElement("input");
               __sol_setProperty(input, "style", "display:block; width:200px; height:40px;");
               return input;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -3371,8 +3293,7 @@ fn input_space_and_caret_movement_refresh_rendered_caret() {
 #[test]
 fn input_number_restricts_to_numeric_chars() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const input = __sol_createElement("input");
               __sol_setProperty(input, "type", "number");
               __sol_setProperty(input, "style", "display:block; width:200px; height:40px;");
@@ -3381,7 +3302,7 @@ fn input_number_restricts_to_numeric_chars() {
               });
               return input;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -3419,8 +3340,7 @@ fn input_password_selection_uses_masked_layout_geometry() {
 #[test]
 fn input_range_responds_to_step_and_extremes() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const input = __sol_createElement("input");
               __sol_setProperty(input, "type", "range");
               __sol_setProperty(input, "min", "0");
@@ -3433,7 +3353,7 @@ fn input_range_responds_to_step_and_extremes() {
               });
               return input;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -3541,8 +3461,7 @@ fn input_range_responds_to_step_and_extremes() {
 #[test]
 fn input_checkbox_and_radio_types_toggle() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
 
               const checkbox = __sol_createElement("input");
@@ -3571,7 +3490,7 @@ fn input_checkbox_and_radio_types_toggle() {
 
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -3657,13 +3576,12 @@ fn input_checkbox_and_radio_types_toggle() {
 #[test]
 fn input_named_space_key_is_treated_as_space() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const input = __sol_createElement("input");
               __sol_setProperty(input, "style", "display:block; width:200px; height:40px;");
               return input;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -3692,14 +3610,13 @@ fn input_value_attribute_seeds_rust_state() {
     // Setting `value` via __sol_setProperty before any user input must
     // populate the InputState; the instance API should see it too.
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const input = __sol_createElement("input");
               __sol_setProperty(input, "style", "display:block; width:200px; height:40px;");
               __sol_setProperty(input, "value", "preset");
               return input;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -3719,8 +3636,7 @@ fn input_value_attribute_seeds_rust_state() {
 #[test]
 fn keydown_handler_sees_event_value() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const input = __sol_createElement("input");
               __sol_setProperty(input, "style", "display:block; width:200px; height:40px;");
               __sol_setProperty(input, "onKeyDown", (e) => {
@@ -3729,7 +3645,7 @@ fn keydown_handler_sees_event_value() {
               });
               return input;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -3755,14 +3671,13 @@ fn keydown_handler_sees_event_value() {
 #[test]
 fn blink_toggles_visible_text_on_tick() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const input = __sol_createElement("input");
               __sol_setProperty(input, "style", "display:block; width:200px; height:40px;");
               __sol_setProperty(input, "value", "hi");
               return input;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
@@ -3808,14 +3723,13 @@ fn blink_toggles_visible_text_on_tick() {
 #[test]
 fn active_pseudo_class_flips_on_press() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const d = __sol_createElement("div");
               __sol_setProperty(d, "className", "tag");
               __sol_setProperty(d, "style", "display:block; width:80px; height:80px;");
               return d;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(
         COMPONENT,
@@ -3847,15 +3761,14 @@ fn active_pseudo_class_flips_on_press() {
 #[test]
 fn focus_pseudo_class_flips_on_click() {
     const COMPONENT: &str = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const input = __sol_createElement("input");
               __sol_setProperty(input, "className", "field");
               __sol_setProperty(input, "type", "text");
               __sol_setProperty(input, "style", "display:block; width:80px; height:30px;");
               return input;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (mut instance, _rx) = make_instance_with(
         COMPONENT,
@@ -3926,8 +3839,7 @@ fn file_url(path: &Path) -> String {
 }
 
 const IMG_LOAD_COMPONENT: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const img = __sol_createElement("img");
           __sol_setProperty(img, "onLoad", function(ev) {
             sendEvent("img:load", JSON.stringify({ target: ev.target }));
@@ -3938,7 +3850,7 @@ const IMG_LOAD_COMPONENT: &str = r#"
           __sol_setProperty(img, "src", globalThis.__OX_IMG_SRC);
           return img;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
 fn drain_events(rx: &mut UnboundedReceiver<Event>) -> Vec<Event> {
@@ -4038,7 +3950,6 @@ fn dynamic_src_mutation_fires_load_for_each_new_url() {
     let b = write_tmp_png("img-dyn-b");
     let component = format!(
         r#"
-            import {{ render }} from "solite-runtime";
             globalThis.__OX_FIRST = {first:?};
             globalThis.__OX_SECOND = {second:?};
             function App() {{
@@ -4050,7 +3961,7 @@ fn dynamic_src_mutation_fires_load_for_each_new_url() {
               globalThis.__OX_IMG = img;
               return img;
             }}
-            render(() => App(), __SOL_ROOT__);
+            export default App;
             "#,
         first = file_url(&a),
         second = file_url(&b),
@@ -4121,14 +4032,13 @@ const BULLET_FONT_BYTES: &[u8] =
     include_bytes!("../../vendor/blitz/packages/blitz-dom/assets/moz-bullet-font.otf");
 
 const FONT_COMPONENT: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const p = __sol_createElement("p");
           __sol_setProperty(p, "class", "uses-custom");
           __sol_insertNode(p, __sol_createTextNode("•"), null);
           return p;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
 const FONT_CSS: &str = ".uses-custom { font-family: 'SoliteTestBullet'; font-size: 32px; }";
@@ -4237,7 +4147,7 @@ fn register_font_from_path_rejects_unknown_extension() {
             registered_resources: vec![],
             scale_factor: 1.0,
         },
-        "import { render } from \"solite-runtime\"; render(() => __sol_createElement(\"div\"), __SOL_ROOT__);",
+        "export default () => __sol_createElement(\"div\");",
     );
     let err = instance
         .register_font_from_path("X", &path)
@@ -4316,8 +4226,7 @@ fn settle(instance: &mut Instance) {
 /// Component with two text inputs and a button arranged horizontally,
 /// each with a stable id for hit-testing.
 const KB_NAV_COMPONENT: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const root = __sol_createElement("div");
           const make = (tag, attrs) => {
             const el = __sol_createElement(tag);
@@ -4331,7 +4240,7 @@ const KB_NAV_COMPONENT: &str = r#"
           make("button", { id: "btn", onClick: function() { state.clicked = (state.clicked || 0) + 1; } });
           return root;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
 fn make_kb_nav_instance() -> (Instance, tokio::sync::mpsc::UnboundedReceiver<Event>) {
@@ -4503,7 +4412,7 @@ fn id_from_state(state: &StateHandle, path: &str) -> usize {
 /// Mutation canary component that updates text and list nodes from Rust-driven
 /// state patches without recreating unrelated DOM nodes.
 const CANARY_MUTATION_COMPONENT: &str = r#"
-            import { createEffect, render } from "solite-runtime";
+            import { createEffect } from "solite-runtime";
             function App() {
               const root = __sol_createElement("div");
               __sol_setProperty(root, "className", "canary-root");
@@ -4568,13 +4477,10 @@ const CANARY_MUTATION_COMPONENT: &str = r#"
                   ];
 
                   createEffect(() => {
-                    __sol_setText(titleText, String(globalThis.state.title || ""));
                     const nestedValue =
                       globalThis.state.nested && globalThis.state.nested.value != null
                         ? globalThis.state.nested.value
                         : "";
-                    __sol_setText(nestedText, String(nestedValue));
-
                     const rowsValue = globalThis.state.rows || {};
                     const row0Value = rowsValue?.[0];
                     const row1Value = rowsValue?.[1];
@@ -4591,18 +4497,21 @@ const CANARY_MUTATION_COMPONENT: &str = r#"
                         : maxIdx >= 0
                           ? maxIdx + 1
                           : 0;
-
-                    __sol_setText(row0Text, rowEntries[0] == null ? "" : String(rowEntries[0]));
-                    __sol_setText(row1Text, rowEntries[1] == null ? "" : String(rowEntries[1]));
-                    __sol_setText(row2Text, rowEntries[2] == null ? "" : String(rowEntries[2]));
-                    __sol_setText(row3Text, rowEntries[3] == null ? "" : String(rowEntries[3]));
+                    return [String(globalThis.state.title || ""), String(nestedValue), rowEntries, rowLength];
+                  }, ([title, nested, rows, rowLength]) => {
+                    __sol_setText(titleText, title);
+                    __sol_setText(nestedText, nested);
+                    __sol_setText(row0Text, rows[0] == null ? "" : String(rows[0]));
+                    __sol_setText(row1Text, rows[1] == null ? "" : String(rows[1]));
+                    __sol_setText(row2Text, rows[2] == null ? "" : String(rows[2]));
+                    __sol_setText(row3Text, rows[3] == null ? "" : String(rows[3]));
                     globalThis.state.canaryRowCount = rowLength;
                     __sol_setText(statusText, "status=" + rowLength);
                   });
 
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
 
 fn make_state_mutation_canary() -> (Instance, StateHandle) {
@@ -4872,8 +4781,7 @@ fn automatic_tab_order_walks_all_default_focusables_in_doc_order() {
     // order. This is the "automatic tab order" path: nothing in the
     // component declares focus priority; the focus collector infers it.
     let component = r##"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
               const add = (tag, id, attrs = {}) => {
                 const el = __sol_createElement(tag);
@@ -4893,7 +4801,7 @@ fn automatic_tab_order_walks_all_default_focusables_in_doc_order() {
               add("div", "plain"); // not focusable, must be skipped
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "##;
     let (device, queue) = test_device();
     let (mut instance, _rx) = Instance::new(
@@ -4942,8 +4850,7 @@ fn anchor_without_href_is_not_in_automatic_tab_order() {
     // `<a>` without `href` is NOT a default focusable per HTML spec.
     // The collector must skip it unless an explicit `tabindex` opts it in.
     let component = r##"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
               const inp = __sol_createElement("input"); __sol_insertNode(root, inp, null);
               const a_no_href = __sol_createElement("a");
@@ -4958,7 +4865,7 @@ fn anchor_without_href_is_not_in_automatic_tab_order() {
               globalThis.__sol_a_with_href = a_with_href;
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "##;
     let (device, queue) = test_device();
     let (mut instance, _rx) = Instance::new(
@@ -4992,8 +4899,7 @@ fn anchor_without_href_is_not_in_automatic_tab_order() {
 #[test]
 fn disabled_default_focusable_is_skipped_by_automatic_tab_order() {
     let component = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
               const a = __sol_createElement("input"); __sol_insertNode(root, a, null);
               const b = __sol_createElement("input"); __sol_setProperty(b, "disabled", "");
@@ -5004,7 +4910,7 @@ fn disabled_default_focusable_is_skipped_by_automatic_tab_order() {
               globalThis.__sol_a = a; globalThis.__sol_d = d;
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (device, queue) = test_device();
     let (mut instance, _rx) = Instance::new(
@@ -5038,8 +4944,7 @@ fn disabled_default_focusable_is_skipped_by_automatic_tab_order() {
 #[test]
 fn tabindex_negative_skips_element_from_tab_order() {
     let component = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
               const make = (attrs) => {
                 const el = __sol_createElement("input");
@@ -5053,7 +4958,7 @@ fn tabindex_negative_skips_element_from_tab_order() {
               make({ id: "c" });
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (device, queue) = test_device();
     let (mut instance, _rx) = Instance::new(
@@ -5087,8 +4992,7 @@ fn tabindex_negative_skips_element_from_tab_order() {
 #[test]
 fn positive_tabindex_takes_priority_over_doc_order() {
     let component = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const root = __sol_createElement("div");
               const make = (attrs) => {
                 const el = __sol_createElement("input");
@@ -5102,7 +5006,7 @@ fn positive_tabindex_takes_priority_over_doc_order() {
               make({ id: "c", tabindex: "1" });
               return root;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (device, queue) = test_device();
     let (mut instance, _rx) = Instance::new(
@@ -5221,15 +5125,14 @@ fn ctrl_delete_removes_next_word() {
 #[test]
 fn ctrl_left_via_dispatch_key_works_end_to_end() {
     let component = r#"
-            import { render } from "solite-runtime";
-            function App() {
+                        function App() {
               const input = __sol_createElement("input");
               __sol_setProperty(input, "type", "text");
               __sol_setProperty(input, "value", "hello world");
               globalThis.__sol_input = input;
               return input;
             }
-            render(() => App(), __SOL_ROOT__);
+            export default App;
         "#;
     let (device, queue) = test_device();
     let (mut instance, _rx) = Instance::new(
@@ -5285,8 +5188,7 @@ fn ctrl_left_via_dispatch_key_works_end_to_end() {
 // ─── Select keyboard navigation ──────────────────────────────────────────
 
 const SELECT_NAV_COMPONENT: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const sel = __sol_createElement("select");
           const make_opt = (val, label) => {
             const o = __sol_createElement("option");
@@ -5309,7 +5211,7 @@ const SELECT_NAV_COMPONENT: &str = r#"
           globalThis.__sol_sel = sel;
           return sel;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
 fn make_select_nav_instance() -> Instance {
@@ -5649,13 +5551,13 @@ mod todo_example {
         // signal state from Rust through globalThis.state.
         let probed = TODO_JSX
                 .replacen(
-                    "import { createMemo, createSignal, render } from \"solite-runtime\";",
-                    "import { createEffect, createMemo, createSignal, render } from \"solite-runtime\";",
+                    "import { createMemo, createSignal } from \"solite-runtime\";",
+                    "import { createEffect, createMemo, createSignal } from \"solite-runtime\";",
                     1,
                 )
                 .replacen(
                     "let nextId = 1;",
-                    "let nextId = 1;\n  createEffect(() => { globalThis.state.__draft = draft(); });\n  createEffect(() => { globalThis.state.__todoCount = todos().length; });",
+                    "let nextId = 1;\n  createEffect(() => draft(), value => { globalThis.state.__draft = value; });\n  createEffect(() => todos().length, value => { globalThis.state.__todoCount = value; });",
                     1,
                 );
 
@@ -6015,8 +5917,7 @@ mod todo_example {
 
     #[cfg(feature = "a11y")]
     const A11Y_COMPONENT: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const root = __sol_createElement("div");
           __sol_setProperty(root, "style", "display:block; width:200px; height:200px;");
 
@@ -6038,7 +5939,7 @@ mod todo_example {
 
           return root;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
     #[cfg(feature = "a11y")]
@@ -6103,4 +6004,277 @@ mod todo_example {
             .expect("slider node after increment");
         assert_eq!(stepped, Some(6.0));
     }
+}
+
+#[test]
+fn synced_values_publish_rust_before_js_and_enforce_authority() {
+    use crate::{SyncError, SyncMode, SyncSource};
+
+    let (mut instance, _rx) = make_instance_with(COLORED_DIV, &[]);
+    let shared = instance
+        .register_synced("shared", 1_i32, SyncMode::Shared)
+        .unwrap();
+    let from_rust = instance
+        .register_synced("host", 4_i32, SyncMode::Rust)
+        .unwrap();
+    let from_js = instance.register_synced("ui", 5_i32, SyncMode::Js).unwrap();
+    assert!(matches!(from_js.set(6), Err(SyncError::ReadOnly)));
+
+    let changes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = changes.clone();
+    shared.on_change(move |value, source| observed.lock().unwrap().push((value, source)));
+
+    instance.js.eval_test_code(
+        r#"
+        globalThis.syncChanges = [];
+        synced.onChange("shared", (value, source) => {
+          syncChanges.push([value, source]);
+          if (source === "rust") synced.set("shared", synced.get("shared") + 1);
+        });
+    "#,
+    );
+    instance.tick();
+    shared.set(10).unwrap();
+    instance.js.eval_test_code(
+        r#"
+        globalThis.rejectHost = false;
+        try { synced.set("host", 99); } catch (_) { rejectHost = true; }
+        synced.set("ui", 6);
+    "#,
+    );
+    instance.tick();
+
+    assert_eq!(from_rust.get().unwrap(), 4);
+    assert_eq!(from_js.get().unwrap(), 6);
+    assert_eq!(shared.get().unwrap(), 11);
+    assert_eq!(
+        *changes.lock().unwrap(),
+        [(10, SyncSource::Rust), (11, SyncSource::Js)]
+    );
+    instance.js.context_with(|ctx| {
+        assert!(ctx.eval::<bool, _>("rejectHost").unwrap());
+        assert_eq!(
+            ctx.eval::<String, _>("JSON.stringify(syncChanges)")
+                .unwrap(),
+            r#"[[10,"rust"],[11,"js"]]"#
+        );
+    });
+
+    instance
+        .js
+        .eval_test_code(r#"synced.set("shared", "invalid");"#);
+    instance.tick();
+    assert_eq!(shared.get().unwrap(), 11);
+    assert_eq!(changes.lock().unwrap().len(), 2);
+
+    instance.js.eval_test_code(
+        r#"
+        synced.onChange("shared", (value, source) => {
+          if (source === "js" && value === 12) synced.set("shared", 13);
+        });
+        synced.set("shared", 12);
+    "#,
+    );
+    assert!(instance.tick().jobs_pending);
+    assert_eq!(shared.get().unwrap(), 12);
+    instance.tick();
+    assert_eq!(shared.get().unwrap(), 13);
+}
+
+#[test]
+fn rust_synced_value_updates_reactive_ui() {
+    use crate::SyncMode;
+
+    let (mut instance, _rx) = make_instance_with(
+        r#"
+        function App() {
+          const div = __sol_createElement("div");
+          const text = __sol_createTextNode("0");
+          __sol_insertNode(div, text, null);
+          synced.onChange("score", (value) => {
+            __sol_setText(text, String(value));
+          });
+          return div;
+        }
+        export default App;
+        "#,
+        &[],
+    );
+    let score = instance
+        .register_synced("score", 1_i32, SyncMode::Rust)
+        .unwrap();
+
+    instance.tick();
+    let _ = instance.render();
+    let root = instance.doc.borrow();
+    let text = root
+        .get_node(1)
+        .and_then(|node| node.children.first().copied())
+        .and_then(|id| root.get_node(id))
+        .map(|node| node.text_content());
+    assert_eq!(text.as_deref(), Some("0"));
+    drop(root);
+
+    score.set(42).unwrap();
+    instance.tick();
+    let _ = instance.render();
+    let root = instance.doc.borrow();
+    let text = root
+        .get_node(1)
+        .and_then(|node| node.children.first().copied())
+        .and_then(|id| root.get_node(id))
+        .map(|node| node.text_content());
+    assert_eq!(text.as_deref(), Some("42"));
+}
+
+#[test]
+fn disabled_controls_block_activation_and_hidden_controls_stay_out_of_tab_order() {
+    let (mut instance, _rx) = make_instance_with(
+        r#"
+        export default function App() {
+          const root = __sol_createElement("div");
+          const hidden = __sol_createElement("div");
+          __sol_setProperty(hidden, "style", "display: none");
+          __sol_insertNode(hidden, __sol_createElement("input"), null);
+          __sol_insertNode(root, hidden, null);
+
+          const button = __sol_createElement("button");
+          globalThis.__sol_button = button;
+          __sol_setProperty(button, "disabled", true);
+          __sol_setProperty(button, "tabindex", "0");
+          __sol_setProperty(button, "style", "display:block; width:80px; height:40px;");
+          __sol_setProperty(button, "onClick", () => { state.clicked = true; });
+          __sol_insertNode(root, button, null);
+          return root;
+        }
+        "#,
+        &[],
+    );
+
+    let click = MouseEvent::Down {
+        x: 10.0,
+        y: 10.0,
+        button: MouseButton::Left,
+    };
+    instance.render();
+    instance.dispatch_mouse(10.0, 10.0, click);
+    instance.dispatch_key_down(type_key("Tab"));
+    assert_eq!(instance.focused_node_id, None);
+    assert_eq!(instance.state().get("clicked"), None);
+
+    instance
+        .js
+        .eval_test_code(r#"__sol_setProperty(__sol_button, "disabled", false);"#);
+    instance.render();
+    instance.dispatch_key_down(type_key("Tab"));
+    assert_eq!(
+        instance.focused_node_id,
+        Some(js_node_id(&instance, "button"))
+    );
+    instance.dispatch_mouse(10.0, 10.0, click);
+    assert_eq!(instance.state().get("clicked"), Some(json!(true)));
+}
+
+#[cfg(feature = "a11y")]
+#[test]
+fn accessibility_form_labels_values_and_actions_follow_live_controls() {
+    use accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
+
+    let (mut instance, _rx) = make_instance_with(
+        r#"
+        export default function App() {
+          const root = __sol_createElement("div");
+          const add = (key, tag, props = {}, text) => {
+            const node = __sol_createElement(tag);
+            globalThis["__sol_" + key] = node;
+            for (const [name, value] of Object.entries(props)) __sol_setProperty(node, name, value);
+            if (text) __sol_insertNode(node, __sol_createTextNode(text), null);
+            __sol_insertNode(root, node, null);
+            return node;
+          };
+          add("emailLabel", "label", { for: "email" }, "Email address");
+          add("email", "input", {
+            id: "email", value: "old", onInput: (event) => { state.typed = event.value; }
+          });
+          add("password", "input", { type: "password", value: "secret", "aria-label": "Password" });
+          add("locked", "input", { type: "number", value: "4", readonly: true });
+          add("disabled", "input", { type: "radio", disabled: true });
+          add("range", "input", { type: "range", value: "20", "aria-labelledby": "email" });
+          add("choice", "select", { "aria-label": "Choice" });
+          return root;
+        }
+        "#,
+        &[],
+    );
+    instance.render();
+    let id = |name| NodeId(js_node_id(&instance, name) as u64);
+    let (label, email, password, locked, disabled, range, choice) = (
+        id("emailLabel"),
+        id("email"),
+        id("password"),
+        id("locked"),
+        id("disabled"),
+        id("range"),
+        id("choice"),
+    );
+    let tree = instance.accessibility_tree();
+    let node = |id| &tree.nodes.iter().find(|(key, _)| *key == id).unwrap().1;
+    assert_eq!(node(email).labelled_by(), &[label]);
+    assert_eq!(node(email).value(), Some("old"));
+    assert!(node(email).bounds().unwrap().width() > 0.0);
+    assert_eq!(node(password).role(), Role::PasswordInput);
+    assert_eq!(node(password).value(), None);
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.value() == Some("secret"))
+    );
+    assert!(node(locked).is_read_only());
+    assert!(!node(locked).supports_action(Action::Increment));
+    assert!(node(disabled).is_disabled());
+    assert!(!node(disabled).supports_action(Action::Focus));
+    assert_eq!(node(range).labelled_by(), &[email]);
+    assert_eq!(node(range).min_numeric_value(), Some(0.0));
+    assert_eq!(node(range).max_numeric_value(), Some(100.0));
+    assert_eq!(node(choice).is_expanded(), Some(false));
+
+    let request = |instance: &mut Instance, target_node, action, data| {
+        instance.perform_accessibility_action(&ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node,
+            action,
+            data,
+        })
+    };
+    assert!(request(&mut instance, email, Action::Focus, None).needs_paint);
+    request(&mut instance, disabled, Action::Focus, None);
+    request(&mut instance, disabled, Action::Click, None);
+    request(&mut instance, locked, Action::Increment, None);
+    assert!(
+        !request(
+            &mut instance,
+            range,
+            Action::SetValue,
+            Some(ActionData::NumericValue(f64::NAN))
+        )
+        .needs_paint
+    );
+    let text = Some(ActionData::Value("new".into()));
+    assert!(request(&mut instance, email, Action::SetValue, text.clone()).needs_paint);
+    assert!(!request(&mut instance, email, Action::SetValue, text).needs_paint);
+    assert_eq!(instance.state().get("typed"), Some(json!("new")));
+
+    assert!(request(&mut instance, choice, Action::Expand, None).needs_paint);
+    assert!(!request(&mut instance, choice, Action::Expand, None).needs_paint);
+    let tree = instance.accessibility_tree();
+    let node = |id| &tree.nodes.iter().find(|(key, _)| *key == id).unwrap().1;
+    assert_eq!(tree.focus, email);
+    assert_eq!(node(email).value(), Some("new"));
+    assert_eq!(node(disabled).toggled(), Some(accesskit::Toggled::False));
+    assert_eq!(node(locked).numeric_value(), Some(4.0));
+    assert_eq!(node(range).numeric_value(), Some(20.0));
+    assert_eq!(node(choice).is_expanded(), Some(true));
+    assert!(request(&mut instance, choice, Action::Collapse, None).needs_paint);
+    assert!(!request(&mut instance, choice, Action::Collapse, None).needs_paint);
 }

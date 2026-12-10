@@ -26,19 +26,17 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 const COMP_A: &str = r#"
-import { render } from "solite-runtime";
 function App() {
   return <div class="panel panel-blue">Instance A</div>;
 }
-render(() => App(), __SOL_ROOT__);
+export default App;
 "#;
 
 const COMP_B: &str = r#"
-import { render } from "solite-runtime";
 function App() {
   return <div class="panel panel-purple">Instance B</div>;
 }
-render(() => App(), __SOL_ROOT__);
+export default App;
 "#;
 
 // Shared stylesheet — same string handed to both instances so they pick up

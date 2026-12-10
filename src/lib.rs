@@ -1,3 +1,5 @@
+#[cfg(feature = "bevy")]
+pub mod bevy;
 #[cfg(feature = "capture")]
 pub mod capture;
 mod events;
@@ -15,6 +17,7 @@ mod scrollbar;
 mod select;
 mod spinner;
 mod state;
+mod synced;
 mod touch;
 mod vello_scene;
 #[cfg(feature = "winit")]
@@ -41,6 +44,7 @@ pub use solite_build::{
     CompileError, compile_component_file, compile_component_source, map_module_specifiers,
 };
 pub use state::StateHandle;
+pub use synced::{SyncError, SyncMode, SyncSource, Synced};
 
 #[cfg(feature = "winit")]
 pub mod winit {

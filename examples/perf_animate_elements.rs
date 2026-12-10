@@ -9,7 +9,7 @@
 //! - total frame cost (tick + render)
 //!
 //! Usage:
-//! `cargo run --example perf_animate_elements --release -- <elements> <frames> <width> <height> <warmup_frames>`
+//! `cargo run --example perf_animate_elements --release --features jsx-compiler -- <elements> <frames> <width> <height> <warmup_frames>`
 //! Defaults: `4000 600 1200 900 30`.
 
 #[cfg(feature = "jsx-compiler")]
@@ -63,7 +63,6 @@ fn build_component(item_count: usize, width: usize, height: usize) -> String {
     let x_limit = (width.saturating_sub(12)).max(1);
     let y_limit = (height.saturating_sub(12)).max(1);
     let component = r#"
-import { render } from "solite-runtime";
 
 const ITEM_COUNT = __ITEM_COUNT__;
 const ITEMS = Array.from({ length: ITEM_COUNT }, (_, i) => i);
@@ -101,7 +100,7 @@ function App() {
     );
 }
 
-render(() => App(), __SOL_ROOT__);
+export default App;
 "#;
     component
         .replace("__ITEM_COUNT__", &item_count.to_string())

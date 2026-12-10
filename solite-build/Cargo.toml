@@ -2,7 +2,8 @@
 name = "solite-build"
 version = "0.1.0"
 edition = "2024"
-description = "JSX/TS compiler and ahead-of-time bundler for solite. Lightweight enough to use from a Cargo build script."
+rust-version = "1.95"
+description = "SolidJS JSX/TS compiler and ahead-of-time bundler for solite."
 repository = "https://github.com/only-cliches/solite"
 homepage = "https://github.com/only-cliches/solite"
 license = "MIT"
@@ -20,6 +21,7 @@ path = "src/bin/solite-build/main.rs"
 required-features = ["cli"]
 
 [dependencies]
+solidjs-compiler = { git = "https://github.com/solidjs/solid", tag = "solid-js@2.0.4", default-features = false }
 oxc_allocator = "0.135.0"
 oxc_ast = "0.135.0"
 oxc_codegen = "0.135.0"

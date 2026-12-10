@@ -15,8 +15,8 @@
 //! The collector returns the tab order as a flat `Vec<usize>` so
 //! `Instance::focus_adjacent_control` can index into it.
 
-use blitz_dom::BaseDocument;
 use blitz_dom::node::SpecialElementData;
+use blitz_dom::{BaseDocument, LocalName};
 
 use crate::input::InputRegistry;
 use crate::select::SelectRegistry;
@@ -60,10 +60,9 @@ pub(crate) fn collect_tab_order(
             .iter()
             .find(|a| a.name.local.as_ref() == "tabindex")
             .map(|a| a.value.as_ref());
-        let has_disabled_attr = elem
-            .attrs
-            .iter()
-            .any(|a| a.name.local.as_ref() == "disabled");
+        if is_disabled_control(node) || is_hidden_in_document(doc, node_id) {
+            return;
+        }
 
         let tab_value: Option<i32> = tabindex_attr.and_then(|s| s.trim().parse::<i32>().ok());
 
@@ -74,7 +73,7 @@ pub(crate) fn collect_tab_order(
             // both the `disabled` attribute and JS-driven `state.disabled`.
             _ if inputs.get(&node_id).is_some_and(|s| !s.disabled()) => true,
             _ if selects.get(&node_id).is_some_and(|s| !s.disabled()) => true,
-            "button" => !has_disabled_attr && !is_hidden(elem),
+            "button" => true,
             "a" => elem.attrs.iter().any(|a| a.name.local.as_ref() == "href"),
             // <textarea> doesn't exist in solite yet; left out
             // intentionally rather than mismodelled.
@@ -116,8 +115,39 @@ pub(crate) fn collect_tab_order(
     entries.into_iter().map(|(id, _, _)| id).collect()
 }
 
-fn is_hidden(elem: &blitz_dom::ElementData) -> bool {
-    elem.attrs.iter().any(|a| a.name.local.as_ref() == "hidden")
+pub(crate) fn is_disabled_control(node: &blitz_dom::Node) -> bool {
+    node.element_data().is_some_and(|elem| {
+        matches!(
+            elem.name.local.as_ref(),
+            "input" | "select" | "button" | "textarea" | "option"
+        ) && elem.attr(LocalName::from("disabled")).is_some()
+    })
+}
+
+pub(crate) fn is_hidden_node(node: &blitz_dom::Node) -> bool {
+    node.primary_styles()
+        .is_some_and(|style| style.clone_display().is_none())
+        || node.element_data().is_some_and(|elem| {
+            elem.attr(LocalName::from("hidden")).is_some()
+                || (elem.name.local.as_ref() == "input"
+                    && elem
+                        .attr(LocalName::from("type"))
+                        .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden")))
+        })
+}
+
+pub(crate) fn is_hidden_in_document(doc: &BaseDocument, mut id: usize) -> bool {
+    while let Some(node) = doc.get_node(id) {
+        if is_hidden_node(node) {
+            return true;
+        }
+        let Some(parent) = node.parent else {
+            // Detached nodes are still in Blitz's slab.
+            return id != doc.root_node().id;
+        };
+        id = parent;
+    }
+    true
 }
 
 /// Skip synthetic stylesheet nodes and option-popup wrappers from the focus

@@ -281,8 +281,7 @@ mod tests {
     use std::sync::Arc;
 
     const TWO_INPUT_COMPONENT: &str = r#"
-        import { render } from "solite-runtime";
-        function App() {
+                function App() {
           const root = __sol_createElement("div");
 
           const first = __sol_createElement("input");
@@ -301,7 +300,7 @@ mod tests {
           __sol_insertNode(root, second, null);
           return root;
         }
-        render(() => App(), __SOL_ROOT__);
+        export default App;
     "#;
 
     async fn make_test_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
@@ -322,6 +321,7 @@ mod tests {
                 power_preference: wgpu::PowerPreference::LowPower,
                 compatible_surface: None,
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
             .expect("no adapter available for test");

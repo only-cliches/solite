@@ -86,7 +86,7 @@ impl Instance {
     /// pre-installed so the component can import and use them.
     ///
     /// Returns the instance and a channel receiver for JS-emitted events.
-    fn new_inner(
+    pub(crate) fn new_inner(
         config: InstanceConfig,
         component_source: &str,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Event>), InstanceError> {
@@ -180,6 +180,7 @@ impl Instance {
             texture: render_targets.texture,
             texture_view: render_targets.texture_view,
             state,
+            synced: Default::default(),
             event_tx,
             container_id,
             document_scroll,
@@ -363,6 +364,7 @@ impl Instance {
             texture: render_targets.texture,
             texture_view: render_targets.texture_view,
             state,
+            synced: Default::default(),
             event_tx,
             container_id,
             document_scroll,
@@ -442,7 +444,7 @@ impl Instance {
     /// loader looks for `index.tsx`, `app.tsx`, or `main.tsx` (and matching `.jsx`, `.ts`,
     /// `.js`, and `.mjs` variants) in the provided list and mounts the first
     /// match.
-    fn new_from_virtual_files_inner(
+    pub(crate) fn new_from_virtual_files_inner(
         config: InstanceConfig,
         files: Vec<VirtualSourceFile>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Event>), InstanceError> {
@@ -561,6 +563,7 @@ impl Instance {
             texture: render_targets.texture,
             texture_view: render_targets.texture_view,
             state,
+            synced: Default::default(),
             event_tx,
             container_id,
             document_scroll,

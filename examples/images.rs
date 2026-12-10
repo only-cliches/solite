@@ -3,7 +3,7 @@
 //
 // Test PNGs are synthesised in memory via the `image` crate (a dev-dep) and
 // registered with `Instance::register_image_bytes` so they never touch the
-// filesystem. Run with `cargo run --example images` to open a window.
+// filesystem. Run with `cargo run --example images --features winit,capture,jsx-compiler`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,7 +36,6 @@ const BLUE_URL: &str = "solite-image://blue";
 const BROKEN_URL: &str = "solite-image://broken"; // intentionally never registered
 
 const COMPONENT: &str = r#"
-import { render } from "solite-runtime";
 
 function App() {
   globalThis.state = globalThis.state || {};
@@ -84,7 +83,7 @@ function App() {
   );
 }
 
-render(() => App(), __SOL_ROOT__);
+export default App;
 "#;
 
 const CSS: &str = r#"

@@ -1,4 +1,4 @@
-import { render, createSignal } from "solite-runtime";
+import { createSignal } from "solite-runtime";
 import { Bar } from "./Bar";
 
 type TelemetryKey =
@@ -205,4 +205,4 @@ function App() {
   );
 }
 
-render(() => <App />, __SOL_ROOT__);
+export default App;

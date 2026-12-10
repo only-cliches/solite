@@ -51,7 +51,6 @@ input[type=text] {
 // Built with the raw element API rather than JSX attributes for `aria-*` so the
 // example needs no special compiler support for hyphenated props.
 const COMPONENT: &str = r#"
-import { render } from "solite-runtime";
 
 function Row(i) {
   const p = __sol_createElement("p");
@@ -104,7 +103,7 @@ function App() {
   return root;
 }
 
-render(() => App(), __SOL_ROOT__);
+export default App;
 "#;
 
 type Gpu = gpu::Gpu;

@@ -1,7 +1,6 @@
 export {};
 
 type Accessor<T> = () => T;
-type NoInfer<T extends any> = [T][T extends any ? 0 : never];
 type DistributeOverride<T, F> = T extends undefined ? F : T;
 type Signal<T> = [Accessor<T>, Setter<T>];
 type Setter<in out T> = {
@@ -11,7 +10,6 @@ type Setter<in out T> = {
   <U extends T>(value: Exclude<U, Function> | ((prev: T) => U)): U;
 };
 type Component<P = {}> = (props: P) => JSX.Element;
-type EffectFunction<Prev, Next extends Prev = Prev> = (v: Prev) => Next;
 type BaseOptions = {
   name?: string;
 };
@@ -23,18 +21,13 @@ type SignalOptions<T> = MemoOptions<T> & {
   internal?: boolean;
 };
 interface EffectRunner {
-  <Next>(fn: EffectFunction<undefined | NoInfer<Next>, Next>): void;
-  <Next, Init = Next>(fn: EffectFunction<Init | Next, Next>, value: Init, options?: EffectOptions & {
-    render?: boolean;
-  }): void;
+  <T>(compute: (prev?: T) => T, apply: (value: T, prev?: T) => void, options?: EffectOptions): void;
 }
 interface MemoRunner {
-  <Next extends Prev, Prev = Next>(fn: EffectFunction<undefined | NoInfer<Prev>, Next>): Accessor<Next>;
-  <Next extends Prev, Init = Next, Prev = Next>(fn: EffectFunction<Init | Prev, Next>, value: Init, options?: MemoOptions<Next>): Accessor<Next>;
+  <T>(fn: (prev?: T) => T, options?: MemoOptions<T>): Accessor<T>;
 }
 interface RuntimeRenderer<NodeType> {
-  render(code: () => NodeType, node: NodeType): () => void;
-  effect<T>(fn: (prev?: T) => T, init?: T): void;
+  effect<T>(fn: (prev?: T) => T, effect: (value: T, prev?: T) => void): void;
   memo<T>(fn: () => T, equal: boolean): () => T;
   createComponent<T>(Comp: (props: T) => NodeType, props: T): NodeType;
   createElement(tag: string): NodeType;
@@ -73,7 +66,18 @@ type Simplify<T> = T extends any ? {
 
 type RuntimeRendererNode = RuntimeRenderer<NodeHandle>;
 
+type SoliteSyncSource = "rust" | "js";
+interface SoliteSynced {
+  get<T = unknown>(name: string): T | undefined;
+  set(name: string, value: unknown): void;
+  onChange<T = unknown>(
+    name: string,
+    listener: (value: T, source: SoliteSyncSource) => void,
+  ): () => void;
+}
+
 declare global {
+  var synced: SoliteSynced;
   var state: Record<string, unknown>;
   var sendEvent: (type: string, payloadJson: string) => void;
   var __SOL_ROOT__: number;
@@ -129,11 +133,23 @@ interface NodeHandle {
 }
 
 declare module "solite-runtime" {
+  export const synced: SoliteSynced;
   export interface ForProps<T> {
     each?: readonly T[] | T[] | false | null;
     children: (item: T, index: Accessor<number>) => JSX.Element;
     fallback?: JSX.Element;
   }
+  export const For: {
+    <T>(props: ForProps<T>): JSX.Element;
+    <T>(props: ForProps<T> & { keyed: false; children: (item: Accessor<T>, index: number) => JSX.Element }): JSX.Element;
+  };
+  export const Errored: (props: any) => JSX.Element;
+  export const Loading: (props: any) => JSX.Element;
+  export const Match: (props: any) => JSX.Element;
+  export const Repeat: (props: any) => JSX.Element;
+  export const Reveal: (props: any) => JSX.Element;
+  export const Show: (props: any) => JSX.Element;
+  export const Switch: (props: any) => JSX.Element;
 
   export type Node = NodeHandle;
 
@@ -153,10 +169,6 @@ declare module "solite-runtime" {
     component: Component<T>,
     props: T,
   ): Node;
-  export function render(
-    code: () => Node,
-    root: number | Node | null,
-  ): () => void;
 
   export const createEffect: EffectRunner;
   export const createMemo: MemoRunner;
@@ -164,6 +176,8 @@ declare module "solite-runtime" {
     <T>(): Signal<T | undefined>;
     <T>(value: T, options?: SignalOptions<T>): Signal<T>;
   };
+  export const createStore: <T extends object>(initial: T) => [T, (update: (draft: T) => void) => void];
+  export const flush: () => void;
   export const onCleanup: <T extends () => any>(fn: T) => T;
   export const untrack: <T>(fn: Accessor<T>) => T;
 
@@ -175,7 +189,26 @@ declare module "solite-runtime" {
   export const use: RuntimeRendererNode["use"];
   export const mergeProps: <T extends unknown[]>(...sources: T) => MergeProps<T>;
   export const setProp: RuntimeRendererNode["setProp"];
-  export const For: <T>(props: ForProps<T>) => JSX.Element;
+}
+
+declare module "solid-js" {
+  export {
+    createEffect,
+    createMemo,
+    createSignal,
+    createStore,
+    Errored,
+    flush,
+    For,
+    Loading,
+    Match,
+    onCleanup,
+    Repeat,
+    Reveal,
+    Show,
+    Switch,
+    untrack,
+  } from "solite-runtime";
 }
 
 declare namespace JSX {
