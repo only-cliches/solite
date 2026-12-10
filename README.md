@@ -145,6 +145,14 @@ Linking and using the compiler at runtime added **6.13 MiB** over the precompile
 
 For Bevy, add `SolitePlugin` after `DefaultPlugins` and mark a 3D camera with `SoliteCamera`. The plugin composites after 3D post-processing and exposes HUD events as `SoliteEvent` messages. The Bevy adapter currently handles mouse, wheel, touch, and keyboard input. IME composition and screen-reader forwarding are still pending for Bevy. Run `cargo run -p solite-bevy-demo` to try it. [Bevy overlay example](demos/bevy_overlay/src/main.rs)
 
+### Mobile fullscreen scaffold
+
+[`demos/mobile_fullscreen`](demos/mobile_fullscreen) shows how Android and iOS
+hosts feed fullscreen platform values into Solite: physical surface size, device
+scale, safe-area insets, virtual keyboard occlusion, color scheme, and text
+scale. The shared Rust core is checkable on desktop; the Android and iOS folders
+are native wrapper scaffolds for Gradle/Xcode integration.
+
 To scaffold a source tree from this checkout, run `cargo run -p solite-build --features cli -- init ui`. The CLI includes TypeScript declarations, CSS, and templates for live mounting and release bundles. The Solid 2 runtime ships prebuilt, and the Rust-based JSX compiler handles TSX without a Node.js build step. [Project templates](solite-build/templates)
 
 Solite is in alpha. The core crate requires Rust 1.95+ and wgpu 30. The Bevy feature requires Rust 1.97.1+. [Examples](examples) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

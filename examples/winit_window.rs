@@ -148,7 +148,13 @@ impl ApplicationHandler for App {
                     gpu.config.width = size.width.max(1);
                     gpu.config.height = size.height.max(1);
                     gpu.surface.configure(&gpu.device, &gpu.config);
-                    instance.resize(gpu.config.width, gpu.config.height);
+                    let scale_factor = self
+                        .window
+                        .as_ref()
+                        .map_or(1.0, |window| window.scale_factor());
+                    let (logical_width, logical_height) =
+                        physical_to_logical_size(size.width, size.height, scale_factor);
+                    instance.resize_with_scale_factor(logical_width, logical_height, scale_factor);
                     if let Some(w) = &self.window {
                         w.request_redraw();
                     }
@@ -169,6 +175,18 @@ fn main() {
         capture_done: false,
     };
     event_loop.run_app(&mut app).expect("run");
+}
+
+fn physical_to_logical_size(width: u32, height: u32, scale_factor: f64) -> (u32, u32) {
+    let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    (
+        ((width as f64) / scale_factor).round().max(1.0) as u32,
+        ((height as f64) / scale_factor).round().max(1.0) as u32,
+    )
 }
 
 #[cfg(feature = "jsx-compiler")]

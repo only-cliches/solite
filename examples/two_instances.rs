@@ -249,10 +249,24 @@ impl ApplicationHandler for TwoApp {
                 if let (Some(a), Some(b), Some(window)) =
                     (self.a.as_mut(), self.b.as_mut(), &self.window)
                 {
-                    let width = size.width.max(2);
-                    let half_width = width / 2;
-                    a.resize(half_width, size.height.max(1));
-                    b.resize(width.saturating_sub(half_width), size.height.max(1));
+                    let scale_factor = window.scale_factor();
+                    let physical_width = size.width.max(2);
+                    let physical_height = size.height.max(1);
+                    let half_width = physical_width / 2;
+                    let logical_height = physical_to_logical(physical_height, scale_factor);
+                    a.resize_with_scale_factor(
+                        physical_to_logical(half_width, scale_factor),
+                        logical_height,
+                        scale_factor,
+                    );
+                    b.resize_with_scale_factor(
+                        physical_to_logical(
+                            physical_width.saturating_sub(half_width),
+                            scale_factor,
+                        ),
+                        logical_height,
+                        scale_factor,
+                    );
                     window.request_redraw();
                 }
             }
@@ -283,4 +297,13 @@ fn main() {
         capture_done: false,
     };
     event_loop.run_app(&mut app).expect("run");
+}
+
+fn physical_to_logical(value: u32, scale_factor: f64) -> u32 {
+    let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    ((value as f64) / scale_factor).round().max(1.0) as u32
 }

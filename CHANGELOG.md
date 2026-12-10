@@ -7,6 +7,9 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Added
 
+- Add a fullscreen viewport environment for mobile hosts, including safe-area
+  insets, keyboard occlusion, color scheme, orientation, and text scaling, with
+  Android and iOS integration scaffolds.
 - Add `Instance::register_synced` for sharing Serde values with JavaScript.
   Choose Rust, JS, or shared write authority and subscribe to changes on either
   side. Pending Rust values publish at tick start, and valid JS writes commit

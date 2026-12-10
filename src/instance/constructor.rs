@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use blitz_dom::{BaseDocument, DocumentConfig, LocalName, QualName, ns};
-use blitz_traits::shell::{ColorScheme, ShellProvider, Viewport};
+use blitz_traits::shell::{ShellProvider, Viewport};
 use notify::{self, RecursiveMode, Watcher};
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -14,6 +14,7 @@ use crate::fonts::{self, FontFormat};
 use crate::js::{JsContext, VirtualSourceFile};
 use crate::net::{self, SoliteNetProvider};
 use crate::renderer::Painter;
+use crate::viewport::ViewportEnvironment;
 
 use super::{
     Event, FileWatch, Instance, InstanceConfig, InstanceError, RegisterFontError,
@@ -103,15 +104,15 @@ impl Instance {
             queue,
         } = config;
 
-        let phys_w = ((width as f64) * scale_factor).round() as u32;
-        let phys_h = ((height as f64) * scale_factor).round() as u32;
+        let viewport_environment = ViewportEnvironment::new(width, height, scale_factor);
+        let (phys_w, phys_h) = viewport_environment.physical_size();
 
         // --- Document ---
         let viewport = Viewport {
             window_size: (phys_w, phys_h),
-            hidpi_scale: scale_factor as f32,
+            hidpi_scale: viewport_environment.scale_factor as f32,
             zoom: 1.0,
-            color_scheme: ColorScheme::Light,
+            color_scheme: viewport_environment.color_scheme.to_blitz(),
         };
         let doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig {
             viewport: Some(viewport),
@@ -139,9 +140,12 @@ impl Instance {
             cid
         };
 
-        if document_scroll {
-            apply_document_scroll_styles(&doc, container_id, height);
-        }
+        apply_viewport_environment_styles(
+            &doc,
+            container_id,
+            viewport_environment,
+            document_scroll,
+        );
 
         // --- Initial stylesheets (registered before mount so first paint is styled) ---
         let (stylesheets, next_stylesheet_id) =
@@ -173,6 +177,7 @@ impl Instance {
             width,
             height,
             scale_factor,
+            viewport: viewport_environment,
             device,
             doc,
             js,
@@ -273,15 +278,15 @@ impl Instance {
             queue,
         } = config;
 
-        let phys_w = ((width as f64) * scale_factor).round() as u32;
-        let phys_h = ((height as f64) * scale_factor).round() as u32;
+        let viewport_environment = ViewportEnvironment::new(width, height, scale_factor);
+        let (phys_w, phys_h) = viewport_environment.physical_size();
 
         // --- Document ---
         let viewport = Viewport {
             window_size: (phys_w, phys_h),
-            hidpi_scale: scale_factor as f32,
+            hidpi_scale: viewport_environment.scale_factor as f32,
             zoom: 1.0,
-            color_scheme: ColorScheme::Light,
+            color_scheme: viewport_environment.color_scheme.to_blitz(),
         };
         let doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig {
             viewport: Some(viewport),
@@ -318,9 +323,12 @@ impl Instance {
             cid
         };
 
-        if document_scroll {
-            apply_document_scroll_styles(&doc, container_id, height);
-        }
+        apply_viewport_environment_styles(
+            &doc,
+            container_id,
+            viewport_environment,
+            document_scroll,
+        );
 
         // --- Initial stylesheets (registered before mount so first paint is styled) ---
         let (stylesheets, next_stylesheet_id) =
@@ -357,6 +365,7 @@ impl Instance {
             width,
             height,
             scale_factor,
+            viewport: viewport_environment,
             device,
             doc,
             js,
@@ -485,15 +494,15 @@ impl Instance {
             queue,
         } = config;
 
-        let phys_w = ((width as f64) * scale_factor).round() as u32;
-        let phys_h = ((height as f64) * scale_factor).round() as u32;
+        let viewport_environment = ViewportEnvironment::new(width, height, scale_factor);
+        let (phys_w, phys_h) = viewport_environment.physical_size();
 
         // --- Document ---
         let viewport = Viewport {
             window_size: (phys_w, phys_h),
-            hidpi_scale: scale_factor as f32,
+            hidpi_scale: viewport_environment.scale_factor as f32,
             zoom: 1.0,
-            color_scheme: ColorScheme::Light,
+            color_scheme: viewport_environment.color_scheme.to_blitz(),
         };
         let doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig {
             viewport: Some(viewport),
@@ -521,9 +530,12 @@ impl Instance {
             cid
         };
 
-        if document_scroll {
-            apply_document_scroll_styles(&doc, container_id, height);
-        }
+        apply_viewport_environment_styles(
+            &doc,
+            container_id,
+            viewport_environment,
+            document_scroll,
+        );
 
         // --- Initial stylesheets (registered before mount so first paint is styled) ---
         let (stylesheets, next_stylesheet_id) =
@@ -556,6 +568,7 @@ impl Instance {
             width,
             height,
             scale_factor,
+            viewport: viewport_environment,
             device,
             doc,
             js,
@@ -774,11 +787,29 @@ fn register_initial_stylesheets(
     (map, sources.len() as u64)
 }
 
-fn apply_document_scroll_styles(doc: &Rc<RefCell<BaseDocument>>, container_id: usize, height: u32) {
+fn apply_viewport_environment_styles(
+    doc: &Rc<RefCell<BaseDocument>>,
+    container_id: usize,
+    environment: ViewportEnvironment,
+    document_scroll: bool,
+) {
+    let environment = environment.normalized();
     let mut doc = doc.borrow_mut();
     let mut m = doc.mutate();
-    m.set_style_property(container_id, "height", &format!("{height}px"));
-    m.set_style_property(container_id, "overflow-y", "auto");
+    for (name, value) in environment.css_variables() {
+        m.set_style_property(container_id, name, &value);
+    }
+    for (name, value) in environment.data_attributes() {
+        m.set_attribute(container_id, attr_qual(name), value);
+    }
+    if document_scroll {
+        m.set_style_property(
+            container_id,
+            "height",
+            &format!("{}px", environment.logical_height),
+        );
+        m.set_style_property(container_id, "overflow-y", "auto");
+    }
 }
 
 fn create_container_element(doc: &mut BaseDocument) -> usize {
@@ -790,4 +821,8 @@ fn create_container_element(doc: &mut BaseDocument) -> usize {
 
 fn font_face_style_qual() -> QualName {
     QualName::new(None, ns!(html), LocalName::from("style"))
+}
+
+fn attr_qual(name: &str) -> QualName {
+    QualName::new(None, ns!(), LocalName::from(name))
 }

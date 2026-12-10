@@ -20,6 +20,7 @@ mod state;
 mod synced;
 mod touch;
 mod vello_scene;
+mod viewport;
 #[cfg(feature = "winit")]
 mod winit_integration;
 pub mod workflow;
@@ -45,6 +46,9 @@ pub use solite_build::{
 };
 pub use state::StateHandle;
 pub use synced::{SyncError, SyncMode, SyncSource, Synced};
+pub use viewport::{
+    FullscreenViewport, Insets, ViewportColorScheme, ViewportEnvironment, ViewportOrientation,
+};
 
 #[cfg(feature = "winit")]
 pub mod winit {

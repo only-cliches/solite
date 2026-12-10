@@ -18,6 +18,7 @@ use crate::net::SoliteNetProvider;
 use crate::renderer::Painter;
 use crate::scrollbar::{ScrollbarColors, ScrollbarDrag, ScrollbarRegion};
 use crate::state::StateHandle;
+use crate::viewport::ViewportEnvironment;
 
 /// Configuration passed to [`Instance::new`].
 pub struct InstanceConfig {
@@ -227,6 +228,7 @@ pub struct Instance {
     width: u32,
     height: u32,
     scale_factor: f64,
+    viewport: ViewportEnvironment,
     device: Arc<wgpu::Device>,
     doc: Rc<RefCell<BaseDocument>>,
     js: JsContext,

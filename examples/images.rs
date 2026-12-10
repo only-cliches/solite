@@ -250,7 +250,11 @@ impl ApplicationHandler for AppState {
                     gpu.config.width = size.width.max(1);
                     gpu.config.height = size.height.max(1);
                     gpu.surface.configure(&gpu.device, &gpu.config);
-                    instance.resize(logical_w, logical_h);
+                    instance.resize_with_scale_factor(
+                        logical_w,
+                        logical_h,
+                        self.bridge.scale_factor(),
+                    );
                     if let Some(w) = &self.window {
                         w.request_redraw();
                     }

@@ -14,7 +14,7 @@ categories = ["gui", "game-development", "rendering"]
 [workspace]
 members = ["solite-build", "demos/drive_game", "demos/bevy_overlay"]
 # The vendored blitz packages are their own workspace; keep them out of ours.
-exclude = ["vendor"]
+exclude = ["vendor", "demos/mobile_fullscreen"]
 resolver = "2"
 
 [features]

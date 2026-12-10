@@ -242,7 +242,11 @@ impl ApplicationHandler for App {
                     gpu.config.width = size.width.max(1);
                     gpu.config.height = size.height.max(1);
                     gpu.surface.configure(&gpu.device, &gpu.config);
-                    instance.resize(logical_width, logical_height);
+                    instance.resize_with_scale_factor(
+                        logical_width,
+                        logical_height,
+                        self.bridge.scale_factor(),
+                    );
                 }
                 if let Some(window) = &self.window {
                     window.request_redraw();

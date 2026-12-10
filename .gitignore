@@ -25,6 +25,7 @@ node_modules/
 # Added by cargo
 
 /target
+demos/mobile_fullscreen/Cargo.lock
 
 # JS build artifacts
 js/node_modules/

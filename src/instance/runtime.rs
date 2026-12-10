@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use blitz_dom::{BaseDocument, LocalName, Node, QualName, ns};
-use blitz_traits::shell::{ColorScheme, Viewport};
+use blitz_traits::shell::Viewport;
 use parley::{Affinity, Cursor, Selection};
 use style_dom::ElementState;
 
@@ -15,6 +15,7 @@ use crate::scrollbar::{
 };
 use crate::state::StateHandle;
 use crate::touch::{ActiveTouch, GestureMode, Momentum, TOUCH_HIT_SLOP};
+use crate::viewport::{FullscreenViewport, ViewportEnvironment};
 #[cfg(feature = "a11y")]
 use accesskit::{Action, ActionData, ActionRequest, Node as A11yNode, Role, Toggled, TreeUpdate};
 
@@ -238,15 +239,40 @@ impl Instance {
         pixels
     }
 
-    /// Resize the output texture and viewport.
+    /// Resize the output texture and viewport, preserving the current scale
+    /// factor and mobile viewport environment.
     ///
     /// The next `render()` call will repaint at the new size.
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.width = width;
-        self.height = height;
+        self.set_viewport_environment(self.viewport.with_logical_size(width, height));
+    }
 
-        let phys_w = ((width as f64) * self.scale_factor).round() as u32;
-        let phys_h = ((height as f64) * self.scale_factor).round() as u32;
+    /// Resize and update the device pixel ratio in one operation.
+    ///
+    /// Prefer [`set_viewport_environment`](Self::set_viewport_environment) for
+    /// mobile hosts, because it also carries safe-area, keyboard, orientation,
+    /// color-scheme, and text-scale state.
+    pub fn resize_with_scale_factor(&mut self, width: u32, height: u32, scale_factor: f64) {
+        self.set_viewport_environment(
+            self.viewport
+                .with_logical_size(width, height)
+                .with_scale_factor(scale_factor),
+        );
+    }
+
+    /// Apply a complete viewport environment from the host.
+    ///
+    /// This is the mobile-facing viewport contract. It updates the logical
+    /// surface size, physical texture size, Blitz viewport, root CSS variables,
+    /// and root data attributes together.
+    pub fn set_viewport_environment(&mut self, environment: ViewportEnvironment) {
+        let environment = environment.normalized();
+        self.width = environment.logical_width;
+        self.height = environment.logical_height;
+        self.scale_factor = environment.scale_factor;
+        self.viewport = environment;
+
+        let (phys_w, phys_h) = environment.physical_size();
 
         // Reallocate texture at physical pixel dimensions.
         self.texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -276,32 +302,55 @@ impl Instance {
         // Update blitz viewport.
         let viewport = Viewport {
             window_size: (phys_w, phys_h),
-            hidpi_scale: self.scale_factor as f32,
+            hidpi_scale: environment.scale_factor as f32,
             zoom: 1.0,
-            color_scheme: ColorScheme::Light,
+            color_scheme: environment.color_scheme.to_blitz(),
         };
         self.doc.borrow_mut().set_viewport(viewport);
 
-        if self.document_scroll {
-            let mut doc = self.doc.borrow_mut();
-            let mut mutate = doc.mutate();
-            mutate.set_style_property(self.container_id, "height", &format!("{height}px"));
-            mutate.set_style_property(self.container_id, "overflow-y", "auto");
-        }
+        self.apply_viewport_environment_styles();
 
         // Update painter output buffers with new physical dimensions.
         self.painter.resize(phys_w, phys_h);
         self.needs_paint = true;
     }
 
-    /// Resize the output and update the physical pixels per logical pixel.
-    pub fn resize_with_scale_factor(&mut self, width: u32, height: u32, scale_factor: f64) {
-        assert!(
-            scale_factor.is_finite() && scale_factor > 0.0,
-            "invalid scale factor"
-        );
-        self.scale_factor = scale_factor;
-        self.resize(width, height);
+    /// Apply a fullscreen platform viewport if it changed since last sync.
+    ///
+    /// Native fullscreen hosts can keep one [`FullscreenViewport`] next to the
+    /// platform window/surface, update it from OS callbacks, and call this from
+    /// the render loop or event handler. Returns `true` when a new environment
+    /// was applied and the instance needs repaint.
+    pub fn sync_fullscreen_viewport(&mut self, viewport: &mut FullscreenViewport) -> bool {
+        let Some(environment) = viewport.take_changed_environment() else {
+            return false;
+        };
+        self.set_viewport_environment(environment);
+        true
+    }
+
+    /// Current host viewport environment.
+    pub fn viewport_environment(&self) -> ViewportEnvironment {
+        self.viewport
+    }
+
+    fn apply_viewport_environment_styles(&mut self) {
+        let mut doc = self.doc.borrow_mut();
+        let mut mutate = doc.mutate();
+        for (name, value) in self.viewport.css_variables() {
+            mutate.set_style_property(self.container_id, name, &value);
+        }
+        for (name, value) in self.viewport.data_attributes() {
+            mutate.set_attribute(self.container_id, attr_qual(name), value);
+        }
+        if self.document_scroll {
+            mutate.set_style_property(
+                self.container_id,
+                "height",
+                &format!("{}px", self.viewport.logical_height),
+            );
+            mutate.set_style_property(self.container_id, "overflow-y", "auto");
+        }
     }
 
     fn document_coords_for_client(&self, x: f32, y: f32) -> (f32, f32) {

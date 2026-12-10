@@ -155,7 +155,11 @@ impl ApplicationHandler for App {
 
                     for surface in scene.surfaces_mut() {
                         surface.rect = SurfaceRect::new(0.0, 0.0, width as f32, height as f32);
-                        surface.instance.resize(width, height);
+                        surface.instance.resize_with_scale_factor(
+                            width,
+                            height,
+                            self.bridge.scale_factor(),
+                        );
                     }
 
                     window.request_redraw();

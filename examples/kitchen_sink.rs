@@ -295,7 +295,11 @@ impl ApplicationHandler for App {
                     {
                         surface.rect =
                             SurfaceRect::new(x as f32, 0.0, width as f32, logical_height as f32);
-                        surface.instance.resize(width, logical_height);
+                        surface.instance.resize_with_scale_factor(
+                            width,
+                            logical_height,
+                            self.bridge.scale_factor(),
+                        );
                     }
 
                     window.request_redraw();

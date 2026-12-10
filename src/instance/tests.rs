@@ -1,7 +1,10 @@
 use super::runtime::{char_index_to_byte_index, estimated_input_char_width};
 use super::*;
 use crate::scrollbar::ScrollAxis;
-use crate::{Event, FontFormat, KeyboardEvent, MouseButton, MouseEvent};
+use crate::{
+    Event, FontFormat, FullscreenViewport, Insets, KeyboardEvent, MouseButton, MouseEvent,
+    ViewportColorScheme, ViewportEnvironment,
+};
 use blitz_dom::LocalName;
 use parley::{Affinity, Cursor, Selection};
 use std::sync::Arc;
@@ -153,7 +156,7 @@ const TEXT_INPUT_COMPONENT: &str = r#"
         export default App;
     "#;
 
-async fn make_test_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+async fn try_make_test_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>), String> {
     if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
         unsafe {
             std::env::set_var("XDG_RUNTIME_DIR", "/tmp");
@@ -173,7 +176,7 @@ async fn make_test_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
             apply_limit_buckets: false,
         })
         .await
-        .expect("no adapter available for test");
+        .map_err(|err| format!("no adapter available for test: {err}"))?;
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("solite-test"),
@@ -184,13 +187,23 @@ async fn make_test_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
             trace: wgpu::Trace::Off,
         })
         .await
-        .expect("request device");
+        .map_err(|err| format!("request device: {err}"))?;
 
-    (Arc::new(device), Arc::new(queue))
+    Ok((Arc::new(device), Arc::new(queue)))
+}
+
+async fn make_test_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+    try_make_test_device()
+        .await
+        .expect("no adapter available for test")
 }
 
 fn test_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     pollster::block_on(make_test_device())
+}
+
+fn try_test_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>), String> {
+    pollster::block_on(try_make_test_device())
 }
 
 /// Render `instance` and read its output texture back into tightly-packed RGBA8.
@@ -1026,6 +1039,42 @@ fn make_instance_with(
         },
         component,
     )
+}
+
+#[test]
+fn viewport_environment_updates_size_scale_and_mobile_state() {
+    let Ok((device, queue)) = try_test_device() else {
+        eprintln!("skipping viewport runtime smoke test: no wgpu adapter available");
+        return;
+    };
+    let (mut instance, _rx) = Instance::new(
+        InstanceConfig {
+            width: 100,
+            height: 100,
+            device,
+            queue,
+            stylesheets: vec![],
+            document_scroll: false,
+            base_url: None,
+            initial_state: None,
+            registered_resources: vec![],
+            scale_factor: 1.0,
+        },
+        COLORED_DIV,
+    );
+    let env = ViewportEnvironment::new(120, 80, 2.0)
+        .with_safe_area(Insets::new(10.0, 1.0, 12.0, 1.0))
+        .with_keyboard_inset(24.0)
+        .with_color_scheme(ViewportColorScheme::Dark);
+
+    let mut fullscreen = FullscreenViewport::from_environment(env);
+
+    assert!(instance.sync_fullscreen_viewport(&mut fullscreen));
+    assert_eq!(instance.size(), (120, 80));
+    assert_eq!(instance.texture().width(), 240);
+    assert_eq!(instance.texture().height(), 160);
+    assert_eq!(instance.viewport_environment(), env);
+    assert!(!instance.sync_fullscreen_viewport(&mut fullscreen));
 }
 
 #[test]

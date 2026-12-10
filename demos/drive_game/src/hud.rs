@@ -99,7 +99,8 @@ impl Hud {
         self.width = width.max(1);
         self.height = height.max(1);
         self.scale_factor = scale_factor;
-        self.instance.resize(self.width, self.height);
+        self.instance
+            .resize_with_scale_factor(self.width, self.height, self.scale_factor);
     }
 
     pub fn update_state(&mut self, car: CarState, fps: f32, frame_ms: f32) {

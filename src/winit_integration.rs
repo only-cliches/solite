@@ -51,6 +51,7 @@ use crate::events::{KeyboardEvent, MouseButton, MouseEvent, TouchEvent, TouchPha
 use crate::instance::Instance;
 use crate::js::TickResult;
 use crate::scene::Scene;
+use crate::viewport::ViewportEnvironment;
 use std::time::{Duration, Instant};
 
 /// Anything that can absorb mouse + keyboard events from the bridge. Both
@@ -92,6 +93,11 @@ pub trait WinitEventTarget {
     /// nothing — implementations that need bespoke layout (like multi-
     /// surface scenes) should handle Resized themselves.
     fn resize(&mut self, _width: u32, _height: u32) {}
+    /// Optional: apply a complete viewport environment. The default keeps
+    /// existing targets source-compatible by falling back to size-only resize.
+    fn set_viewport_environment(&mut self, environment: ViewportEnvironment) {
+        self.resize(environment.logical_width, environment.logical_height);
+    }
 }
 
 impl WinitEventTarget for Instance {
@@ -109,6 +115,9 @@ impl WinitEventTarget for Instance {
     }
     fn resize(&mut self, width: u32, height: u32) {
         Instance::resize(self, width, height);
+    }
+    fn set_viewport_environment(&mut self, environment: ViewportEnvironment) {
+        Instance::set_viewport_environment(self, environment);
     }
 }
 
@@ -307,6 +316,18 @@ impl WinitBridge {
         )
     }
 
+    /// Build a baseline viewport environment from a physical surface size.
+    ///
+    /// Mobile hosts should usually start with this and then layer in safe-area,
+    /// keyboard, color-scheme, and text-scale values from native APIs.
+    pub fn viewport_environment_for_physical_size(
+        &self,
+        physical_width: u32,
+        physical_height: u32,
+    ) -> ViewportEnvironment {
+        ViewportEnvironment::from_physical_size(physical_width, physical_height, self.scale)
+    }
+
     /// Convert a physical window-local position into logical (CSS) pixels.
     pub fn to_logical_pos(&self, x: f64, y: f64) -> (f32, f32) {
         ((x / self.scale) as f32, (y / self.scale) as f32)
@@ -343,8 +364,9 @@ impl WinitBridge {
                 // The instance lays out in logical pixels; convert before
                 // resizing. Hosts that also own a GPU surface still configure
                 // it at the physical `size` themselves.
-                let (logical_w, logical_h) = self.to_logical_size(size.width, size.height);
-                target.resize(logical_w, logical_h);
+                let environment =
+                    self.viewport_environment_for_physical_size(size.width, size.height);
+                target.set_viewport_environment(environment);
                 WinitForward {
                     needs_redraw: true,
                     ..WinitForward::default()
@@ -594,6 +616,16 @@ mod tests {
         assert_eq!(bridge.to_logical_pos(40.0, 80.0), (20.0, 40.0));
         // 1281 physical / 2 = 640.5 → rounds to 641.
         assert_eq!(bridge.to_logical_size(1280, 1281), (640, 641));
+    }
+
+    #[test]
+    fn viewport_environment_uses_logical_size_and_scale() {
+        let bridge = WinitBridge::new().with_scale_factor(3.0);
+        let environment = bridge.viewport_environment_for_physical_size(1170, 2532);
+        assert_eq!(environment.logical_width, 390);
+        assert_eq!(environment.logical_height, 844);
+        assert_eq!(environment.scale_factor, 3.0);
+        assert_eq!(environment.physical_size(), (1170, 2532));
     }
 
     #[test]
