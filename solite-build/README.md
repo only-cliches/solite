@@ -71,7 +71,7 @@ To load TSX and CSS files from disk while the game runs, enable Solite's runtime
 
 ```toml
 [dependencies]
-solite = { version = "0.2", features = ["jsx-compiler"] }
+solite = { version = "0.3.1", features = ["jsx-compiler"] }
 ```
 
 This includes `solite-build` in the game binary and compiles source files at runtime. See the [Solite README](../README.md#optional-compile-jsxtsx-from-files-at-runtime) for the `SourceProject::mount_live` example and tradeoffs.

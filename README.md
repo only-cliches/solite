@@ -2,17 +2,6 @@
 
 Solite is a lightweight alternative to embedding Chromium for game UI. Write a HUD, inventory, or menu in JSX/HTML and CSS, then draw it over your 3D scene with the same wgpu device your game already uses. Your game owns the window, input, and frame loop.
 
-Each `Instance` runs its QuickJS runtime, DOM updates, layout, and UI painting on its own worker thread. Input and tick calls queue work there; `render()` gives the host the latest completed UI texture view.
-
-For event driven windows, use `Instance::set_redraw_callback` to signal the
-host event loop when a new paint is ready. With winit, send a user event through
-`EventLoopProxy` and call `Window::request_redraw` from the event handler.
-
-Forward `RedrawRequested` through `WinitBridge::handle` before drawing to sample
-held mouse input on macOS. If your event loop sleeps between frames, include
-`WinitBridge::next_pointer_poll_deadline()` in its wake schedule and call
-`WinitBridge::poll_pointer()` when the timer wakes it.
-
 Solite includes its own Rust-based JSX/TSX compiler, transpiler, and bundler, so you don't need a Node.js toolchain to build your UI.
 
 Supports **iOS, iPadOS, Android, Windows, macOS, and Linux**.
@@ -48,10 +37,10 @@ Use Solite as a runtime dependency and its JSX/TSX compiler as a Cargo build dep
 
 ```toml
 [dependencies]
-solite = "0.2"
+solite = "0.3.1"
 
 [build-dependencies]
-solite-build = { version = "0.2", default-features = false }
+solite-build = { version = "0.3.1", default-features = false }
 ```
 
 Replace the scaffolded `ui/index.tsx` with your component. It can import other components and stylesheets.
@@ -199,7 +188,7 @@ By default, Solite compiles and embeds the JSX/TSX modules and CSS in your game 
 
 ```toml
 [dependencies]
-solite = { version = "0.2", features = ["jsx-compiler"] }
+solite = { version = "0.3.1", features = ["jsx-compiler"] }
 ```
 
 Use the `ui/` files scaffolded in the Quickstart, or run `solite-build init ui` for a fresh source directory. The scaffold includes `index.tsx`, `styles.css`, `tsconfig.json`, and `runtime.d.ts` (plus example host files). The TypeScript config and declarations provide editor and type-checking support for Solite's runtime; the runtime compiler does not read them. Keep the UI source files on disk at the path passed to `SourceProject` so they can be edited after building the game.

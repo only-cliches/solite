@@ -7307,7 +7307,7 @@ dependencies = [
 
 [[package]]
 name = "solite"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -7356,7 +7356,7 @@ dependencies = [
 
 [[package]]
 name = "solite-build"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
  "html5ever",

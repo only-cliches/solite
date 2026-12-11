@@ -3,7 +3,13 @@
 User-facing changes are recorded here. Version 0.1.0 summarizes the repository
 history before this changelog was introduced; the repository has no release tags.
 
-## Unreleased
+## 0.3.1 Dec 11, 2016
+
+### Changed
+
+- Readme and documentation clean up.
+
+## 0.3.0 Dec 11, 2016
 
 ### Added
 
