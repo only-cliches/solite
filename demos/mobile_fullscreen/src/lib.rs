@@ -6,7 +6,10 @@
 //! be applied with `Instance::sync_fullscreen_viewport`.
 
 use serde_json::json;
-use solite::{FullscreenViewport, Insets, StateHandle, ViewportColorScheme, ViewportEnvironment};
+use solite::{
+    FullscreenViewport, Insets, StateHandle, ViewportColorScheme, ViewportEnvironment,
+    ViewportOrientation,
+};
 use std::sync::{Mutex, OnceLock};
 
 #[path = "../../drive_game/src/renderer.rs"]
@@ -32,29 +35,38 @@ pub const COMPONENT_SOURCE: &str = r#"
 import { createEffect } from "solite-runtime";
 
 function App() {
+  const textIn = (parent, text) => {
+    const node = __sol_createTextNode(text);
+    __sol_insertNode(parent, node, null);
+    return node;
+  };
   const el = (tag, cls, text) => {
     const node = __sol_createElement(tag);
     if (cls) __sol_setProperty(node, "className", cls);
-    if (text) __sol_insertNode(node, __sol_createTextNode(text), null);
+    if (text) textIn(node, text);
     return node;
   };
   const root = el("div", "screen portrait");
   const header = el("div", "header");
   const brand = el("div", "brand", "SOLITE / DRIVE");
-  const gear = el("div", "gear", "D");
+  const gear = el("div", "gear");
+  const gearValue = textIn(gear, "D");
   __sol_insertNode(header, brand, null);
   __sol_insertNode(header, gear, null);
   __sol_insertNode(root, header, null);
 
   const dashboard = el("div", "dashboard");
-  const speed = el("div", "speed", "0");
+  const speed = el("div", "speed");
+  const speedValue = textIn(speed, "0");
   const speedUnit = el("div", "speed-unit", "MPH");
   const speedBlock = el("div", "speed-block");
   __sol_insertNode(speedBlock, speed, null);
   __sol_insertNode(speedBlock, speedUnit, null);
   const details = el("div", "details");
-  const heading = el("div", "metric", "HEADING 000°");
-  const coords = el("div", "metric muted", "POS 0.0 / 0.0");
+  const heading = el("div", "metric");
+  const headingValue = textIn(heading, "HEADING 000°");
+  const coords = el("div", "metric muted");
+  const coordsValue = textIn(coords, "POS 0.0 / 0.0");
   __sol_insertNode(details, heading, null);
   __sol_insertNode(details, coords, null);
   __sol_insertNode(dashboard, speedBlock, null);
@@ -65,11 +77,12 @@ function App() {
   const meter = (label, fillClass) => {
     const item = el("div", "meter");
     const header = el("div", "meter-header");
-    const value = el("div", "meter-value", "0%");
+    const valueLabel = el("div", "meter-value");
+    const value = textIn(valueLabel, "0%");
     const track = el("div", "meter-track");
     const fill = el("div", `meter-fill ${fillClass}`);
     __sol_insertNode(header, el("div", "meter-label", label), null);
-    __sol_insertNode(header, value, null);
+    __sol_insertNode(header, valueLabel, null);
     __sol_insertNode(track, fill, null);
     if (fillClass === "steer") __sol_insertNode(track, el("div", "meter-center"), null);
     __sol_insertNode(item, header, null);
@@ -82,22 +95,32 @@ function App() {
   const throttleMeter = meter("THROTTLE", "throttle-fill");
   __sol_insertNode(root, meters, null);
 
-  const controls = el("div", "controls");
-  const steering = el("div", "steering");
-  __sol_insertNode(steering, el("div", "control-label", "STEER"), null);
-  const steerRow = el("div", "control-row");
-  __sol_insertNode(steerRow, el("div", "pad", "◀"), null);
-  __sol_insertNode(steerRow, el("div", "pad", "▶"), null);
-  __sol_insertNode(steering, steerRow, null);
-  const pedals = el("div", "pedals");
-  __sol_insertNode(pedals, el("div", "control-label", "DRIVE"), null);
-  const pedalRow = el("div", "control-row");
-  __sol_insertNode(pedalRow, el("div", "pad brake", "BRAKE"), null);
-  __sol_insertNode(pedalRow, el("div", "pad throttle", "GO"), null);
-  __sol_insertNode(pedals, pedalRow, null);
-  __sol_insertNode(controls, steering, null);
-  __sol_insertNode(controls, pedals, null);
-  __sol_insertNode(root, controls, null);
+  const pads = [
+    el("div", "pad", "◀"),
+    el("div", "pad", "▶"),
+    el("div", "pad brake", "BRAKE"),
+    el("div", "pad throttle", "GO"),
+  ];
+  __sol_insertNode(pads[0], el("div", "control-label", "STEER"), null);
+  __sol_insertNode(pads[2], el("div", "control-label", "DRIVE"), null);
+  for (const pad of pads) __sol_insertNode(root, pad, null);
+
+  createEffect(() => globalThis.state.pads, bounds => {
+    if (!bounds) return;
+    pads.forEach((pad, i) => {
+      const rect = bounds[i];
+      __sol_setProperty(pad, "style", `left:${rect.x}px;top:${rect.y}px;width:${rect.width}px;height:${rect.height}px`);
+    });
+  });
+  createEffect(() => ({
+    hover: globalThis.state.padHover,
+    pressed: globalThis.state.padPressed,
+  }), ({ hover, pressed }) => {
+    pads.forEach((pad, i) => {
+      __sol_setProperty(pad, "class:hovered", hover === i);
+      __sol_setProperty(pad, "class:pressed", Boolean(pressed?.[i]));
+    });
+  });
   const hint = el("div", "hint", "HOLD CONTROLS  ·  ARROWS OR MOUSE ALSO WORK");
   __sol_insertNode(root, hint, null);
 
@@ -116,10 +139,10 @@ function App() {
     };
   }, ({ layout, speed: speedText, heading: headingText, coords: coordsText, gear: gearText, steering: steeringValue, brake: brakeValue, throttle: throttleValue }) => {
     __sol_setProperty(root, "className", `screen ${layout}`);
-    __sol_setText(speed, speedText);
-    __sol_setText(heading, headingText);
-    __sol_setText(coords, coordsText);
-    __sol_setText(gear, gearText);
+    __sol_setText(speedValue, speedText);
+    __sol_setText(headingValue, headingText);
+    __sol_setText(coordsValue, coordsText);
+    __sol_setText(gearValue, gearText);
     const steeringPct = Math.round(Math.abs(steeringValue) * 100);
     __sol_setText(steerMeter.value, `${steeringValue < 0 ? "R" : steeringValue > 0 ? "L" : ""} ${steeringPct}%`.trim());
     __sol_setProperty(steerMeter.fill, "className", `meter-fill steer ${steeringValue < 0 ? "steer-right" : "steer-left"}`);
@@ -138,18 +161,17 @@ export default App;
 
 pub const STYLE_SOURCE: &str = r#"
 .screen {
-    position: relative;
-    width: 100%;
-    height: 100%;
+    position: fixed;
+    inset: 0;
     box-sizing: border-box;
-    padding: calc(14px + var(--solite-safe-area-inset-top)) calc(16px + var(--solite-safe-area-inset-right)) calc(10px + var(--solite-safe-area-inset-bottom) + var(--solite-keyboard-inset-bottom)) calc(16px + var(--solite-safe-area-inset-left));
+    padding: calc(14px + var(--solite-safe-area-inset-top)) calc(16px + var(--solite-safe-area-inset-right)) calc(var(--solite-safe-area-inset-bottom) + var(--solite-keyboard-inset-bottom) + var(--pad-space, 106px)) calc(16px + var(--solite-safe-area-inset-left));
     display: flex;
     flex-direction: column;
     color: #f5faf7;
     font-family: system-ui, sans-serif;
     background: transparent;
 }
-.header, .dashboard, .controls { display: flex; align-items: center; justify-content: space-between; }
+.header, .dashboard { display: flex; align-items: center; justify-content: space-between; }
 .header { min-height: 30px; }
 .brand, .control-label, .hint { color: rgba(226,246,242,.68); font-size: 10px; font-weight: 700; letter-spacing: 1.7px; }
 .gear { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border: 1px solid rgba(255,255,255,.3); border-radius: 50%; font-size: 13px; font-weight: 700; }
@@ -174,34 +196,30 @@ pub const STYLE_SOURCE: &str = r#"
 .meter-center { position: absolute; top: 0; bottom: 0; left: calc(50% - 1px); width: 2px; background: rgba(245,250,247,.6); }
 .meter-fill.brake-fill { background: #ff986e; }
 .meter-fill.throttle-fill { background: #42d8aa; }
-.controls { width: 100%; margin-top: 0; align-items: flex-end; gap: 12px; }
-.steering, .pedals { display: flex; flex-direction: column; gap: 8px; }
-.steering { width: 52%; }
-.pedals { width: 48%; }
-.control-row { display: flex; gap: 8px; }
-.pad { min-width: 0; flex: 1; height: 58px; display: flex; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid rgba(221,246,243,.38); border-radius: 14px; background: rgba(5,20,26,.64); color: white; font-size: 19px; font-weight: 700; user-select: none; }
+.pad { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid rgba(221,246,243,.38); border-radius: 14px; background: rgba(5,20,26,.64); color: white; font-size: 19px; font-weight: 700; user-select: none; }
+.pad .control-label { position: absolute; left: 0; bottom: calc(100% + 4px); }
 .brake { color: #ffc3ab; font-size: 10px; letter-spacing: .8px; }
 .throttle { background: rgba(28,142,122,.78); border-color: rgba(145,255,229,.65); font-size: 12px; letter-spacing: 1px; }
+.pad.hovered { background: #284e56; border-color: #8ee7d9; }
+.pad.throttle.hovered { background: #238f77; }
+.pad.brake.hovered { background: #613b33; border-color: #ffc3ab; }
+.pad.pressed, .pad.throttle.pressed { background: #a0f5e3; border-color: #d5fff6; color: #092b26; }
+.pad.brake.pressed { background: #ffc3ab; border-color: #ffe8df; color: #442017; }
 .hint { align-self: center; margin-top: 8px; font-size: 8px; letter-spacing: 1px; text-align: center; }
-.screen.landscape { padding-top: calc(8px + var(--solite-safe-area-inset-top)); }
+.screen.landscape { --pad-space: 96px; padding-top: calc(8px + var(--solite-safe-area-inset-top)); }
 .landscape .header { min-height: 24px; }
 .landscape .dashboard { margin-top: 4px; padding: 7px 13px; }
 .landscape .speed { font-size: 29px; }
 .landscape .meters { margin-bottom: 8px; }
 .landscape .meter { padding: 6px 8px; }
 .landscape .meter-track { height: 6px; }
-.landscape .controls { margin-left: 0; margin-right: 0; }
-.landscape .steering, .landscape .pedals { width: 34%; }
-.landscape .pad { height: 48px; }
 .landscape .hint { margin-top: 5px; }
 @media (max-height: 430px) {
-    .screen { padding-left: calc(10px + var(--solite-safe-area-inset-left)); padding-right: calc(10px + var(--solite-safe-area-inset-right)); }
+    .screen, .screen.landscape { --pad-space: 74px; padding-left: calc(10px + var(--solite-safe-area-inset-left)); padding-right: calc(10px + var(--solite-safe-area-inset-right)); }
     .dashboard { margin-top: 2px; }
     .meters { margin-bottom: 6px; }
     .meter { padding: 5px 6px; }
     .meter-header { margin-bottom: 4px; }
-    .controls { gap: 6px; }
-    .pad { height: 42px; }
     .hint { display: none; }
 }
 "#;
@@ -251,6 +269,12 @@ pub fn write_viewport_state(
 ) {
     state.set("car", car.telemetry_json("mobile"));
     state.set(
+        "pads",
+        json!(pad_bounds(environment).map(|[x, y, width, height]| {
+            json!({ "x": x, "y": y, "width": width, "height": height })
+        })),
+    );
+    state.set(
         "viewport",
         json!({
             "width": environment.logical_width,
@@ -276,10 +300,60 @@ pub fn write_viewport_state(
     );
 }
 
+// The HUD and pointer input share these rectangles in logical pixels.
+pub(crate) fn pad_bounds(environment: ViewportEnvironment) -> [[f32; 4]; 4] {
+    let width = environment.logical_width as f32;
+    let height = environment.logical_height as f32;
+    let compact = height <= 430.0;
+    let landscape = environment.orientation == ViewportOrientation::Landscape;
+    let margin = if compact { 10.0 } else { 16.0 };
+    let left = (environment.safe_area.left + margin).min(width);
+    let right = (width - environment.safe_area.right - margin).max(left);
+    let available = right - left;
+    let group_gap = (if compact { 6.0_f32 } else { 12.0 }).min(available);
+    let button_gap = 8.0_f32.min((available - group_gap) / 2.0);
+    let group_width = if landscape {
+        (available * 0.34).min((available - group_gap) / 2.0)
+    } else {
+        (available - group_gap) / 2.0
+    };
+    let button_width = ((group_width - button_gap) / 2.0).max(0.0);
+    let bottom = (height
+        - environment.safe_area.bottom
+        - environment.keyboard_inset
+        - if compact { 10.0 } else { 26.0 })
+    .max(0.0);
+    let button_height = if compact {
+        42.0_f32
+    } else if landscape {
+        48.0
+    } else {
+        58.0
+    }
+    .min(bottom);
+    let y = bottom - button_height;
+    let pedals = right - group_width;
+    [
+        [left, y, button_width, button_height],
+        [
+            left + button_width + button_gap,
+            y,
+            button_width,
+            button_height,
+        ],
+        [pedals, y, button_width, button_height],
+        [
+            pedals + button_width + button_gap,
+            y,
+            button_width,
+            button_height,
+        ],
+    ]
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PendingPlatformValues {
-    physical_width: u32,
-    physical_height: u32,
+    physical_size: Option<(u32, u32)>,
     scale_factor: f64,
     safe_area_physical: Insets,
     keyboard_inset_physical: f32,
@@ -290,8 +364,7 @@ struct PendingPlatformValues {
 impl Default for PendingPlatformValues {
     fn default() -> Self {
         Self {
-            physical_width: 1,
-            physical_height: 1,
+            physical_size: None,
             scale_factor: 1.0,
             safe_area_physical: Insets::ZERO,
             keyboard_inset_physical: 0.0,
@@ -316,11 +389,10 @@ pub fn apply_pending_platform_values(viewport: &mut FullscreenViewport) -> bool 
     let values = *pending_platform_values()
         .lock()
         .expect("platform viewport state lock poisoned");
-    let mut changed = viewport.set_physical_surface(
-        values.physical_width,
-        values.physical_height,
-        values.scale_factor,
-    );
+    // Keep winit's surface size until a native host supplies its own.
+    let mut changed = values.physical_size.is_some_and(|(width, height)| {
+        viewport.set_physical_surface(width, height, values.scale_factor)
+    });
     changed |= viewport.set_safe_area_physical(values.safe_area_physical);
     changed |= viewport.set_keyboard_inset_physical(values.keyboard_inset_physical);
     changed |= viewport.set_color_scheme(values.color_scheme);
@@ -333,8 +405,7 @@ pub extern "C" fn solite_mobile_set_surface(width: u32, height: u32, scale_facto
     let mut values = pending_platform_values()
         .lock()
         .expect("platform viewport state lock poisoned");
-    values.physical_width = width.max(1);
-    values.physical_height = height.max(1);
+    values.physical_size = Some((width.max(1), height.max(1)));
     values.scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
         scale_factor
     } else {

@@ -8,6 +8,11 @@ For event driven windows, use `Instance::set_redraw_callback` to signal the
 host event loop when a new paint is ready. With winit, send a user event through
 `EventLoopProxy` and call `Window::request_redraw` from the event handler.
 
+Forward `RedrawRequested` through `WinitBridge::handle` before drawing to sample
+held mouse input on macOS. If your event loop sleeps between frames, include
+`WinitBridge::next_pointer_poll_deadline()` in its wake schedule and call
+`WinitBridge::poll_pointer()` when the timer wakes it.
+
 Solite includes its own Rust-based JSX/TSX compiler, transpiler, and bundler, so you don't need a Node.js toolchain to build your UI.
 
 Supports **iOS, iPadOS, Android, Windows, macOS, and Linux**.

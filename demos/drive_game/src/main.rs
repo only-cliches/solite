@@ -300,6 +300,9 @@ impl ApplicationHandler for App {
                 self.request_redraw();
             }
             WindowEvent::RedrawRequested => {
+                if let Some(hud) = &mut self.hud {
+                    self.bridge.handle(hud, &event);
+                }
                 self.redraw();
                 return;
             }

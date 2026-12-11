@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use serde_json::json;
 use solite::gpu::{BlitContext, BlitDraw};
+use solite::winit::WinitPrimaryButton;
 use solite::{Instance, InstanceConfig};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, Touch, TouchPhase, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::dpi::PhysicalPosition;
+use winit::event::{ElementState, MouseButton, StartCause, Touch, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 #[cfg(feature = "desktop")]
 use winit::keyboard::KeyCode;
 use winit::keyboard::PhysicalKey;
@@ -17,11 +20,18 @@ use winit::window::{Window, WindowId};
 use crate::car_renderer::GameRenderer;
 use crate::game::{CarState, InputState};
 use crate::{
-    COMPONENT_SOURCE, MobileDemoState, STYLE_SOURCE, apply_pending_platform_values,
+    COMPONENT_SOURCE, MobileDemoState, STYLE_SOURCE, apply_pending_platform_values, pad_bounds,
     write_viewport_state,
 };
 
 const MAX_SPEED_MPS: f32 = 22.0;
+const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+const HUD_REFRESH_INTERVAL: Duration = Duration::from_millis(33);
+const MIN_PRESS_FEEDBACK: Duration = Duration::from_millis(80);
+#[cfg(target_os = "android")]
+const MAX_SCENE_DIMENSION: u32 = 480;
+#[cfg(not(target_os = "android"))]
+const MAX_SCENE_DIMENSION: u32 = u32::MAX;
 
 pub(crate) fn run(event_loop: EventLoop<()>) {
     let mut app = MobileApp::default();
@@ -37,20 +47,24 @@ struct MobileApp {
     window: Option<Arc<Window>>,
     gpu: Option<Gpu>,
     instance: Option<Instance>,
-    rendered_view: Option<wgpu::TextureView>,
     bridge: solite::winit::WinitBridge,
     demo: Option<MobileDemoState>,
     keyboard: InputState,
     touches: HashMap<u64, DriveControl>,
     mouse_control: Option<DriveControl>,
     mouse_pressed: bool,
-    cursor_position: Option<(f32, f32)>,
+    primary_button: WinitPrimaryButton,
+    pending_mouse_press: Option<DriveControl>,
+    mouse_press_feedback: Option<(DriveControl, Instant)>,
+    last_feedback: Option<(Option<DriveControl>, [bool; 4])>,
+    cursor_position: Option<PhysicalPosition<f64>>,
     #[cfg(feature = "desktop")]
     display_handle: Option<winit::event_loop::OwnedDisplayHandle>,
     last_frame: Option<Instant>,
+    last_hud_update: Option<Instant>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum DriveControl {
     Left,
     Right,
@@ -63,6 +77,10 @@ struct Gpu {
     queue: Arc<wgpu::Queue>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    scene_texture: wgpu::Texture,
+    scene_view: wgpu::TextureView,
+    scene_width: u32,
+    scene_height: u32,
     blit: BlitContext,
     game: GameRenderer,
 }
@@ -130,9 +148,10 @@ impl MobileApp {
         write_viewport_state(&instance.state(), environment, demo.car());
         self.gpu = Some(gpu);
         self.instance = Some(instance);
-        self.rendered_view = None;
+        self.last_feedback = None;
         self.demo = Some(demo);
         self.last_frame = Some(Instant::now());
+        self.last_hud_update = None;
     }
 
     fn resize_surface(&mut self, width: u32, height: u32) {
@@ -148,6 +167,16 @@ impl MobileApp {
         gpu.config.width = width.max(1);
         gpu.config.height = height.max(1);
         gpu.surface.configure(&gpu.device, &gpu.config);
+        let (scene_texture, scene_view, scene_width, scene_height) = create_scene_target(
+            &gpu.device,
+            gpu.config.format,
+            gpu.config.width,
+            gpu.config.height,
+        );
+        gpu.scene_texture = scene_texture;
+        gpu.scene_view = scene_view;
+        gpu.scene_width = scene_width;
+        gpu.scene_height = scene_height;
         let scale = self
             .window
             .as_ref()
@@ -161,7 +190,7 @@ impl MobileApp {
         }
     }
 
-    fn input(&self) -> InputState {
+    fn held_input(&self) -> InputState {
         let mut input = self.keyboard;
         for control in self.touches.values() {
             control.apply(&mut input);
@@ -177,34 +206,76 @@ impl MobileApp {
             self.touches.remove(&touch.id);
             return;
         }
-        let Some(window) = self.window.as_ref() else {
-            return;
-        };
-        let scale = window.scale_factor().max(0.01) as f32;
-        let x = touch.location.x as f32 / scale;
-        let y = touch.location.y as f32 / scale;
-        let size = window.inner_size();
-        let width = size.width as f32 / scale;
-        let height = size.height as f32 / scale;
-        if let Some(control) = control_at(x, y, width, height) {
+        if let Some(control) = self.control_at(touch.location) {
             self.touches.insert(touch.id, control);
         } else {
             self.touches.remove(&touch.id);
         }
     }
 
+    fn control_at(&self, position: PhysicalPosition<f64>) -> Option<DriveControl> {
+        let gpu = self.gpu.as_ref()?;
+        let environment = self.demo.as_ref()?.viewport().environment();
+        // The HUD is composited to the entire surface, even when DPI rounding
+        // makes the texture a different size from the swapchain.
+        let x = position.x as f32 * environment.logical_width as f32 / gpu.config.width as f32;
+        let y = position.y as f32 * environment.logical_height as f32 / gpu.config.height as f32;
+        pad_bounds(environment)
+            .into_iter()
+            .zip([
+                DriveControl::Left,
+                DriveControl::Right,
+                DriveControl::Brake,
+                DriveControl::Throttle,
+            ])
+            .find(|([left, top, width, height], _)| {
+                x >= *left && x < left + width && y >= *top && y < top + height
+            })
+            .map(|(_, control)| control)
+    }
+
     fn update_mouse_control(&mut self) {
-        let Some((x, y)) = self.cursor_position else {
+        self.mouse_control = self
+            .cursor_position
+            .and_then(|position| self.control_at(position));
+        if self
+            .mouse_press_feedback
+            .is_some_and(|(pressed, _)| Some(pressed) != self.mouse_control)
+        {
+            self.mouse_press_feedback = None;
+        }
+    }
+
+    fn set_mouse_pressed(&mut self, pressed: bool) {
+        if self.mouse_pressed == pressed {
+            return;
+        }
+        self.mouse_pressed = pressed;
+        if pressed {
+            self.update_mouse_control();
+            self.pending_mouse_press = self.mouse_control;
+            self.mouse_press_feedback = self
+                .mouse_control
+                .map(|control| (control, Instant::now() + MIN_PRESS_FEEDBACK));
+        } else {
             self.mouse_control = None;
-            return;
-        };
-        let Some(window) = self.window.as_ref() else {
-            return;
-        };
-        let scale = window.scale_factor().max(0.01) as f32;
-        let size = window.inner_size();
-        self.mouse_control =
-            control_at(x, y, size.width as f32 / scale, size.height as f32 / scale);
+        }
+        self.update_pad_feedback();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sample_mouse_button(&mut self) {
+        let focused = self
+            .window
+            .as_ref()
+            .is_some_and(|window| window.has_focus());
+        let accepts_press = focused
+            && self
+                .cursor_position
+                .is_some_and(|position| self.control_at(position).is_some());
+        if let Some(state) = self.primary_button.poll(accepts_press) {
+            self.set_mouse_pressed(state == ElementState::Pressed);
+        }
     }
 
     fn clear_controls(&mut self) {
@@ -212,6 +283,9 @@ impl MobileApp {
         self.touches.clear();
         self.mouse_control = None;
         self.mouse_pressed = false;
+        self.pending_mouse_press = None;
+        self.mouse_press_feedback = None;
+        self.primary_button.reset();
     }
 
     fn update_keyboard(&mut self, event: &winit::event::KeyEvent) -> bool {
@@ -222,8 +296,42 @@ impl MobileApp {
         }
     }
 
+    fn update_pad_feedback(&mut self) {
+        let mut input = self.held_input();
+        if let Some((pressed, _)) = self.mouse_press_feedback {
+            pressed.apply(&mut input);
+        }
+        let hovered = self
+            .cursor_position
+            .and_then(|position| self.control_at(position));
+        let pressed = [
+            input.steer_left,
+            input.steer_right,
+            input.brake,
+            input.throttle,
+        ];
+        if self.last_feedback == Some((hovered, pressed)) {
+            return;
+        }
+        if let Some(instance) = self.instance.as_mut() {
+            self.last_feedback = Some((hovered, pressed));
+            let state = instance.state();
+            state.set("padHover", json!(hovered.map(|pad| pad as usize)));
+            state.set("padPressed", json!(pressed));
+            instance.tick();
+        }
+    }
+
     fn redraw(&mut self) {
-        let input = self.input();
+        #[cfg(target_os = "macos")]
+        self.sample_mouse_button();
+        self.update_pad_feedback();
+        let mut input = self.held_input();
+        if let Some(pressed) = self.pending_mouse_press.take()
+            && self.mouse_control.is_none()
+        {
+            pressed.apply(&mut input);
+        }
         let (Some(instance), Some(gpu), Some(demo)) = (
             self.instance.as_mut(),
             self.gpu.as_ref(),
@@ -240,15 +348,24 @@ impl MobileApp {
 
         apply_pending_platform_values(demo.viewport_mut());
         let viewport_changed = instance.sync_fullscreen_viewport(demo.viewport_mut());
-        demo.sync_state(&instance.state());
-        let tick = instance.tick();
-        if tick.needs_paint || viewport_changed {
-            self.rendered_view = Some(instance.render().clone());
+        let hud_due = self
+            .last_hud_update
+            .is_none_or(|last| now.duration_since(last) >= HUD_REFRESH_INTERVAL);
+        if viewport_changed || hud_due {
+            demo.sync_state(&instance.state());
+            self.last_hud_update = Some(now);
         }
-        if let Some(view) = self.rendered_view.as_ref() {
-            let _ = present_frame(gpu, view, demo.car(), instance);
+        instance.tick();
+        let retry = present_frame(gpu, demo.car(), instance);
+        if !retry
+            && self
+                .mouse_press_feedback
+                .is_some_and(|(_, until)| Instant::now() >= until)
+        {
+            // Give a short press a chance to show even if acquiring a frame stalls.
+            self.mouse_press_feedback = None;
+            self.update_pad_feedback();
         }
-        self.request_redraw();
     }
 }
 
@@ -263,46 +380,20 @@ impl DriveControl {
     }
 }
 
-fn control_at(x: f32, y: f32, width: f32, height: f32) -> Option<DriveControl> {
-    let landscape = width > height;
-    if landscape {
-        // Landscape controls sit in the lower corners, leaving the center
-        // of the wide view open for the road and car.
-        if y < height * 0.58 {
-            None
-        } else if x < width * 0.34 {
-            Some(if x < width * 0.17 {
-                DriveControl::Left
-            } else {
-                DriveControl::Right
-            })
-        } else if x > width * 0.66 {
-            Some(if x < width * 0.83 {
-                DriveControl::Brake
-            } else {
-                DriveControl::Throttle
-            })
-        } else {
-            None
-        }
-    } else if y < height * 0.70 {
-        None
-    } else if x < width * 0.52 {
-        Some(if x < width * 0.26 {
-            DriveControl::Left
-        } else {
-            DriveControl::Right
-        })
-    } else {
-        Some(if x < width * 0.76 {
-            DriveControl::Brake
-        } else {
-            DriveControl::Throttle
-        })
-    }
-}
-
 impl ApplicationHandler for MobileApp {
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            self.request_redraw();
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let next = self.last_frame.map_or(ControlFlow::Wait, |last| {
+            ControlFlow::WaitUntil(last + FRAME_INTERVAL)
+        });
+        event_loop.set_control_flow(next);
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.ensure_window(event_loop);
         self.ensure_renderer();
@@ -311,7 +402,6 @@ impl ApplicationHandler for MobileApp {
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         self.instance = None;
-        self.rendered_view = None;
         self.gpu = None;
         self.clear_controls();
         self.last_frame = None;
@@ -346,30 +436,30 @@ impl ApplicationHandler for MobileApp {
             }
             WindowEvent::Touch(touch) => {
                 self.update_touch(touch);
+                self.update_pad_feedback();
                 self.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self
-                    .window
-                    .as_ref()
-                    .map_or(1.0, |window| window.scale_factor()) as f32;
-                self.cursor_position = Some((position.x as f32 / scale, position.y as f32 / scale));
+                self.cursor_position = Some(position);
                 if self.mouse_pressed {
                     self.update_mouse_control();
-                    self.request_redraw();
                 }
+                self.update_pad_feedback();
+                self.request_redraw();
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor_position = None;
+                self.update_mouse_control();
+                self.update_pad_feedback();
+                self.request_redraw();
             }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
             } => {
-                if state == ElementState::Pressed {
-                    self.mouse_pressed = true;
-                    self.update_mouse_control();
-                } else {
-                    self.mouse_pressed = false;
-                    self.mouse_control = None;
+                if let Some(state) = self.primary_button.handle(state) {
+                    self.set_mouse_pressed(state == ElementState::Pressed);
                 }
                 self.request_redraw();
             }
@@ -382,11 +472,14 @@ impl ApplicationHandler for MobileApp {
                     return;
                 }
                 if self.update_keyboard(&event) {
+                    self.update_pad_feedback();
                     self.request_redraw();
                 }
             }
             WindowEvent::Focused(false) => {
                 self.clear_controls();
+                self.cursor_position = None;
+                self.update_pad_feedback();
                 self.request_redraw();
             }
             WindowEvent::RedrawRequested => self.redraw(),
@@ -405,12 +498,7 @@ impl ApplicationHandler for MobileApp {
     }
 }
 
-fn present_frame(
-    gpu: &Gpu,
-    solite_view: &wgpu::TextureView,
-    car: CarState,
-    instance: &mut Instance,
-) -> bool {
+fn present_frame(gpu: &Gpu, car: CarState, instance: &mut Instance) -> bool {
     let frame = match gpu.surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(frame)
         | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -425,6 +513,8 @@ fn present_frame(
         }
         wgpu::CurrentSurfaceTexture::Validation => return false,
     };
+    // Use any HUD paint that finished while waiting for a surface frame.
+    let solite_view = instance.render();
     let surface_view = frame
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
@@ -436,9 +526,9 @@ fn present_frame(
     gpu.game.render(
         &gpu.queue,
         &mut encoder,
-        &surface_view,
-        gpu.config.width,
-        gpu.config.height,
+        &gpu.scene_view,
+        gpu.scene_width,
+        gpu.scene_height,
         car,
     );
     gpu.blit.encode_blit_to_view(
@@ -447,14 +537,23 @@ fn present_frame(
         &surface_view,
         gpu.config.width,
         gpu.config.height,
-        &[BlitDraw {
-            view: solite_view.clone(),
-            x: 0,
-            y: 0,
-            width: gpu.config.width,
-            height: gpu.config.height,
-        }],
-        wgpu::LoadOp::Load,
+        &[
+            BlitDraw {
+                view: gpu.scene_view.clone(),
+                x: 0,
+                y: 0,
+                width: gpu.config.width,
+                height: gpu.config.height,
+            },
+            BlitDraw {
+                view: solite_view,
+                x: 0,
+                y: 0,
+                width: gpu.config.width,
+                height: gpu.config.height,
+            },
+        ],
+        wgpu::LoadOp::Clear(wgpu::Color::BLACK),
     );
     gpu.queue.submit([encoder.finish()]);
     gpu.queue.present(frame);
@@ -471,7 +570,13 @@ async fn init_gpu(
         wgpu::InstanceDescriptor::new_with_display_handle,
     );
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
+        // The HUD uses Vello compute shaders, which Android's GLES fallback
+        // may not support.
+        backends: if cfg!(target_os = "android") {
+            wgpu::Backends::VULKAN
+        } else {
+            wgpu::Backends::all()
+        },
         ..instance_descriptor
     });
     let surface = instance.create_surface(window).expect("surface");
@@ -516,17 +621,50 @@ async fn init_gpu(
             .copied()
             .unwrap_or(wgpu::CompositeAlphaMode::Opaque),
         view_formats: vec![],
-        desired_maximum_frame_latency: 2,
+        desired_maximum_frame_latency: 1,
     };
     surface.configure(&device, &config);
     let blit = BlitContext::new(&device, config.format);
     let game = GameRenderer::new(&device, config.format);
+    let (scene_texture, scene_view, scene_width, scene_height) =
+        create_scene_target(&device, config.format, config.width, config.height);
     Gpu {
         device: Arc::new(device),
         queue: Arc::new(queue),
         surface,
         config,
+        scene_texture,
+        scene_view,
+        scene_width,
+        scene_height,
         blit,
         game,
     }
+}
+
+fn create_scene_target(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView, u32, u32) {
+    let scale = (MAX_SCENE_DIMENSION as f32 / width.max(height).max(1) as f32).min(1.0);
+    let scene_width = ((width as f32 * scale).round() as u32).max(1);
+    let scene_height = ((height as f32 * scale).round() as u32).max(1);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("driving demo ray-traced scene"),
+        size: wgpu::Extent3d {
+            width: scene_width,
+            height: scene_height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view, scene_width, scene_height)
 }

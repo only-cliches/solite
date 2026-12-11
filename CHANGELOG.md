@@ -3,7 +3,34 @@
 User-facing changes are recorded here. Version 0.1.0 summarizes the repository
 history before this changelog was introduced; the repository has no release tags.
 
-## 0.3.0 (unreleased)
+## Unreleased
+
+### Added
+
+- Show hover and pressed feedback on the mobile driving demo's controls.
+
+### Fixed
+
+- Keep the mobile driving demo's HUD at the window size until native surface
+  metrics arrive, so the HUD stays visible in desktop mode.
+- Align the mobile driving demo's mouse and touch hit areas with its visible
+  steering, brake, and GO buttons. Keep the simulation running while controls
+  are held and update the HUD's live telemetry text.
+- Update the driving demo's button feedback at input time, composite the
+  latest HUD paint after acquiring the surface frame, and keep quick taps visible.
+- Have `WinitBridge` sample held mouse input on macOS before drawing, so
+  controls can respond when window events arrive late. Expose the same input
+  handling to hosts with their own hit testing, including the mobile driving demo.
+- Load the Android demo's JNI callbacks and report the view's surface size
+  after layout, including when the view is resized.
+- Use Vulkan for the Android driving demo so the HUD has compute shader support.
+- Follow the phone's physical orientation in the Android driving demo.
+- Keep the Android driving demo's display awake while it runs.
+- Reduce the driving demos' ray tracing and HUD refresh cost, and render the
+  Android scene at up to 480 pixels on its longest edge while keeping the HUD
+  at full resolution.
+
+## 0.3.0 Dec 11, 2026
 
 ### Changed
 

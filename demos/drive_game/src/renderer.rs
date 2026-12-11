@@ -264,8 +264,7 @@ fn car_hit(ro: vec3<f32>, rd: vec3<f32>) -> Hit {
     h = merge_wheel(ro, rd, vec3<f32>(-0.785, 0.31, -1.12), 0.20, 0.225, vec3<f32>(0.75, 0.72, 0.62), h);
     h = merge_wheel(ro, rd, vec3<f32>(0.785, 0.31, -1.12), 0.20, 0.225, vec3<f32>(0.75, 0.72, 0.62), h);
 
-    // Front-tire sidewalls: cap the open cylinder ends with flat rubber discs so
-    // the steered front wheels read as solid tires, plus a metallic hub cap.
+    // Front-tire sidewalls: cap the open cylinders with flat rubber discs.
     let sidewall = vec3<f32>(0.05, 0.047, 0.043);
     let hub = vec3<f32>(0.75, 0.72, 0.62);
     h = merge_steered_disc(ro, rd, vec3<f32>(-0.74, 0.29, 1.28), steer_angle, -0.18, -1.0, 0.34, sidewall, h);
@@ -275,13 +274,12 @@ fn car_hit(ro: vec3<f32>, rd: vec3<f32>) -> Hit {
     h = merge_steered_disc(ro, rd, vec3<f32>(0.74, 0.29, 1.28), steer_angle, -0.18, -1.0, 0.34, sidewall, h);
     h = merge_steered_disc(ro, rd, vec3<f32>(0.74, 0.29, 1.28), steer_angle, 0.207, 1.0, 0.185, hub, h);
 
-    // Rear brake/rain lights. Glow softly while coasting and flare under braking.
+    // Brake lights brighten under braking.
     let tail = vec3<f32>(1.0, 0.08, 0.05);
     let brake_glow = 0.30 + game.brake * 1.7;
     h = merge_emissive_box(ro, rd, vec3<f32>(0.0, 0.62, -1.90), vec3<f32>(0.09, 0.07, 0.05), tail, brake_glow, h);
     h = merge_emissive_box(ro, rd, vec3<f32>(-0.55, 0.30, -1.86), vec3<f32>(0.07, 0.05, 0.04), tail, brake_glow * 0.8, h);
     h = merge_emissive_box(ro, rd, vec3<f32>(0.55, 0.30, -1.86), vec3<f32>(0.07, 0.05, 0.04), tail, brake_glow * 0.8, h);
-
     return h;
 }
 
@@ -349,7 +347,6 @@ fn shade_car(
     var col = hit.color * (0.20 + diffuse * 0.85 + fill * 0.14);
     col += spec * vec3<f32>(1.0, 0.96, 0.86) * 0.7 * (1.0 - hit.emissive);
     col += rim * vec3<f32>(0.18, 0.40, 0.46);
-    // Emissive parts (brake lights) ignore shading and bloom past white.
     col = mix(col, hit.color * (0.6 + hit.emissive), hit.emissive);
     return col;
 }
@@ -365,7 +362,15 @@ fn render_scene(
 ) -> vec3<f32> {
     let local_ro = vec3<f32>(dot(cam_pos - car_origin, right), cam_pos.y, dot(cam_pos - car_origin, forward));
     let local_rd = vec3<f32>(dot(ray, right), ray.y, dot(ray, forward));
-    let hit = car_hit(local_ro, local_rd);
+    let car_bounds = ray_box(
+        local_ro - vec3<f32>(0.0, 0.5, 0.0),
+        local_rd,
+        vec3<f32>(1.3, 0.75, 2.5),
+    );
+    var hit = Hit(1.0e9, vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0);
+    if (car_bounds.x <= car_bounds.y && car_bounds.y > 0.0) {
+        hit = car_hit(local_ro, local_rd);
+    }
 
     var ground_t = 1.0e9;
     if (ray.y < -0.0001) {
@@ -379,18 +384,6 @@ fn render_scene(
     if (ground_t < 1.0e8) {
         let world = cam_pos + ray * ground_t;
         var col = ground_color(world, ground_t, car_origin, forward, right);
-
-        // Glossy floor: reflect the car by mirroring the ray about y = 0.
-        let refl = vec3<f32>(ray.x, -ray.y, ray.z);
-        let rl_ro = vec3<f32>(dot(world - car_origin, right), 0.0, dot(world - car_origin, forward));
-        let rl_rd = vec3<f32>(dot(refl, right), refl.y, dot(refl, forward));
-        let rhit = car_hit(rl_ro, rl_rd);
-        if (rhit.t < 50.0) {
-            let rcol = shade_car(rhit, right, up, forward, light_dir, -refl);
-            let fres = 0.18 + 0.55 * pow(1.0 - max(-ray.y, 0.0), 4.0);
-            let atten = clamp(1.0 - rhit.t * 0.16, 0.0, 1.0);
-            col = mix(col, rcol * vec3<f32>(0.72, 0.90, 0.95), fres * atten);
-        }
 
         // Fade distant ground into the sky.
         let fog = 1.0 - clamp(26.0 / ground_t, 0.0, 1.0);
@@ -418,26 +411,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let light_dir = normalize(vec3<f32>(-0.42, 0.58, -0.50));
 
-    // Rotated-grid 4x supersampling to soften the ray-traced edges.
-    let texel = fwidth(in.uv);
-    var offsets = array<vec2<f32>, 4>(
-        vec2<f32>(-0.125, -0.375),
-        vec2<f32>(0.375, -0.125),
-        vec2<f32>(-0.375, 0.125),
-        vec2<f32>(0.125, 0.375),
-    );
-
-    var acc = vec3<f32>(0.0);
-    for (var i = 0; i < 4; i = i + 1) {
-        let uv = in.uv + offsets[i] * texel;
-        let ndc = uv * 2.0 - vec2<f32>(1.0, 1.0);
-        let ray = normalize(cam_f + cam_r * ndc.x * game.aspect * 0.78 + cam_u * ndc.y * 0.78);
-        var c = render_scene(cam_pos, ray, car_origin, forward, right, up, light_dir);
-        c = aces(c);
-        let vignette = smoothstep(1.55, 0.30, length(ndc));
-        acc += c * vignette;
-    }
-    acc = acc * 0.25;
+    // One center sample per pixel keeps the ray-traced scene responsive on
+    // phone and desktop GPUs without changing the scene resolution.
+    let ndc = in.uv * 2.0 - vec2<f32>(1.0, 1.0);
+    let ray = normalize(cam_f + cam_r * ndc.x * game.aspect * 0.78 + cam_u * ndc.y * 0.78);
+    var acc = aces(render_scene(cam_pos, ray, car_origin, forward, right, up, light_dir));
+    acc *= smoothstep(1.55, 0.30, length(ndc));
     // Gentle filmic lift.
     acc = pow(acc, vec3<f32>(0.92));
     return vec4<f32>(acc, 1.0);

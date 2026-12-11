@@ -19,6 +19,11 @@
 //! }
 //! ```
 //!
+//! Forward `RedrawRequested` before drawing. An event loop that sleeps between
+//! frames should also include [`WinitBridge::next_pointer_poll_deadline`] in its
+//! wake schedule. On that wake, call [`WinitBridge::poll_pointer`] and request a
+//! redraw if it reports one.
+//!
 //! Behaviors handled:
 //! - HiDPI: when the host sets the scale factor (via
 //!   [`WinitBridge::set_scale_factor`] / [`with_scale_factor`], or
@@ -146,6 +151,92 @@ impl<T> WinitEventTarget for Scene<T> {
 /// distinguish the two.
 const LINE_HEIGHT_PX: f32 = 16.0;
 
+/// Tracks primary mouse input for winit hosts that handle their own hit testing.
+/// On macOS, call [`Self::poll`] each frame to handle delayed window events.
+#[derive(Default)]
+pub struct WinitPrimaryButton {
+    down: bool,
+    #[cfg(target_os = "macos")]
+    hardware_down: bool,
+    #[cfg(target_os = "macos")]
+    awaiting_window_press: bool,
+}
+
+impl WinitPrimaryButton {
+    /// Reconcile a winit primary button event with any transition already sampled.
+    pub fn handle(&mut self, state: ElementState) -> Option<ElementState> {
+        #[cfg(target_os = "macos")]
+        {
+            if state == ElementState::Released && self.hardware_down && macos_primary_button_down()
+            {
+                return None;
+            }
+            if std::mem::take(&mut self.awaiting_window_press) && state == ElementState::Pressed {
+                return None;
+            }
+        }
+        self.transition(state == ElementState::Pressed)
+    }
+
+    /// Sample the primary mouse button. Start a press only when the focused
+    /// window accepts input at the current pointer position.
+    pub fn poll(&mut self, accepts_press: bool) -> Option<ElementState> {
+        #[cfg(target_os = "macos")]
+        {
+            return self.sample_hardware(macos_primary_button_down(), accepts_press);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = accepts_press;
+            None
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sample_hardware(&mut self, down: bool, accepts_press: bool) -> Option<ElementState> {
+        if std::mem::replace(&mut self.hardware_down, down) == down {
+            return None;
+        }
+        if !down {
+            return self.transition(false);
+        }
+        if accepts_press && !self.down {
+            self.awaiting_window_press = true;
+            return self.transition(true);
+        }
+        None
+    }
+
+    /// Release the button when the window loses focus or is suspended.
+    pub fn reset(&mut self) -> Option<ElementState> {
+        #[cfg(target_os = "macos")]
+        {
+            self.awaiting_window_press = false;
+            self.hardware_down = macos_primary_button_down();
+        }
+        self.transition(false)
+    }
+
+    fn transition(&mut self, down: bool) -> Option<ElementState> {
+        (std::mem::replace(&mut self.down, down) != down).then_some(if down {
+            ElementState::Pressed
+        } else {
+            ElementState::Released
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_primary_button_down() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
+    }
+
+    // SAFETY: These are CoreGraphics's HID system state ID and left button ID.
+    unsafe { CGEventSourceButtonState(1, 0) }
+}
+
 /// Stateful bridge that owns modifier + cursor state and forwards winit
 /// `WindowEvent`s into an [`Instance`].
 ///
@@ -157,6 +248,9 @@ pub struct WinitBridge {
     /// Last known cursor position in **logical** (scale-divided) coordinates —
     /// the same space the instance lays out in.
     cursor: (f32, f32),
+    cursor_inside: bool,
+    focused: bool,
+    primary_button: WinitPrimaryButton,
     /// Device pixel ratio. Pointer/touch positions and `Resized` sizes arrive
     /// from winit in physical pixels; the bridge divides by this to hand the
     /// instance logical coordinates. Defaults to `1.0` (no scaling), so hosts
@@ -170,6 +264,9 @@ impl Default for WinitBridge {
         Self {
             modifiers: ModifiersState::empty(),
             cursor: (0.0, 0.0),
+            cursor_inside: false,
+            focused: false,
+            primary_button: WinitPrimaryButton::default(),
             scale: 1.0,
         }
     }
@@ -345,6 +442,21 @@ impl WinitBridge {
         self.cursor
     }
 
+    /// Wake an idle winit event loop to sample a held button on macOS.
+    pub fn next_pointer_poll_deadline(&self) -> Option<Instant> {
+        (cfg!(target_os = "macos")
+            && self.focused
+            && (self.cursor_inside || self.primary_button.down))
+            .then(|| Instant::now() + Duration::from_millis(16))
+    }
+
+    /// Sample a primary button transition without drawing. Timer driven hosts
+    /// can call this when the pointer poll deadline expires.
+    pub fn poll_pointer(&mut self, target: &mut impl WinitEventTarget) -> WinitForward {
+        let state = self.primary_button.poll(self.focused && self.cursor_inside);
+        self.forward_primary_button(target, state)
+    }
+
     /// Forward one winit `WindowEvent` into `target`. See module docs.
     pub fn handle(
         &mut self,
@@ -352,6 +464,16 @@ impl WinitBridge {
         event: &WindowEvent,
     ) -> WinitForward {
         match event {
+            WindowEvent::RedrawRequested => self.poll_pointer(target),
+            WindowEvent::Focused(focused) => {
+                self.focused = *focused;
+                if !focused {
+                    let state = self.primary_button.reset();
+                    self.forward_primary_button(target, state)
+                } else {
+                    WinitForward::default()
+                }
+            }
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
                 WinitForward::default()
@@ -379,6 +501,7 @@ impl WinitBridge {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_inside = true;
                 self.cursor = self.to_logical_pos(position.x, position.y);
                 let r = target.dispatch_mouse(
                     self.cursor.0,
@@ -391,6 +514,7 @@ impl WinitBridge {
                 WinitForward::from_tick(r)
             }
             WindowEvent::CursorLeft { .. } => {
+                self.cursor_inside = false;
                 // Move pointer offscreen so blitz clears `:hover`.
                 let r = target.dispatch_mouse(-1.0, -1.0, MouseEvent::Move { x: -1.0, y: -1.0 });
                 WinitForward::from_tick(r)
@@ -399,6 +523,10 @@ impl WinitBridge {
                 let Some(btn) = winit_to_solite_button(*button) else {
                     return WinitForward::default();
                 };
+                if btn == MouseButton::Left {
+                    let state = self.primary_button.handle(*state);
+                    return self.forward_primary_button(target, state);
+                }
                 let (x, y) = self.cursor;
                 let mouse_event = match state {
                     ElementState::Pressed => MouseEvent::Down { x, y, button: btn },
@@ -447,6 +575,21 @@ impl WinitBridge {
             }
             _ => WinitForward::default(),
         }
+    }
+
+    fn forward_primary_button(
+        &self,
+        target: &mut impl WinitEventTarget,
+        state: Option<ElementState>,
+    ) -> WinitForward {
+        let (x, y) = self.cursor;
+        let button = MouseButton::Left;
+        let event = match state {
+            Some(ElementState::Pressed) => MouseEvent::Down { x, y, button },
+            Some(ElementState::Released) => MouseEvent::Up { x, y, button },
+            None => return WinitForward::default(),
+        };
+        WinitForward::from_tick(target.dispatch_mouse(x, y, event))
     }
 
     fn handle_key_event(
@@ -703,6 +846,31 @@ mod tests {
         assert!(
             winit_to_solite_button(winit::event::MouseButton::Other(7)).is_none(),
             "extra buttons fall back to None"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sampled_press_and_release_are_not_replayed_by_delayed_window_events() {
+        let mut button = WinitPrimaryButton::default();
+        assert_eq!(
+            button.sample_hardware(true, true),
+            Some(ElementState::Pressed)
+        );
+        assert_eq!(
+            button.sample_hardware(false, true),
+            Some(ElementState::Released)
+        );
+        assert_eq!(button.handle(ElementState::Pressed), None);
+        assert_eq!(button.handle(ElementState::Released), None);
+
+        assert_eq!(
+            button.handle(ElementState::Pressed),
+            Some(ElementState::Pressed)
+        );
+        assert_eq!(
+            button.handle(ElementState::Released),
+            Some(ElementState::Released)
         );
     }
 }

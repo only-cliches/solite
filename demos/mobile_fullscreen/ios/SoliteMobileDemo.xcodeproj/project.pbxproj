@@ -3,7 +3,7 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 77;
+	objectVersion = 63;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -13,7 +13,7 @@
 
 /* Begin PBXFileReference section */
 		6DF025B0A8C62EE74387EA6C /* SoliteMobileDemoHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoliteMobileDemoHost.swift; sourceTree = "<group>"; };
-		70C8774E8596747337CEEAFF /* SoliteMobileDemo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SoliteMobileDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		70C8774E8596747337CEEAFF /* SoliteMobileDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SoliteMobileDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		89C144D3FDC5DB1EE7371DF2 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -63,7 +63,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1430;
+				LastUpgradeCheck = 2720;
 			};
 			buildConfigurationList = 82F94B4280DA809C6F645197 /* Build configuration list for PBXProject "SoliteMobileDemo" */;
 			compatibilityVersion = "Xcode 14.0";
@@ -75,7 +75,6 @@
 			);
 			mainGroup = DA8239F88CB0E36EE12970AE;
 			minimizedProjectReferenceProxies = 1;
-			preferredProjectObjectVersion = 77;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -156,6 +155,7 @@
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -184,22 +184,33 @@
 					"$(inherited)",
 					"-force_load",
 					"$(PROJECT_DIR)/../target/aarch64-apple-ios-sim/release/libsolite_mobile_fullscreen_demo.a",
-					"-framework UIKit",
-					"-framework Foundation",
-					"-framework Metal",
-					"-framework QuartzCore",
-					"-framework CoreGraphics",
-					"-framework CoreText",
-					"-framework CoreVideo",
-					"-framework IOSurface",
-					"-framework GameController",
-					"-framework Security",
+					"-framework",
+					UIKit,
+					"-framework",
+					Foundation,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					CoreGraphics,
+					"-framework",
+					CoreText,
+					"-framework",
+					CoreVideo,
+					"-framework",
+					IOSurface,
+					"-framework",
+					GameController,
+					"-framework",
+					Security,
 					"-lz",
 					"-lc++",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "dev.solite.mobile-fullscreen-demo";
 				PRODUCT_NAME = SoliteMobileDemo;
 				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
@@ -210,9 +221,9 @@
 		7E71D95C6743D5B150CA5626 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				IPHONEOS_DEPLOYMENT_TARGET = "$(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -262,6 +273,7 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -283,22 +295,33 @@
 					"$(inherited)",
 					"-force_load",
 					"$(PROJECT_DIR)/../target/aarch64-apple-ios-sim/release/libsolite_mobile_fullscreen_demo.a",
-					"-framework UIKit",
-					"-framework Foundation",
-					"-framework Metal",
-					"-framework QuartzCore",
-					"-framework CoreGraphics",
-					"-framework CoreText",
-					"-framework CoreVideo",
-					"-framework IOSurface",
-					"-framework GameController",
-					"-framework Security",
+					"-framework",
+					UIKit,
+					"-framework",
+					Foundation,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					CoreGraphics,
+					"-framework",
+					CoreText,
+					"-framework",
+					CoreVideo,
+					"-framework",
+					IOSurface,
+					"-framework",
+					GameController,
+					"-framework",
+					Security,
 					"-lz",
 					"-lc++",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "dev.solite.mobile-fullscreen-demo";
 				PRODUCT_NAME = SoliteMobileDemo;
 				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
@@ -309,9 +332,9 @@
 		F6E631A1B02DC331E80ACD06 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				IPHONEOS_DEPLOYMENT_TARGET = "$(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <uses-feature android:name="android.hardware.vulkan.compute" android:required="true" />
 
     <application
         android:theme="@style/SoliteFullscreenTheme"
@@ -8,7 +8,7 @@
             android:name=".SoliteActivity"
             android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="true"
-            android:screenOrientation="fullUser">
+            android:screenOrientation="fullSensor">
             <meta-data android:name="android.app.lib_name" android:value="solite_mobile_fullscreen_demo" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

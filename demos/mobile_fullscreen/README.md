@@ -28,7 +28,7 @@ Linux CI does not try to build mobile targets.
 
 The same Rust game simulation, wgpu scene renderer, Solite HUD, and winit event
 loop can also run as a resizable desktop window on macOS, Windows, and Linux.
-Use the arrow keys or click and hold the lower control zones to steer, brake,
+Use the arrow keys or click and hold the on-screen buttons to steer, brake,
 and accelerate. Press Escape or close the window to exit.
 
 ```sh
@@ -68,7 +68,9 @@ controls steer, brake, and accelerate; arrow keys work when a keyboard is
 connected. The HUD and touch regions respond to the live viewport dimensions,
 safe areas, and portrait or landscape orientation. Solite renders its
 transparent HUD over the game's 3D scene, which is drawn first into the same
-host-owned surface.
+host-owned surface. Android renders the ray-traced scene at up to 480 pixels on
+its longest edge and scales it to the display; the HUD remains at full display
+resolution.
 
 ## Android
 

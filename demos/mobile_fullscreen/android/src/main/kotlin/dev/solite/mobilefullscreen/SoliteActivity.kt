@@ -5,8 +5,15 @@ import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
 
 class SoliteActivity : NativeActivity() {
+    companion object {
+        init {
+            System.loadLibrary("solite_mobile_fullscreen_demo")
+        }
+    }
+
     external fun soliteMobileSetSurface(width: Int, height: Int, scaleFactor: Double)
     external fun soliteMobileSetSafeArea(top: Float, right: Float, bottom: Float, left: Float)
     external fun soliteMobileSetKeyboardInset(bottom: Float)
@@ -15,6 +22,7 @@ class SoliteActivity : NativeActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.decorView.systemUiVisibility =
             View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
@@ -26,6 +34,9 @@ class SoliteActivity : NativeActivity() {
             publishSurface(view)
             publishInsets(insets)
             insets
+        }
+        window.decorView.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            publishSurface(view)
         }
         publishConfiguration(resources.configuration)
     }
@@ -44,8 +55,9 @@ class SoliteActivity : NativeActivity() {
     }
 
     private fun publishSurface(view: View) {
+        if (view.width <= 0 || view.height <= 0) return
         val density = resources.displayMetrics.density.toDouble()
-        soliteMobileSetSurface(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1), density)
+        soliteMobileSetSurface(view.width, view.height, density)
     }
 
     private fun publishInsets(insets: WindowInsets) {

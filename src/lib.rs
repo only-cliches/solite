@@ -55,7 +55,8 @@ pub use viewport::{
 pub mod winit {
     //! winit integration. Available when the `winit` feature is enabled.
     pub use crate::winit_integration::{
-        WinitBridge, WinitEventTarget, WinitForward, WinitPollScheduler, key_to_string,
+        WinitBridge, WinitEventTarget, WinitForward, WinitPollScheduler, WinitPrimaryButton,
+        key_to_string,
     };
 
     /// Accessibility integration (the `a11y` feature). [`A11yAdapter`] bridges
