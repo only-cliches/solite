@@ -57,6 +57,7 @@ export default App;
 "#;
 
 struct App {
+    redraw_proxy: winit::event_loop::EventLoopProxy<()>,
     window: Option<Arc<Window>>,
     instance: Option<Instance>,
     gpu: Option<Gpu>,
@@ -87,7 +88,13 @@ impl ShellProvider for SystemClipboard {
 
 type Gpu = gpu::Gpu;
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<()> for App {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let attrs = Window::default_attributes()
             .with_title("solite: text input")
@@ -160,6 +167,11 @@ impl ApplicationHandler for App {
             let _ = instance.tick();
         }
 
+        let proxy = self.redraw_proxy.clone();
+        instance.set_redraw_callback(move || {
+            let _ = proxy.send_event(());
+        });
+
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.instance = Some(instance);
@@ -187,7 +199,7 @@ impl ApplicationHandler for App {
                         match capture_texture_to_png(
                             &gpu.device,
                             &gpu.queue,
-                            instance.texture(),
+                            &instance.texture(),
                             &path,
                         ) {
                             Ok(()) => {
@@ -287,12 +299,7 @@ impl ApplicationHandler for App {
                             ElementState::Pressed => solite::MouseEvent::Down { x, y, button },
                             ElementState::Released => solite::MouseEvent::Up { x, y, button },
                         };
-                        let tick = instance.dispatch_mouse(x, y, event);
-                        if tick.needs_paint {
-                            if let Some(window) = &self.window {
-                                window.request_redraw();
-                            }
-                        }
+                        instance.dispatch_mouse(x, y, event);
                     }
                 }
             }
@@ -330,13 +337,8 @@ impl ApplicationHandler for App {
                         meta_key: self.modifiers.super_key(),
                     };
                     let event_key = event.key.clone();
-                    let result = instance.dispatch_key_down(event);
+                    instance.dispatch_key_down(event);
                     println!("text_input: keyboard down key={event_key} repeat={repeat}");
-                    if result.needs_paint || result.jobs_pending {
-                        if let Some(window) = &self.window {
-                            window.request_redraw();
-                        }
-                    }
                 }
             }
 
@@ -369,13 +371,8 @@ impl ApplicationHandler for App {
                         meta_key: self.modifiers.super_key(),
                     };
                     let event_key = event.key.clone();
-                    let result = instance.dispatch_key_up(event);
+                    instance.dispatch_key_up(event);
                     println!("text_input: keyboard up key={event_key} repeat={repeat}");
-                    if result.needs_paint || result.jobs_pending {
-                        if let Some(window) = &self.window {
-                            window.request_redraw();
-                        }
-                    }
                 }
             }
             _ => {}
@@ -413,8 +410,11 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
-    let event_loop = EventLoop::new().expect("event loop");
+    let event_loop = EventLoop::<()>::with_user_event()
+        .build()
+        .expect("event loop");
     let mut app = App {
+        redraw_proxy: event_loop.create_proxy(),
         window: None,
         instance: None,
         gpu: None,

@@ -77,12 +77,16 @@ impl App {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
+        if let Some(hud) = &mut self.hud {
+            hud.pause_painting();
+        }
         if let Some(gpu) = &mut self.gpu {
             gpu.resize(width, height);
         }
         if let Some(hud) = &mut self.hud {
             let (logical_width, logical_height) = self.bridge.to_logical_size(width, height);
             hud.resize(logical_width, logical_height, self.bridge.scale_factor());
+            hud.resume_painting();
         }
         // The HUD texture was reallocated; force a repaint next frame.
         self.hud_draw_cache = None;
@@ -145,16 +149,16 @@ impl App {
         let hud_interval = 1.0 / self.hud_refresh_hz;
         let refresh_hud = self.hud_draw_cache.is_none() || self.hud_accum_secs >= hud_interval;
 
-        let hud_draw = if refresh_hud {
+        if refresh_hud {
             self.hud_accum_secs = 0.0;
             hud.update_state(self.car, self.fps, self.frame_ms);
             hud.tick();
-            let draw = hud.draw();
-            self.hud_draw_cache = Some(draw.clone());
-            draw
-        } else {
-            self.hud_draw_cache.clone().expect("hud cache present")
-        };
+        }
+        // The worker paints asynchronously. Refresh the lightweight texture
+        // view every frame so a completed HUD update is picked up immediately,
+        // even between the throttled state/tick updates above.
+        let hud_draw = hud.draw();
+        self.hud_draw_cache = Some(hud_draw.clone());
         let cpu_pre = work_start.elapsed();
 
         let frame = match gpu.surface.get_current_texture() {
@@ -168,7 +172,9 @@ impl App {
                 return;
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                hud.pause_painting();
                 gpu.reconfigure();
+                hud.resume_painting();
                 if let Some(window) = &window {
                     window.request_redraw();
                 }

@@ -703,7 +703,11 @@ impl<'a> VisitMut<'a> for Substitute<'_, '_, 'a> {
         if self.is_param(it) {
             let span = it.span();
             let copy = self.copy();
-            *it = crate::solidjs_compiler::shared::ast::arrow_return_expression(self.allocator, span, copy);
+            *it = crate::solidjs_compiler::shared::ast::arrow_return_expression(
+                self.allocator,
+                span,
+                copy,
+            );
             return;
         }
         walk_mut::walk_expression(self, it);

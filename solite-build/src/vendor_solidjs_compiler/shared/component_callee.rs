@@ -1,5 +1,7 @@
 use crate::solidjs_compiler::error::{Error, Result};
-use solid_oxc_ast::ast::{Expression, JSXElementName, JSXMemberExpression, JSXMemberExpressionObject};
+use solid_oxc_ast::ast::{
+    Expression, JSXElementName, JSXMemberExpression, JSXMemberExpressionObject,
+};
 use solid_oxc_span::Span;
 
 use crate::solidjs_compiler::shared::ast_builder::AstBuilder;

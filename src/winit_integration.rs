@@ -98,6 +98,10 @@ pub trait WinitEventTarget {
     fn set_viewport_environment(&mut self, environment: ViewportEnvironment) {
         self.resize(environment.logical_width, environment.logical_height);
     }
+    /// Resize from a window event, which supplies dimensions and scale only.
+    fn resize_with_scale_factor(&mut self, width: u32, height: u32, scale_factor: f64) {
+        self.set_viewport_environment(ViewportEnvironment::new(width, height, scale_factor));
+    }
 }
 
 impl WinitEventTarget for Instance {
@@ -118,6 +122,9 @@ impl WinitEventTarget for Instance {
     }
     fn set_viewport_environment(&mut self, environment: ViewportEnvironment) {
         Instance::set_viewport_environment(self, environment);
+    }
+    fn resize_with_scale_factor(&mut self, width: u32, height: u32, scale_factor: f64) {
+        Instance::resize_with_scale_factor(self, width, height, scale_factor);
     }
 }
 
@@ -364,9 +371,8 @@ impl WinitBridge {
                 // The instance lays out in logical pixels; convert before
                 // resizing. Hosts that also own a GPU surface still configure
                 // it at the physical `size` themselves.
-                let environment =
-                    self.viewport_environment_for_physical_size(size.width, size.height);
-                target.set_viewport_environment(environment);
+                let (width, height) = self.to_logical_size(size.width, size.height);
+                target.resize_with_scale_factor(width, height, self.scale_factor());
                 WinitForward {
                     needs_redraw: true,
                     ..WinitForward::default()

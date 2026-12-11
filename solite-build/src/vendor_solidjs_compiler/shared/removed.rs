@@ -67,7 +67,10 @@ pub(crate) fn check_removed_attributes(
             }
         };
         if let Some(message) = removed_attribute_message(tag_name, &key) {
-            let (line, column) = crate::solidjs_compiler::shared::location::line_column(source, attribute.span.start);
+            let (line, column) = crate::solidjs_compiler::shared::location::line_column(
+                source,
+                attribute.span.start,
+            );
             return Err(Error::transform(format!(
                 "{message} ({line}:{})",
                 column + 1

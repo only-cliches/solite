@@ -508,7 +508,10 @@ pub(crate) fn visit_class_element<'a, T: JsxTransform<'a>>(
         // JSX inside method bodies insert before the JSX statement. Private
         // methods are `ClassPrivateMethod` in Babel and take the
         // `parent.push` route like plain functions.
-        if !matches!(method.key, solid_oxc_ast::ast::PropertyKey::PrivateIdentifier(_)) {
+        if !matches!(
+            method.key,
+            solid_oxc_ast::ast::PropertyKey::PrivateIdentifier(_)
+        ) {
             target.mark_next_function_class_method();
         }
         walk_mut::walk_class_element(target, class_element);
@@ -878,7 +881,8 @@ impl_jsx_visit_mut!(AstUniversalTransform);
 // needs enter/exit hooks on functions to collect and attach them.
 impl<'a> VisitMut<'a> for AstSsrTransform<'a, '_> {
     fn visit_program(&mut self, program: &mut Program<'a>) {
-        self.foreign_raw_text_spans = crate::solidjs_compiler::ssr::foreign::foreign_raw_text_spans(program);
+        self.foreign_raw_text_spans =
+            crate::solidjs_compiler::ssr::foreign::foreign_raw_text_spans(program);
         visit_program(self, program);
     }
 
@@ -1057,7 +1061,10 @@ impl<'a> VisitMut<'a> for AstSsrTransform<'a, '_> {
         self.attach_var_scope_to_loop_body(&mut statement.body);
     }
 
-    fn visit_do_while_statement(&mut self, statement: &mut solid_oxc_ast::ast::DoWhileStatement<'a>) {
+    fn visit_do_while_statement(
+        &mut self,
+        statement: &mut solid_oxc_ast::ast::DoWhileStatement<'a>,
+    ) {
         self.push_var_scope(crate::solidjs_compiler::ssr::transform::VarScopeKind::Block);
         walk_mut::walk_do_while_statement(self, statement);
         self.attach_var_scope_to_loop_body(&mut statement.body);

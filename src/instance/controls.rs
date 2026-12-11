@@ -2,9 +2,7 @@ use crate::events::KeyboardEvent;
 use crate::js::TickResult;
 use blitz_dom::{LocalName, QualName, ns};
 
-use super::Instance;
-
-impl Instance {
+impl super::InstanceCore {
     pub(super) fn apply_radio_navigation_key(
         &mut self,
         input_id: usize,
@@ -315,7 +313,7 @@ fn type_ahead_char(event: &KeyboardEvent) -> Option<char> {
     Some(ch)
 }
 
-impl Instance {
+impl super::InstanceCore {
     /// Handle a mouse click on a checkbox or radio input.
     ///
     /// Mirrors the Space/Enter path in `apply_input_key`: toggles the

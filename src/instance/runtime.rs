@@ -5,7 +5,7 @@ use blitz_traits::shell::Viewport;
 use parley::{Affinity, Cursor, Selection};
 use style_dom::ElementState;
 
-use super::{Instance, StylesheetId};
+use super::StylesheetId;
 use crate::events::{KeyboardEvent, MouseButton, MouseEvent, TouchEvent, TouchPhase};
 use crate::img::ImgEvent;
 use crate::js::TickResult;
@@ -19,7 +19,8 @@ use crate::viewport::{FullscreenViewport, ViewportEnvironment};
 #[cfg(feature = "a11y")]
 use accesskit::{Action, ActionData, ActionRequest, Node as A11yNode, Role, Toggled, TreeUpdate};
 
-impl Instance {
+#[allow(dead_code)] // Host-facing methods are implemented by the worker-backed handle.
+impl super::InstanceCore {
     /// Register a typed value. Its initial snapshot is published on the next tick.
     pub fn register_synced<T: serde::Serialize + serde::de::DeserializeOwned>(
         &mut self,
@@ -35,6 +36,7 @@ impl Instance {
         let published = self.js.publish_synced(&self.synced.begin_tick(), "rust");
         let mut result = self.js.tick(&self.state, 256);
         result.needs_paint |= published;
+        result.needs_paint |= self.doc.borrow().is_animating();
 
         // Advance the caret blink on the focused native input, if any. The
         // toggle is driven from inside tick() rather than from a separate
@@ -54,14 +56,12 @@ impl Instance {
             self.needs_paint = true;
         }
 
-        // Drain resource fetch outcomes from the NetProvider and turn them
-        // plus the document's current image state into `load` / `error`
-        // events on the JS side. Image fetches happen synchronously inside
-        // mutator hooks; the decoded bytes only land on the node during the
-        // next `BaseDocument::resolve()` (which `render()` calls), so this
-        // is the first place where the `load` event can fire after a render
-        // cycle has run.
+        // Apply queued resources before checking whether images can fire load.
         let fetch_events = self.net_provider.drain_events();
+        if !fetch_events.is_empty() {
+            self.doc.borrow_mut().handle_messages();
+            result.needs_paint = true;
+        }
         let img_events: Vec<ImgEvent> = {
             let mut watcher = self.js.img_watcher.borrow_mut();
             watcher.ingest_fetch_events(fetch_events);
@@ -120,7 +120,9 @@ impl Instance {
     pub fn render(&mut self) -> &wgpu::TextureView {
         // Resolve CSS + layout.
         self.sync_input_render_text_before_layout();
-        self.doc.borrow_mut().resolve(0.0);
+        self.doc
+            .borrow_mut()
+            .resolve(self.animation_origin.elapsed().as_secs_f64());
         self.sync_input_render_text_before_layout();
 
         // Compute scrollbar geometry from the resolved layout — final_layout
@@ -267,51 +269,43 @@ impl Instance {
     /// and root data attributes together.
     pub fn set_viewport_environment(&mut self, environment: ViewportEnvironment) {
         let environment = environment.normalized();
+        if environment == self.viewport {
+            return;
+        }
+
+        let physical_size = environment.physical_size();
+        let texture_size = (self.texture.width(), self.texture.height());
+        let physical_size_changed = physical_size != texture_size;
+        let blitz_viewport_changed = physical_size_changed
+            || environment.scale_factor != self.viewport.scale_factor
+            || environment.color_scheme != self.viewport.color_scheme;
         self.width = environment.logical_width;
         self.height = environment.logical_height;
         self.scale_factor = environment.scale_factor;
         self.viewport = environment;
 
-        let (phys_w, phys_h) = environment.physical_size();
+        let (phys_w, phys_h) = physical_size;
 
-        // Reallocate texture at physical pixel dimensions.
-        self.texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("solite"),
-            size: wgpu::Extent3d {
-                width: phys_w,
-                height: phys_h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            // STORAGE_BINDING lets Vello paint into this texture directly
-            // (see renderer::Painter). Kept in sync with the allocation in
-            // instance/constructor.rs.
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        self.texture_view = self
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        if physical_size_changed {
+            let (texture, texture_view) =
+                super::constructor::create_output_texture(&self.device, phys_w, phys_h);
+            self.texture = Arc::new(texture);
+            self.texture_view = texture_view;
+            self.painter.resize(phys_w, phys_h);
+        }
 
-        // Update blitz viewport.
-        let viewport = Viewport {
-            window_size: (phys_w, phys_h),
-            hidpi_scale: environment.scale_factor as f32,
-            zoom: 1.0,
-            color_scheme: environment.color_scheme.to_blitz(),
-        };
-        self.doc.borrow_mut().set_viewport(viewport);
+        if blitz_viewport_changed {
+            let viewport = Viewport {
+                window_size: (phys_w, phys_h),
+                hidpi_scale: environment.scale_factor as f32,
+                zoom: 1.0,
+                color_scheme: environment.color_scheme.to_blitz(),
+            };
+            self.doc.borrow_mut().set_viewport(viewport);
+        }
 
         self.apply_viewport_environment_styles();
 
-        // Update painter output buffers with new physical dimensions.
-        self.painter.resize(phys_w, phys_h);
         self.needs_paint = true;
     }
 

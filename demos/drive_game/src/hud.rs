@@ -103,6 +103,14 @@ impl Hud {
             .resize_with_scale_factor(self.width, self.height, self.scale_factor);
     }
 
+    pub fn pause_painting(&mut self) {
+        self.instance.pause_painting();
+    }
+
+    pub fn resume_painting(&mut self) {
+        self.instance.resume_painting();
+    }
+
     pub fn update_state(&mut self, car: CarState, fps: f32, frame_ms: f32) {
         let state = self.instance.state();
         state.set("mode", json!(mode_label()));

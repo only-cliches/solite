@@ -41,6 +41,7 @@ const HELLO_CSS: &str = r#"
 "#;
 
 struct App {
+    redraw_proxy: winit::event_loop::EventLoopProxy<()>,
     window: Option<Arc<Window>>,
     instance: Option<Instance>,
     gpu: Option<Gpu>,
@@ -50,7 +51,13 @@ struct App {
 
 type Gpu = gpu::Gpu;
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<()> for App {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let attrs = Window::default_attributes()
             .with_title("solite: winit window")
@@ -76,6 +83,11 @@ impl ApplicationHandler for App {
         )
         .expect("create instance");
 
+        let proxy = self.redraw_proxy.clone();
+        instance.set_redraw_callback(move || {
+            let _ = proxy.send_event(());
+        });
+
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.instance = Some(instance);
@@ -100,7 +112,7 @@ impl ApplicationHandler for App {
                         match capture_texture_to_png(
                             &gpu.device,
                             &gpu.queue,
-                            instance.texture(),
+                            &instance.texture(),
                             &path,
                         ) {
                             Ok(()) => {
@@ -166,8 +178,11 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
-    let event_loop = EventLoop::new().expect("event loop");
+    let event_loop = EventLoop::<()>::with_user_event()
+        .build()
+        .expect("event loop");
     let mut app = App {
+        redraw_proxy: event_loop.create_proxy(),
         window: None,
         instance: None,
         gpu: None,

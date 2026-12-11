@@ -8,7 +8,9 @@ use solid_oxc_ast::ast::Expression;
 use solid_oxc_span::{GetSpan, Span};
 use solid_oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
 
-use crate::solidjs_compiler::shared::ast::{arrow_return_expression, expression_to_argument, variable_statement};
+use crate::solidjs_compiler::shared::ast::{
+    arrow_return_expression, expression_to_argument, variable_statement,
+};
 use crate::solidjs_compiler::shared::ast_builder::AstBuilder;
 use crate::solidjs_compiler::shared::classify::Classify;
 
@@ -52,7 +54,8 @@ impl<'a> TransformedCondition<'a> {
                 let mut statements = ast.vec();
                 statements.push(memo_statement);
                 statements.push(ast.statement_return(span, Some(getter)));
-                let iife = crate::solidjs_compiler::shared::ast::arrow_iife(allocator, span, statements);
+                let iife =
+                    crate::solidjs_compiler::shared::ast::arrow_iife(allocator, span, statements);
                 ast.expression_call(span, iife, None, ast.vec(), false)
             }
             TransformedCondition::Arrow(arrow) => arrow,

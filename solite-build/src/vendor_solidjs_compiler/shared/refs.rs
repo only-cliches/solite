@@ -41,8 +41,9 @@ pub(crate) fn component_ref_property<'a, C: RefPropertyContext<'a>>(
 ) -> Option<ObjectPropertyKind<'a>> {
     let allocator = ctx.allocator();
     let ast = crate::solidjs_compiler::shared::ast_builder::AstBuilder::new(allocator);
-    let object_property =
-        |value| crate::solidjs_compiler::shared::ast::object_property(allocator, span, "ref", value);
+    let object_property = |value| {
+        crate::solidjs_compiler::shared::ast::object_property(allocator, span, "ref", value)
+    };
     let identifier = |name: &str| ast.expression_identifier(span, ast.ident(name));
     let apply_ref_call = |ref_identifier: Expression<'a>| {
         ast.expression_call(
@@ -94,9 +95,11 @@ pub(crate) fn component_ref_property<'a, C: RefPropertyContext<'a>>(
                 apply_ref_call(identifier(&ref_id)),
             ),
         ));
-        return Some(crate::solidjs_compiler::shared::ast::object_method_property(
-            allocator, span, "ref", "r$", statements,
-        ));
+        return Some(
+            crate::solidjs_compiler::shared::ast::object_method_property(
+                allocator, span, "ref", "r$", statements,
+            ),
+        );
     }
 
     let assign_fallback = assignment_fallback(allocator, span, &value, identifier("r$"))?;
@@ -120,9 +123,11 @@ pub(crate) fn component_ref_property<'a, C: RefPropertyContext<'a>>(
             assign_fallback,
         ),
     ));
-    Some(crate::solidjs_compiler::shared::ast::object_method_property(
-        allocator, span, "ref", "r$", statements,
-    ))
+    Some(
+        crate::solidjs_compiler::shared::ast::object_method_property(
+            allocator, span, "ref", "r$", statements,
+        ),
+    )
 }
 
 /// Strips the `as`, `!` and `satisfies` wrappers Babel's component ref branch drops.
@@ -194,10 +199,9 @@ pub(crate) fn assignment_fallback<'a>(
 ) -> Option<Expression<'a>> {
     let ast = crate::solidjs_compiler::shared::ast_builder::AstBuilder::new(allocator);
     let static_member_target = |member: &solid_oxc_ast::ast::StaticMemberExpression<'a>| {
-        solid_oxc_ast::ast::AssignmentTarget::StaticMemberExpression(solid_oxc_allocator::Box::new_in(
-            member.clone_in(allocator),
-            &allocator,
-        ))
+        solid_oxc_ast::ast::AssignmentTarget::StaticMemberExpression(
+            solid_oxc_allocator::Box::new_in(member.clone_in(allocator), &allocator),
+        )
     };
     match value {
         Expression::Identifier(identifier) => Some(ast.expression_assignment(
@@ -229,7 +233,12 @@ pub(crate) fn assignment_fallback<'a>(
                 static_member_target(&non_optional),
                 assignment_value,
             );
-            Some(ast.expression_logical(span, test, solid_oxc_ast::ast::LogicalOperator::And, assign))
+            Some(ast.expression_logical(
+                span,
+                test,
+                solid_oxc_ast::ast::LogicalOperator::And,
+                assign,
+            ))
         }
         Expression::StaticMemberExpression(member) => Some(ast.expression_assignment(
             span,
@@ -248,7 +257,8 @@ pub(crate) fn assignment_fallback<'a>(
             ))
         }
         Expression::ChainExpression(chain) => {
-            let solid_oxc_ast::ast::ChainElement::StaticMemberExpression(member) = &chain.expression
+            let solid_oxc_ast::ast::ChainElement::StaticMemberExpression(member) =
+                &chain.expression
             else {
                 return None;
             };
@@ -275,7 +285,12 @@ pub(crate) fn assignment_fallback<'a>(
                 static_member_target(&non_optional),
                 assignment_value,
             );
-            Some(ast.expression_logical(span, test, solid_oxc_ast::ast::LogicalOperator::And, assign))
+            Some(ast.expression_logical(
+                span,
+                test,
+                solid_oxc_ast::ast::LogicalOperator::And,
+                assign,
+            ))
         }
         _ => None,
     }

@@ -16,14 +16,14 @@ function magnitude(value: number): number {
 
 export function Bar(props: BarProps) {
   const pct = () => Math.round(magnitude(props.value()) * 100);
-  const fillStyle = () => ({ width: pct() + "%" });
+  const fillWidth = () => pct() + "%";
   const fillClass = () => "bar-fill " + props.side();
 
   return (
     <div class="bar-row">
       <div class="bar-label">{props.label}</div>
       <div class="bar-track">
-        <div class={fillClass()} style={fillStyle()}></div>
+        <div class={fillClass()} style:width={fillWidth()}></div>
       </div>
       <div class="bar-value">{() => signedPercent(props.value())}%</div>
     </div>

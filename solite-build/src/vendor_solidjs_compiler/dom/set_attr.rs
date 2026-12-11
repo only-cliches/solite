@@ -5,7 +5,9 @@ use solid_oxc_ast::ast::{
 use solid_oxc_span::Span;
 
 use crate::solidjs_compiler::dom::element::AstDomTransform;
-use crate::solidjs_compiler::shared::constants::{DomPropertyState, child_properties, dom_with_state, namespaces};
+use crate::solidjs_compiler::shared::constants::{
+    DomPropertyState, child_properties, dom_with_state, namespaces,
+};
 
 /// Options mirroring Babel's `setAttr(path, elem, name, value, options)`.
 #[derive(Default)]

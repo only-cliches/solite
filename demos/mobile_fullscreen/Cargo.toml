@@ -4,17 +4,36 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+desktop = []
+
 [lib]
 name = "solite_mobile_fullscreen_demo"
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+[[bin]]
+name = "solite-driving-demo"
+path = "src/main.rs"
+required-features = ["desktop"]
+
 [dependencies]
+bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 serde_json = "1"
-solite = { path = "../..", default-features = false, features = ["winit"] }
+solite = { path = "../..", default-features = false, features = ["winit", "with_system_fonts"] }
 tokio = { version = "1", features = ["sync"] }
 wgpu = "30.0.1"
 winit = "0.30"
 
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30", features = ["android-native-activity"] }
+# rquickjs does not ship bindings for Android's Rust target triples.
+rquickjs = { version = "0.14", features = ["bindgen"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# rquickjs ships bindings for iOS devices but not the simulator triple.
+# Generate the same QuickJS bindings for the simulator when cross-compiling.
+rquickjs = { version = "0.14", features = ["bindgen"] }

@@ -19,6 +19,7 @@ mod spinner;
 mod state;
 mod synced;
 mod touch;
+#[cfg(not(target_os = "ios"))]
 mod vello_scene;
 mod viewport;
 #[cfg(feature = "winit")]

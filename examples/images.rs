@@ -104,6 +104,7 @@ fn synth_png_bytes(rgba: [u8; 4]) -> Vec<u8> {
 }
 
 struct AppState {
+    redraw_proxy: winit::event_loop::EventLoopProxy<()>,
     window: Option<Arc<Window>>,
     instance: Option<Instance>,
     /// Library-provided winit translation layer. Forwards every
@@ -121,7 +122,13 @@ struct AppState {
 
 type Gpu = gpu::Gpu;
 
-impl ApplicationHandler for AppState {
+impl ApplicationHandler<()> for AppState {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let attrs = Window::default_attributes()
             .with_title("solite — images")
@@ -167,6 +174,11 @@ impl ApplicationHandler for AppState {
         )
         .expect("create instance");
 
+        let proxy = self.redraw_proxy.clone();
+        instance.set_redraw_callback(move || {
+            let _ = proxy.send_event(());
+        });
+
         self.window = Some(window.clone());
         self.gpu = Some(gpu);
         self.instance = Some(instance);
@@ -199,7 +211,7 @@ impl ApplicationHandler for AppState {
                         match capture_texture_to_png(
                             &gpu.device,
                             &gpu.queue,
-                            instance.texture(),
+                            &instance.texture(),
                             &path,
                         ) {
                             Ok(()) => {
@@ -304,8 +316,11 @@ impl ApplicationHandler for AppState {
 }
 
 fn main() {
-    let event_loop = EventLoop::new().expect("event loop");
+    let event_loop = EventLoop::<()>::with_user_event()
+        .build()
+        .expect("event loop");
     let mut app = AppState {
+        redraw_proxy: event_loop.create_proxy(),
         window: None,
         instance: None,
         bridge: solite::winit::WinitBridge::new(),

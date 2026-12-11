@@ -144,7 +144,7 @@ fn main() {
         let _ = instance.render();
 
         if let Err(err) =
-            capture_texture_to_png(&device, &queue, instance.texture(), output.as_path())
+            capture_texture_to_png(&device, &queue, &instance.texture(), output.as_path())
         {
             eprintln!("failed to capture frame: {err}");
             std::process::exit(1);

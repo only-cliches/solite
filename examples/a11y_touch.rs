@@ -108,13 +108,24 @@ export default App;
 
 type Gpu = gpu::Gpu;
 
+enum UserEvent {
+    Accessibility(accesskit_winit::Event),
+    Redraw,
+}
+
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::Accessibility(event)
+    }
+}
+
 struct App {
     window: Option<Arc<Window>>,
     instance: Option<Instance>,
     gpu: Option<Gpu>,
     bridge: WinitBridge,
     a11y: Option<A11yAdapter>,
-    proxy: winit::event_loop::EventLoopProxy<accesskit_winit::Event>,
+    proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     capture_path: Option<PathBuf>,
     capture_done: bool,
 }
@@ -127,7 +138,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler<accesskit_winit::Event> for App {
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         // The AccessKit adapter must be created while the window is still
         // invisible, then the window is shown.
@@ -162,6 +173,10 @@ impl ApplicationHandler<accesskit_winit::Event> for App {
             &component,
         )
         .expect("create instance");
+        let proxy = self.proxy.clone();
+        instance.set_redraw_callback(move || {
+            let _ = proxy.send_event(UserEvent::Redraw);
+        });
         let _ = instance.tick();
 
         let a11y = A11yAdapter::new(event_loop, &window, self.proxy.clone());
@@ -194,8 +209,12 @@ impl ApplicationHandler<accesskit_winit::Event> for App {
                 let view = instance.render().clone();
 
                 if let Some(path) = self.capture_path.take().filter(|_| !self.capture_done) {
-                    match capture_texture_to_png(&gpu.device, &gpu.queue, instance.texture(), &path)
-                    {
+                    match capture_texture_to_png(
+                        &gpu.device,
+                        &gpu.queue,
+                        &instance.texture(),
+                        &path,
+                    ) {
                         Ok(()) => {
                             println!("Captured frame to {}", path.display());
                             self.capture_done = true;
@@ -275,7 +294,11 @@ impl ApplicationHandler<accesskit_winit::Event> for App {
     }
 
     /// Route AccessKit action requests (from a screen reader) into the instance.
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: accesskit_winit::Event) {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        let UserEvent::Accessibility(event) = event else {
+            self.request_redraw();
+            return;
+        };
         if let (Some(a11y), Some(instance)) = (self.a11y.as_mut(), self.instance.as_mut()) {
             if let Some(tick) = a11y.handle_window_event(instance, &event.window_event) {
                 if tick.needs_paint || tick.jobs_pending {
@@ -314,7 +337,7 @@ fn compile(_source: &str) -> String {
 }
 
 fn main() {
-    let event_loop = EventLoop::<accesskit_winit::Event>::with_user_event()
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .expect("event loop");
     let proxy = event_loop.create_proxy();

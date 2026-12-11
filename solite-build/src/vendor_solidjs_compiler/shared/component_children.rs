@@ -15,11 +15,11 @@ use std::collections::HashMap;
 
 use crate::solidjs_compiler::shared::array::expression_to_array_element;
 use crate::solidjs_compiler::shared::ast::arrow_return_expression;
+use crate::solidjs_compiler::shared::classify::is_dynamic_deep;
 use crate::solidjs_compiler::shared::classify::jsx_text_is_filtered;
 use crate::solidjs_compiler::shared::condition::{is_condition_shape, transform_condition_inline};
 use crate::solidjs_compiler::shared::fragment::lower_fragment;
 use crate::solidjs_compiler::shared::mode_lower::{ModeLower, mode_ast};
-use crate::solidjs_compiler::shared::classify::is_dynamic_deep;
 use crate::solidjs_compiler::shared::utils::{
     coverage_ignore_block_comments, decode_html_entities, is_component_name, leading_comment_is,
     trim_jsx_text,
@@ -80,8 +80,7 @@ pub(crate) fn component_children<'a, C: ComponentChildLower<'a>>(
     let children = &element.children;
     let allocator = ctx.condition_allocator();
     let ast = mode_ast(ctx);
-    let coverage_pragma_span =
-        coverage_pragma_span_for(element.span.start, children, ctx.source());
+    let coverage_pragma_span = coverage_pragma_span_for(element.span.start, children, ctx.source());
     let mut values = std::vec::Vec::new();
     for child in children.iter() {
         match child {
@@ -159,7 +158,8 @@ pub(crate) fn component_children<'a, C: ComponentChildLower<'a>>(
                 // `transformComponentChildren`); arrays re-fold the setup into
                 // a per-entry IIFE, reproducing the original shape.
                 let value = lower_fragment(ctx, fragment)?;
-                let (value, setup) = crate::solidjs_compiler::shared::ast::split_zero_arg_iife(allocator, value);
+                let (value, setup) =
+                    crate::solidjs_compiler::shared::ast::split_zero_arg_iife(allocator, value);
                 values.push(ChildValue {
                     value,
                     kind: ChildKind::Element,
@@ -196,7 +196,9 @@ pub(crate) fn component_children<'a, C: ComponentChildLower<'a>>(
                         let mut statements = ast.vec();
                         statements.extend(child.setup);
                         statements.push(ast.statement_return(span, Some(child.value)));
-                        let iife = crate::solidjs_compiler::shared::ast::arrow_iife(allocator, span, statements);
+                        let iife = crate::solidjs_compiler::shared::ast::arrow_iife(
+                            allocator, span, statements,
+                        );
                         ast.expression_call(span, iife, None, ast.vec(), false)
                     } else if matches!(child.kind, ChildKind::DynamicExpression) {
                         let thunk = arrow_return_expression(allocator, span, child.value);
@@ -288,16 +290,19 @@ fn nested_component_has_children_getter(element: &JSXElement<'_>, source: &str) 
                 if matches!(container.expression, JSXExpression::EmptyExpression(_)) {
                     continue;
                 }
-                let dynamic = container.expression.as_expression().is_some_and(|expression| {
-                    // Match Classify's default `/*@static*/` leading-comment gate.
-                    let marked_static = leading_comment_is(
-                        source,
-                        container.span.start,
-                        expression.span().start,
-                        "@static",
-                    );
-                    !marked_static && is_dynamic_deep(expression, true)
-                });
+                let dynamic = container
+                    .expression
+                    .as_expression()
+                    .is_some_and(|expression| {
+                        // Match Classify's default `/*@static*/` leading-comment gate.
+                        let marked_static = leading_comment_is(
+                            source,
+                            container.span.start,
+                            expression.span().start,
+                            "@static",
+                        );
+                        !marked_static && is_dynamic_deep(expression, true)
+                    });
                 kinds.push(dynamic);
             }
             JSXChild::Element(_) | JSXChild::Fragment(_) => kinds.push(true),
@@ -313,9 +318,7 @@ fn nested_component_has_children_getter(element: &JSXElement<'_>, source: &str) 
 
 fn handoff_pragmas(handoff: &CoverageHandoff) -> &[Span] {
     match handoff {
-        CoverageHandoff::Parent(pragmas) | CoverageHandoff::ToComponent { pragmas, .. } => {
-            pragmas
-        }
+        CoverageHandoff::Parent(pragmas) | CoverageHandoff::ToComponent { pragmas, .. } => pragmas,
     }
 }
 

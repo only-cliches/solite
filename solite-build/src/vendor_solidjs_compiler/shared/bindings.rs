@@ -184,7 +184,10 @@ impl BindingTable {
     /// Declares a function's parameters in the current frame. The statement
     /// walk only covers declarations; subject resolution needs params (row
     /// functions' subjects ARE their params).
-    pub(crate) fn declare_function_params(&mut self, params: &solid_oxc_ast::ast::FormalParameters<'_>) {
+    pub(crate) fn declare_function_params(
+        &mut self,
+        params: &solid_oxc_ast::ast::FormalParameters<'_>,
+    ) {
         let mut names = std::vec::Vec::new();
         for param in &params.items {
             collect_binding_names(&param.pattern, &mut names);
@@ -240,7 +243,9 @@ impl BindingTable {
             let declaration = match statement {
                 Statement::VariableDeclaration(declaration) => declaration,
                 Statement::ExportDeclaration(export) => match &export.declaration {
-                    solid_oxc_ast::ast::Declaration::VariableDeclaration(declaration) => declaration,
+                    solid_oxc_ast::ast::Declaration::VariableDeclaration(declaration) => {
+                        declaration
+                    }
                     _ => continue,
                 },
                 _ => continue,
@@ -300,18 +305,23 @@ impl BindingTable {
             fn visit_binding_identifier(&mut self, it: &solid_oxc_ast::ast::BindingIdentifier<'b>) {
                 self.taken.insert(it.name.to_string());
             }
-            fn visit_identifier_reference(&mut self, it: &solid_oxc_ast::ast::IdentifierReference<'b>) {
+            fn visit_identifier_reference(
+                &mut self,
+                it: &solid_oxc_ast::ast::IdentifierReference<'b>,
+            ) {
                 self.taken.insert(it.name.to_string());
             }
             fn visit_assignment_target(&mut self, it: &solid_oxc_ast::ast::AssignmentTarget<'b>) {
-                if let solid_oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(ident) = it {
+                if let solid_oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(ident) = it
+                {
                     self.reassigned.insert(ident.name.to_string());
                 }
                 solid_oxc_ast_visit::walk::walk_assignment_target(self, it);
             }
             fn visit_update_expression(&mut self, it: &solid_oxc_ast::ast::UpdateExpression<'b>) {
-                if let solid_oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(ident) =
-                    &it.argument
+                if let solid_oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(
+                    ident,
+                ) = &it.argument
                 {
                     self.reassigned.insert(ident.name.to_string());
                 }
@@ -534,7 +544,10 @@ impl ShadowScanner<'_> {
         }
     }
 
-    fn params_frame(&self, params: &solid_oxc_ast::ast::FormalParameters<'_>) -> std::vec::Vec<String> {
+    fn params_frame(
+        &self,
+        params: &solid_oxc_ast::ast::FormalParameters<'_>,
+    ) -> std::vec::Vec<String> {
         let mut names = std::vec::Vec::new();
         for param in &params.items {
             collect_binding_names(&param.pattern, &mut names);

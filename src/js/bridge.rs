@@ -620,6 +620,8 @@ impl DomBridge {
         //     attribute. Anything truthy adds; anything falsy removes.
         //   - `style:foo={value}` (Solid directive) → sets `foo: <value>` in the
         //     style attribute, leaving other declarations alone.
+        //   - `style={{ foo: value }}` (JSX style object) → applies each
+        //     property separately instead of stringifying it as `[object Object]`.
         ctx.eval::<(), _>(
             r#"
             function __sol_tokenize(str) {
@@ -659,8 +661,20 @@ impl DomBridge {
                 }
                 __sol_setAttr(nodeId, 'style', out.join('; '));
             };
+            globalThis.__sol_setStyleObject = function(nodeId, style) {
+                Object.keys(style).forEach(function(prop) {
+                    var cssProp = prop.indexOf('--') === 0
+                        ? prop
+                        : prop.replace(/[A-Z]/g, function(ch) { return '-' + ch.toLowerCase(); });
+                    __sol_setStyleDecl(nodeId, cssProp, style[prop]);
+                });
+            };
             globalThis.__sol_setProperty = function(nodeId, key, value) {
                 if (key === 'className') key = 'class';
+                if (key === 'style' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+                    __sol_setStyleObject(nodeId, value);
+                    return;
+                }
                 if (key.startsWith('class:')) {
                     __sol_toggleClass(nodeId, key.slice(6), Boolean(value));
                     return;

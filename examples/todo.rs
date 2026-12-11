@@ -39,6 +39,7 @@ impl ShellProvider for SystemClipboard {
 type Gpu = gpu::Gpu;
 
 struct App {
+    redraw_proxy: winit::event_loop::EventLoopProxy<()>,
     window: Option<Arc<Window>>,
     gpu: Option<Gpu>,
     bridge: WinitBridge,
@@ -51,7 +52,13 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<()> for App {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let attrs = Window::default_attributes()
             .with_title("solite: todo")
@@ -84,6 +91,11 @@ impl ApplicationHandler for App {
         instance.set_shell_provider(Arc::new(SystemClipboard));
         let _ = instance.tick();
 
+        let proxy = self.redraw_proxy.clone();
+        instance.set_redraw_callback(move || {
+            let _ = proxy.send_event(());
+        });
+
         let mut scene = Scene::new();
         scene.add_surface(
             instance,
@@ -107,11 +119,9 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 if let (Some(gpu), Some(scene)) = (self.gpu.as_ref(), self.scene.as_mut()) {
                     let mut draws = Vec::new();
-                    let mut needs_redraw = false;
 
                     for surface in scene.surfaces_mut() {
-                        let tick = surface.instance.tick();
-                        needs_redraw = needs_redraw || tick.needs_paint || tick.jobs_pending;
+                        surface.instance.tick();
                         let view = surface.instance.render().clone();
                         draws.push(BlitDraw {
                             view,
@@ -123,7 +133,7 @@ impl ApplicationHandler for App {
                     }
 
                     if !draws.is_empty() {
-                        let _did_redraw = present_to_surface(
+                        let needs_redraw = present_to_surface(
                             &gpu.device,
                             &gpu.queue,
                             &gpu.surface,
@@ -215,8 +225,11 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
-    let event_loop = EventLoop::new().expect("event loop");
+    let event_loop = EventLoop::<()>::with_user_event()
+        .build()
+        .expect("event loop");
     let mut app = App {
+        redraw_proxy: event_loop.create_proxy(),
         window: None,
         gpu: None,
         bridge: WinitBridge::new(),

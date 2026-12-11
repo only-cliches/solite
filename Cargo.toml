@@ -68,6 +68,13 @@ accesskit = { version = "=0.24", optional = true }
 accesskit_winit = { version = "0.33", optional = true }
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_render", "bevy_core_pipeline", "bevy_ui_render", "bevy_window"], optional = true }
 
+# iOS uses Skia's CPU image renderer because CoreSimulator does not provide the
+# indirect compute dispatch required by Vello. Keep this on the iOS target so
+# desktop and Android builds do not pick up Skia's native build.
+[target.'cfg(target_os = "ios")'.dependencies]
+anyrender_skia = "=0.9.0"
+skia-safe = { version = "0.97.2", default-features = false, features = ["metal", "textlayout"] }
+
 [dev-dependencies]
 winit = "0.30"
 pollster = "0.4"

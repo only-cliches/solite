@@ -9,7 +9,9 @@ use solid_oxc_span::Span;
 use crate::solidjs_compiler::dom::dynamics::{DynamicSlot, DynamicsBatch};
 use crate::solidjs_compiler::dom::element::AstDomTransform;
 use crate::solidjs_compiler::dom::set_attr::SetAttrOptions;
-use crate::solidjs_compiler::shared::attr_plan::{AttrPlan, AttrPlanOutcome, AttrPlanner, ConfidentValue, PlanValue};
+use crate::solidjs_compiler::shared::attr_plan::{
+    AttrPlan, AttrPlanOutcome, AttrPlanner, ConfidentValue, PlanValue,
+};
 use crate::solidjs_compiler::shared::bindings::push_unique;
 use crate::solidjs_compiler::shared::constants::{
     ALWAYS_CLOSE_ELEMENTS, BLOCK_ELEMENTS, child_properties, is_event_name, is_integration_point,
@@ -154,7 +156,8 @@ impl<'a> AstDomTransform<'a, '_> {
         // first run applies them; a spread element by the spread runtime
         // after the spread's first application — no compiled claim. Mirrors
         // Babel's `transformElement`.
-        let claim_target = crate::solidjs_compiler::dom::element::is_claim_target(tag_name, attributes);
+        let claim_target =
+            crate::solidjs_compiler::dom::element::is_claim_target(tag_name, attributes);
 
         if attributes
             .iter()

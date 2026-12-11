@@ -220,11 +220,12 @@ impl std::error::Error for RegisterFontError {
     }
 }
 
-/// An solite render instance.
+/// Worker-local state for the public, worker-backed [`Instance`].
 ///
-/// Owns a blitz-dom document, a QuickJS/Solid runtime, and a Vello/wgpu
-/// renderer. The host drives it by calling [`tick`] and [`render`].
-pub struct Instance {
+/// This core owns the blitz-dom document, QuickJS/Solid runtime, and renderer.
+/// It is created, used, and dropped on the same worker thread.
+#[doc(hidden)]
+pub struct InstanceCore {
     width: u32,
     height: u32,
     scale_factor: f64,
@@ -233,7 +234,7 @@ pub struct Instance {
     doc: Rc<RefCell<BaseDocument>>,
     js: JsContext,
     painter: Painter,
-    texture: wgpu::Texture,
+    texture: Arc<wgpu::Texture>,
     texture_view: wgpu::TextureView,
     state: StateHandle,
     synced: crate::synced::SyncRegistry,
@@ -246,6 +247,7 @@ pub struct Instance {
     active_node_id: Option<usize>,
     focused_node_id: Option<usize>,
     needs_paint: bool,
+    animation_origin: std::time::Instant,
     wake: Arc<tokio::sync::Notify>,
     stylesheets: HashMap<StylesheetId, String>,
     next_stylesheet_id: u64,
@@ -273,6 +275,14 @@ pub struct Instance {
     /// bridge.
     base_url: Rc<RefCell<Url>>,
 }
+
+#[cfg(test)]
+pub use InstanceCore as Instance;
+
+#[cfg(not(test))]
+mod threaded;
+#[cfg(not(test))]
+pub use threaded::Instance;
 
 /// Watches a component source tree for filesystem changes.
 #[derive(Debug)]

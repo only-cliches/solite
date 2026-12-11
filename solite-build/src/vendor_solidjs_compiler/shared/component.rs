@@ -12,8 +12,12 @@ use solid_oxc_span::{GetSpan, Span};
 
 use crate::solidjs_compiler::dom::element::AstDomTransform;
 use crate::solidjs_compiler::shared::ast_builder::AstBuilder;
-use crate::solidjs_compiler::shared::component_callee::{ComponentCalleeContext, component_callee_expression};
-use crate::solidjs_compiler::shared::component_children::{ComponentChildLower, component_children};
+use crate::solidjs_compiler::shared::component_callee::{
+    ComponentCalleeContext, component_callee_expression,
+};
+use crate::solidjs_compiler::shared::component_children::{
+    ComponentChildLower, component_children,
+};
 use crate::solidjs_compiler::shared::component_props::{
     ComponentPropContext, component_property, component_props_expression,
     component_spread_expression, flush_component_props,
@@ -144,7 +148,9 @@ pub(crate) fn lower_component_with_setup<'a, C: ComponentLower<'a>>(
         } else if needs_getter && !condition_inlined {
             // Babel inlines a zero-arg arrow IIFE value's body straight into
             // the getter (`when={(() => {...})()}` → `get when() {...}`).
-            match crate::solidjs_compiler::shared::ast::zero_arg_iife_statements(allocator, attr.span, value) {
+            match crate::solidjs_compiler::shared::ast::zero_arg_iife_statements(
+                allocator, attr.span, value,
+            ) {
                 Ok(statements) => {
                     running_props.push(crate::solidjs_compiler::shared::ast::object_getter_property_with_statements(
                         allocator, attr.span, &name, statements,
@@ -168,13 +174,15 @@ pub(crate) fn lower_component_with_setup<'a, C: ComponentLower<'a>>(
     let children = component_children(ctx, element)?;
     if let Some(children) = children {
         if children.needs_getter {
-            running_props.push(crate::solidjs_compiler::shared::ast::object_getter_property_with_setup(
-                allocator,
-                children.coverage_pragma_span.unwrap_or(element.span),
-                "children",
-                children.setup,
-                children.value,
-            ));
+            running_props.push(
+                crate::solidjs_compiler::shared::ast::object_getter_property_with_setup(
+                    allocator,
+                    children.coverage_pragma_span.unwrap_or(element.span),
+                    "children",
+                    children.setup,
+                    children.value,
+                ),
+            );
         } else {
             running_props.push(ComponentPropContext::object_property(
                 ctx,

@@ -1,5 +1,7 @@
 use crate::solidjs_compiler::dom::attrs::CloseTagContext;
-use crate::solidjs_compiler::dom::element::{AstDomTransform, has_attribute_named, jsx_expression_to_expression};
+use crate::solidjs_compiler::dom::element::{
+    AstDomTransform, has_attribute_named, jsx_expression_to_expression,
+};
 use crate::solidjs_compiler::dom::static_template::lower_static_native_template;
 use crate::solidjs_compiler::dom::template::InsertMarker;
 use crate::solidjs_compiler::error::{Error, Result};
@@ -957,23 +959,25 @@ impl<'a> AstDomTransform<'a, '_> {
             .attributes
             .iter()
             .any(|attr| matches!(attr, JSXAttributeItem::SpreadAttribute(_)));
-        let child: &JSXElement<'a> = if !crate::solidjs_compiler::shared::utils::is_void_element(&tag_name)
-            && !has_spread
-            && child.children.is_empty()
-        {
-            if let Some(attribute_child) =
-                crate::solidjs_compiler::dom::element::children_attribute_child(self, child)
+        let child: &JSXElement<'a> =
+            if !crate::solidjs_compiler::shared::utils::is_void_element(&tag_name)
+                && !has_spread
+                && child.children.is_empty()
             {
-                let mut clone = child.clone_in(self.allocator);
-                clone.children.push(attribute_child);
-                self.allocator.alloc(clone)
+                if let Some(attribute_child) =
+                    crate::solidjs_compiler::dom::element::children_attribute_child(self, child)
+                {
+                    let mut clone = child.clone_in(self.allocator);
+                    clone.children.push(attribute_child);
+                    self.allocator.alloc(clone)
+                } else {
+                    child
+                }
             } else {
                 child
-            }
-        } else {
-            child
-        };
-        let mut child_template = crate::solidjs_compiler::dom::template::TemplateHtml::open_tag(&tag_name);
+            };
+        let mut child_template =
+            crate::solidjs_compiler::dom::template::TemplateHtml::open_tag(&tag_name);
         // A preceding dynamic slot may have claimed this element's id as its
         // insert marker (Babel's `childNodes[index + 1].id`).
         let child_id = self

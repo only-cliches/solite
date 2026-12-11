@@ -29,3 +29,5 @@ demos/mobile_fullscreen/Cargo.lock
 
 # JS build artifacts
 js/node_modules/
+
+/demos/mobile_fullscreen/ios/build

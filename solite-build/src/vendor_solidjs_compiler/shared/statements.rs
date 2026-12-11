@@ -14,7 +14,8 @@ impl<'a> AstDomTransform<'a, '_> {
     fn lower_root_element_with_setup(
         &mut self,
         element: &solid_oxc_ast::ast::JSXElement<'a>,
-    ) -> crate::solidjs_compiler::error::Result<(Expression<'a>, std::vec::Vec<Statement<'a>>)> {
+    ) -> crate::solidjs_compiler::error::Result<(Expression<'a>, std::vec::Vec<Statement<'a>>)>
+    {
         let is_root = self.jsx_root_span.is_none();
         if is_root {
             self.jsx_root_span = Some(element.span);
@@ -139,7 +140,9 @@ impl<'a> AstDomTransform<'a, '_> {
         let (declaration, exported) = match statement {
             Statement::VariableDeclaration(declaration) => (declaration, false),
             Statement::ExportDeclaration(export) => match &mut export.declaration {
-                solid_oxc_ast::ast::Declaration::VariableDeclaration(declaration) => (declaration, true),
+                solid_oxc_ast::ast::Declaration::VariableDeclaration(declaration) => {
+                    (declaration, true)
+                }
                 _ => return None,
             },
             _ => return None,
@@ -167,7 +170,9 @@ impl<'a> AstDomTransform<'a, '_> {
             // a var-init JSX root.
             let mut init = peel_jsx_parens(taken);
             if matches!(init, Expression::JSXElement(_) | Expression::JSXFragment(_)) {
-                crate::solidjs_compiler::shared::transform::replace_this_in_jsx_root(self, &mut init);
+                crate::solidjs_compiler::shared::transform::replace_this_in_jsx_root(
+                    self, &mut init,
+                );
             }
             let replaced = match init {
                 Expression::JSXElement(element) => {
@@ -243,16 +248,20 @@ impl<'a> AstDomTransform<'a, '_> {
             argument,
             Expression::JSXElement(_) | Expression::JSXFragment(_)
         ) {
-            crate::solidjs_compiler::shared::transform::replace_this_in_jsx_root(self, &mut argument);
+            crate::solidjs_compiler::shared::transform::replace_this_in_jsx_root(
+                self,
+                &mut argument,
+            );
         }
         match argument {
             Expression::JSXElement(element) => match self.lower_root_element_with_setup(&element) {
                 Ok((replacement, setup)) => {
-                    let replacement = crate::solidjs_compiler::shared::transform::finalize_root_capture(
-                        self,
-                        element.span,
-                        replacement,
-                    );
+                    let replacement =
+                        crate::solidjs_compiler::shared::transform::finalize_root_capture(
+                            self,
+                            element.span,
+                            replacement,
+                        );
                     return_statement.argument = Some(replacement);
                     Some(setup)
                 }
@@ -264,11 +273,12 @@ impl<'a> AstDomTransform<'a, '_> {
             },
             Expression::JSXFragment(fragment) => match self.lower_root_fragment(&fragment) {
                 Ok(replacement) => {
-                    let replacement = crate::solidjs_compiler::shared::transform::finalize_root_capture(
-                        self,
-                        fragment.span,
-                        replacement,
-                    );
+                    let replacement =
+                        crate::solidjs_compiler::shared::transform::finalize_root_capture(
+                            self,
+                            fragment.span,
+                            replacement,
+                        );
                     return_statement.argument = Some(replacement);
                     Some(std::vec::Vec::new())
                 }
@@ -284,7 +294,9 @@ impl<'a> AstDomTransform<'a, '_> {
                     inner,
                     Expression::JSXElement(_) | Expression::JSXFragment(_)
                 ) {
-                    crate::solidjs_compiler::shared::transform::replace_this_in_jsx_root(self, &mut inner);
+                    crate::solidjs_compiler::shared::transform::replace_this_in_jsx_root(
+                        self, &mut inner,
+                    );
                 }
                 match inner {
                     Expression::JSXElement(element) => {
@@ -354,7 +366,9 @@ impl<'a> AstDomTransform<'a, '_> {
                     // capture wraps the whole setup IIFE in a second IIFE
                     // (Babel's `!parent` route in `transformThis`).
                     let value = self.setup_iife(span, setup, replacement);
-                    crate::solidjs_compiler::shared::transform::finalize_root_capture(self, span, value)
+                    crate::solidjs_compiler::shared::transform::finalize_root_capture(
+                        self, span, value,
+                    )
                 }
                 Err(error) => {
                     self.error = Some(error.to_string());
@@ -363,7 +377,11 @@ impl<'a> AstDomTransform<'a, '_> {
             },
             Expression::JSXFragment(fragment) => match self.lower_root_fragment(&fragment) {
                 Ok(replacement) => {
-                    crate::solidjs_compiler::shared::transform::finalize_root_capture(self, span, replacement)
+                    crate::solidjs_compiler::shared::transform::finalize_root_capture(
+                        self,
+                        span,
+                        replacement,
+                    )
                 }
                 Err(error) => {
                     self.error = Some(error.to_string());
@@ -382,10 +400,14 @@ impl<'a> AstDomTransform<'a, '_> {
                     expression,
                     Expression::JSXElement(_) | Expression::JSXFragment(_)
                 ) {
-                    crate::solidjs_compiler::shared::transform::replace_this_in_jsx_root(self, &mut expression);
+                    crate::solidjs_compiler::shared::transform::replace_this_in_jsx_root(
+                        self,
+                        &mut expression,
+                    );
                 }
-                self.bindings
-                    .enter_scope(crate::solidjs_compiler::shared::bindings::BindingScopeKind::Function);
+                self.bindings.enter_scope(
+                    crate::solidjs_compiler::shared::bindings::BindingScopeKind::Function,
+                );
                 self.bindings.declare_function_params(&arrow.params);
                 let lowered = match expression {
                     Expression::JSXElement(element) => {

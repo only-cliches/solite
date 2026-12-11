@@ -55,6 +55,7 @@ const SHARED_CSS: &str = r#"
 "#;
 
 struct TwoApp {
+    redraw_proxy: winit::event_loop::EventLoopProxy<()>,
     window: Option<Arc<Window>>,
     a: Option<Instance>,
     b: Option<Instance>,
@@ -65,7 +66,13 @@ struct TwoApp {
 
 type Gpu = gpu::Gpu;
 
-impl ApplicationHandler for TwoApp {
+impl ApplicationHandler<()> for TwoApp {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let attrs = Window::default_attributes()
             .with_title("solite: two instances")
@@ -109,6 +116,13 @@ impl ApplicationHandler for TwoApp {
             &component_b,
         )
         .expect("create second instance");
+
+        for instance in [&a, &b] {
+            let proxy = self.redraw_proxy.clone();
+            instance.set_redraw_callback(move || {
+                let _ = proxy.send_event(());
+            });
+        }
 
         self.window = Some(window);
         self.gpu = Some(gpu);
@@ -189,7 +203,7 @@ impl ApplicationHandler for TwoApp {
                             match capture_texture_to_png(
                                 &gpu.device,
                                 &gpu.queue,
-                                instance.texture(),
+                                &instance.texture(),
                                 &destination,
                             ) {
                                 Ok(()) => {
@@ -287,8 +301,11 @@ fn compile_two_instances_component_source(_component_source: &str) -> String {
 }
 
 fn main() {
-    let event_loop = EventLoop::new().expect("event loop");
+    let event_loop = EventLoop::<()>::with_user_event()
+        .build()
+        .expect("event loop");
     let mut app = TwoApp {
+        redraw_proxy: event_loop.create_proxy(),
         window: None,
         a: None,
         b: None,

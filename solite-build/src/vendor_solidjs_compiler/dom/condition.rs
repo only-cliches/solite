@@ -31,11 +31,16 @@ impl<'a> ConditionBuilder<'a> for AstDomTransform<'a, '_> {
     }
 }
 
-impl<'a> crate::solidjs_compiler::shared::component_children::ComponentChildLower<'a> for AstDomTransform<'a, '_> {
+impl<'a> crate::solidjs_compiler::shared::component_children::ComponentChildLower<'a>
+    for AstDomTransform<'a, '_>
+{
     fn lower_child_element_with_setup(
         &mut self,
         element: &JSXElement<'a>,
-    ) -> crate::solidjs_compiler::error::Result<(Expression<'a>, std::vec::Vec<solid_oxc_ast::ast::Statement<'a>>)> {
+    ) -> crate::solidjs_compiler::error::Result<(
+        Expression<'a>,
+        std::vec::Vec<solid_oxc_ast::ast::Statement<'a>>,
+    )> {
         self.lower_element_with_setup(element)
     }
 }

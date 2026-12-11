@@ -3,6 +3,63 @@
 User-facing changes are recorded here. Version 0.1.0 summarizes the repository
 history before this changelog was introduced; the repository has no release tags.
 
+## 0.3.0 (unreleased)
+
+### Changed
+
+- **Breaking:** Run each `Instance`'s QuickJS runtime, DOM, layout, and UI
+  painting on a dedicated worker thread by default. Tick and input dispatch
+  queue work, while `render()` returns the latest completed view. `render()`
+  now returns an owned `TextureView`, and `texture()` returns an `Arc<Texture>`
+  so the current GPU output can be shared safely with the host. Values passed
+  to `Instance::register_synced` must now be `Send + 'static`. Hosts
+  reconfiguring a wgpu surface on the same device can bracket that operation
+  with `Instance::pause_painting()` and `resume_painting()`.
+
+### Added
+
+- Add `Instance::set_redraw_callback()` so event driven hosts can request a
+  redraw after the worker publishes a paint. Use it in the winit examples.
+- Run the mobile fullscreen driving demo as a resizable macOS, Windows, or Linux
+  desktop window using the same game, renderer, HUD, and winit host.
+- Add an XcodeGen project to build and run the mobile fullscreen demo in the
+  iOS Simulator.
+- Generate QuickJS bindings for Android and iOS targets when building the
+  mobile fullscreen demo.
+- Port the driving game's simulation and 3D scene to the mobile fullscreen
+  demo, with multitouch driving controls and an orientation-aware transparent
+  HUD.
+- Show live steering, brake, and throttle meters in the mobile fullscreen
+  driving HUD.
+- Enable system font discovery in the mobile demo so Skia-rendered iOS HUD
+  text is shaped into visible glyphs.
+- Request the mobile demo's GPU limits from the selected adapter so it starts
+  on iOS-class hardware.
+- Update the mobile demo's reactive effect to use Solid 2's getter/callback
+  form.
+- Use Skia for Solite's iOS rendering path so the demo can render on iOS Metal
+  devices and simulators without Vello's unsupported indirect dispatch.
+
+### Fixed
+
+- Keep pending JavaScript jobs moving between host ticks, batch input before
+  painting, and shut down paused workers when their instance is dropped.
+- Keep concurrent state writes ordered and skip redundant updates to
+  unchanged values.
+- Preserve viewport settings across resizes and reuse textures when their
+  physical dimensions stay the same.
+- Fetch remote resources outside the UI worker and repaint when they arrive.
+- Advance the CSS animation clock and keep painting active transitions on the
+  instance worker, fixing driving HUD meter fills that stayed empty after
+  their values changed from zero.
+- Apply JSX inline style objects as CSS declarations instead of stringifying
+  them, restoring dynamic fill widths for the driving game's meters and gauges.
+- Include the JavaScript exception message when a component fails to mount.
+- Refresh the driving game's HUD texture view each frame so completed worker
+  paints update the steering, throttle, and brake meters between HUD ticks.
+- Increase contrast on the driving game's idle meter tracks so the bars remain
+  visible when their values are zero.
+
 ## 0.2.0 Dec 10, 2026
 
 ### Added

@@ -2,8 +2,8 @@
 //! and `@font-face` files.
 //!
 //! Blitz's `BaseDocument` defers all resource fetching to a `NetProvider`. By
-//! default solite installs [`SoliteNetProvider`], which serves three things
-//! synchronously:
+//! default solite installs [`SoliteNetProvider`], which serves local resources
+//! synchronously and fetches HTTP requests on a bounded background worker:
 //!
 //! 1. **In-memory registered URLs** — `register(url, bytes)` keeps a byte blob
 //!    under any URL the provider should answer for. Used by
@@ -12,16 +12,15 @@
 //!    own `@font-face` fetch path picks it up.
 //! 2. **`file://` URLs** — the file is read off disk in the calling thread.
 //! 3. **`data:` URLs** — decoded inline.
-//! 4. **`http` / `https` URLs** — fetched synchronously with a short timeout.
+//! 4. **`http` / `https` URLs** — fetched asynchronously with a short timeout.
 //!
 //! After every fetch the provider records a [`FetchEvent`] in its outbox so
 //! the [`Instance`](crate::Instance) can dispatch `load`/`error` events to JS
 //! `<img>` handlers without poking at blitz's private pending-images map.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::Duration;
 
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
@@ -41,6 +40,7 @@ struct ProviderState {
     registered: HashMap<String, Bytes>,
     /// Outbox drained by `Instance::tick()`.
     outbox: VecDeque<FetchEvent>,
+    completion_callback: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -50,7 +50,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
-/// Synchronous resource provider for solite. Cheap to clone (shared inner
+/// Resource provider for solite. Cheap to clone (shared inner
 /// state). See module docs.
 #[derive(Clone, Default)]
 pub(crate) struct SoliteNetProvider {
@@ -77,12 +77,30 @@ impl SoliteNetProvider {
         state.outbox.drain(..).collect()
     }
 
+    pub(crate) fn set_completion_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+        let pending = {
+            let mut state = lock(&self.inner);
+            state.completion_callback = Some(Arc::clone(&callback));
+            !state.outbox.is_empty()
+        };
+        if pending {
+            callback();
+        }
+    }
+
     fn record_with_error(&self, resolved_url: String, ok: bool, error: Option<String>) {
-        lock(&self.inner).outbox.push_back(FetchEvent {
-            resolved_url,
-            ok,
-            error,
-        });
+        let callback = {
+            let mut state = lock(&self.inner);
+            state.outbox.push_back(FetchEvent {
+                resolved_url,
+                ok,
+                error,
+            });
+            state.completion_callback.clone()
+        };
+        if let Some(callback) = callback {
+            callback();
+        }
     }
 
     fn report_success(&self, resolved_url: String, bytes: Bytes, handler: Box<dyn NetHandler>) {
@@ -101,45 +119,72 @@ impl SoliteNetProvider {
     }
 
     fn fetch_http(&self, resolved_url: &str, handler: Box<dyn NetHandler>) {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build();
-        let Ok(client) = client else {
-            self.report_failure(
-                resolved_url.to_string(),
-                handler,
-                "failed to initialize HTTP client",
-            );
-            return;
+        let job = HttpJob {
+            provider: self.clone(),
+            url: resolved_url.to_string(),
+            handler,
         };
-
-        let response = client.get(resolved_url).send();
-        let Ok(response) = response else {
-            self.report_failure(resolved_url.to_string(), handler, response.unwrap_err());
-            return;
-        };
-
-        let response = response.error_for_status();
-        let mut response = match response {
-            Ok(response) => response,
-            Err(error) => {
-                self.report_failure(resolved_url.to_string(), handler, error);
-                return;
+        match http_queue().try_send(job) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(job)) => {
+                job.provider
+                    .report_failure(job.url, job.handler, "HTTP request queue is full")
             }
-        };
-
-        let mut bytes = Vec::new();
-        if let Err(error) = response.read_to_end(&mut bytes) {
-            self.report_failure(resolved_url.to_string(), handler, error);
-            return;
+            Err(mpsc::TrySendError::Disconnected(job)) => {
+                job.provider
+                    .report_failure(job.url, job.handler, "HTTP worker is unavailable")
+            }
         }
-
-        self.report_success(resolved_url.to_string(), bytes.into(), handler);
     }
 
     fn lookup_registered(&self, url: &str) -> Option<Bytes> {
         lock(&self.inner).registered.get(url).cloned()
     }
+}
+
+struct HttpJob {
+    provider: SoliteNetProvider,
+    url: String,
+    handler: Box<dyn NetHandler>,
+}
+
+fn http_queue() -> &'static mpsc::SyncSender<HttpJob> {
+    static QUEUE: OnceLock<mpsc::SyncSender<HttpJob>> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        // shortcut: one shared downloader, add concurrency if remote-heavy UIs need it.
+        let (sender, receiver) = mpsc::sync_channel::<HttpJob>(32);
+        std::thread::Builder::new()
+            .name("solite-http".into())
+            .spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .timeout(Duration::from_secs(3))
+                    .build();
+                while let Ok(job) = receiver.recv() {
+                    let result = match &client {
+                        Ok(client) => client
+                            .get(&job.url)
+                            .send()
+                            .and_then(reqwest::blocking::Response::error_for_status)
+                            .and_then(|mut response| {
+                                let mut bytes = Vec::new();
+                                response.copy_to(&mut bytes)?;
+                                Ok(bytes)
+                            })
+                            .map_err(|error| error.to_string()),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    match result {
+                        Ok(bytes) => {
+                            job.provider
+                                .report_success(job.url, bytes.into(), job.handler)
+                        }
+                        Err(error) => job.provider.report_failure(job.url, job.handler, error),
+                    }
+                }
+            })
+            .expect("spawn HTTP worker");
+        sender
+    })
 }
 
 impl NetProvider for SoliteNetProvider {
@@ -206,7 +251,7 @@ pub(crate) fn default_base_url() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::Mutex;
 
@@ -255,6 +300,14 @@ mod tests {
         });
 
         port
+    }
+
+    fn wait_for_completion(provider: &SoliteNetProvider) -> mpsc::Receiver<()> {
+        let (sender, receiver) = mpsc::channel();
+        provider.set_completion_callback(Arc::new(move || {
+            let _ = sender.send(());
+        }));
+        receiver
     }
 
     #[test]
@@ -313,6 +366,7 @@ mod tests {
     #[test]
     fn http_scheme_fetches_body_and_records_success() {
         let provider = SoliteNetProvider::new();
+        let completed = wait_for_completion(&provider);
         let (handler, captured) = boxed_sink();
         let port = run_http_server(b"HTTP-PAYLOAD", 200);
         provider.fetch(
@@ -321,6 +375,7 @@ mod tests {
             handler,
         );
 
+        completed.recv_timeout(Duration::from_secs(5)).unwrap();
         let (_url, bytes) = captured.lock().unwrap().take().expect("handler received");
         assert_eq!(bytes, b"HTTP-PAYLOAD");
 
@@ -333,6 +388,7 @@ mod tests {
     #[test]
     fn http_404_is_reported_as_failure() {
         let provider = SoliteNetProvider::new();
+        let completed = wait_for_completion(&provider);
         let (handler, captured) = boxed_sink();
         let port = run_http_server(b"missing", 404);
         provider.fetch(
@@ -341,7 +397,8 @@ mod tests {
             handler,
         );
 
-        let _ = captured.lock().unwrap().take().expect("handler received");
+        completed.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(captured.lock().unwrap().take().unwrap().1.is_empty());
 
         let events = provider.drain_events();
         assert_eq!(events.len(), 1);

@@ -319,8 +319,11 @@ fn compile_inner(source: &str, options: &CompileOptions) -> Result<CompileOutput
     let allocator = Allocator::default();
     #[cfg(feature = "tsrx")]
     if tsrx_route {
-        let lowered =
-            crate::solidjs_compiler::tsrx::run_compiler_frontend(&allocator, source, options.filename.as_deref())?;
+        let lowered = crate::solidjs_compiler::tsrx::run_compiler_frontend(
+            &allocator,
+            source,
+            options.filename.as_deref(),
+        )?;
         let frontend = Frontend::Tsrx {
             css: lowered.css,
             css_hash: lowered.css_hash,
@@ -365,7 +368,10 @@ fn compile_lowered<'a>(
         crate::solidjs_compiler::tsrx::clear_generated_spans(&mut program, options.source_map);
     }
 
-    crate::solidjs_compiler::shared::component_children::anchor_coverage_pragmas(&mut program, source);
+    crate::solidjs_compiler::shared::component_children::anchor_coverage_pragmas(
+        &mut program,
+        source,
+    );
 
     if options.lower_show && options.wrap_conditionals && options.memo_wrapper != Wrapper::Disabled
     {
@@ -506,7 +512,9 @@ fn parse_program<'a>(
             ..ParseOptions::default()
         })
         .parse();
-    if let Some(error) = crate::solidjs_compiler::shared::parser::first_parser_error(parsed.diagnostics) {
+    if let Some(error) =
+        crate::solidjs_compiler::shared::parser::first_parser_error(parsed.diagnostics)
+    {
         return Err(CompileError::parse(error));
     }
     Ok(parsed.program)
@@ -533,7 +541,10 @@ fn source_type_for_filename(filename: Option<&str>) -> Result<SourceType, Compil
 /// or `None` when the kind is off or there is no filename to locate in.
 fn location_base(options: &CompileOptions) -> Option<String> {
     options.source_names.locations.then(|| {
-        crate::solidjs_compiler::shared::location::location_base(options.root.as_deref(), options.filename.as_deref())
+        crate::solidjs_compiler::shared::location::location_base(
+            options.root.as_deref(),
+            options.filename.as_deref(),
+        )
     })?
 }
 
@@ -633,14 +644,20 @@ mod tests {
     #[test]
     fn classifies_parse_and_configuration_errors() {
         let parse = compile("const view = <", &CompileOptions::default()).unwrap_err();
-        assert_eq!(parse.kind(), crate::solidjs_compiler::CompileErrorKind::Parse);
+        assert_eq!(
+            parse.kind(),
+            crate::solidjs_compiler::CompileErrorKind::Parse
+        );
 
         let options = CompileOptions {
             filename: Some("input.txt".into()),
             ..CompileOptions::default()
         };
         let configuration = compile("const view = <div />;", &options).unwrap_err();
-        assert_eq!(configuration.kind(), crate::solidjs_compiler::CompileErrorKind::Configuration);
+        assert_eq!(
+            configuration.kind(),
+            crate::solidjs_compiler::CompileErrorKind::Configuration
+        );
     }
 
     fn compile_parsed(source: &str, options: &CompileOptions) -> CompileOutput {
@@ -721,7 +738,10 @@ export const View = props => <div class={props.kind} onClick={props.onClick}>
             ..CompileOptions::default()
         };
         let error = compile_program(&allocator, program, source, &options).unwrap_err();
-        assert_eq!(error.kind(), crate::solidjs_compiler::CompileErrorKind::Configuration);
+        assert_eq!(
+            error.kind(),
+            crate::solidjs_compiler::CompileErrorKind::Configuration
+        );
 
         let program = parse_program(&allocator, source, SourceType::tsx()).unwrap();
         let error = compile_program(
@@ -731,7 +751,10 @@ export const View = props => <div class={props.kind} onClick={props.onClick}>
             &CompileOptions::default(),
         )
         .unwrap_err();
-        assert_eq!(error.kind(), crate::solidjs_compiler::CompileErrorKind::Configuration);
+        assert_eq!(
+            error.kind(),
+            crate::solidjs_compiler::CompileErrorKind::Configuration
+        );
 
         let invalid = "const view = <div><td /></div>;";
         let program = parse_program(&allocator, invalid, SourceType::tsx()).unwrap();

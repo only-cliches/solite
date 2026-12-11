@@ -7,9 +7,13 @@ use solid_oxc_ast::ast::{
 use solid_oxc_ast_visit::VisitMut;
 use solid_oxc_span::{GetSpan, Span};
 
-use crate::solidjs_compiler::dom::element::{AstDomTransform, DomTransformConfig, jsx_expression_to_expression};
+use crate::solidjs_compiler::dom::element::{
+    AstDomTransform, DomTransformConfig, jsx_expression_to_expression,
+};
 use crate::solidjs_compiler::shared::array::expression_to_array_element;
-use crate::solidjs_compiler::shared::ast::{arrow_return_expression, expression_to_argument, object_method_property};
+use crate::solidjs_compiler::shared::ast::{
+    arrow_return_expression, expression_to_argument, object_method_property,
+};
 use crate::solidjs_compiler::shared::ast_builder::AstBuilder;
 use crate::solidjs_compiler::shared::bindings::BindingTable;
 use crate::solidjs_compiler::shared::classify::Classify;
@@ -18,7 +22,9 @@ use crate::solidjs_compiler::shared::condition::{
     ConditionBuilder, is_condition_shape, memo_wrap_thunk, transform_condition,
     transform_condition_inline, zero_arg_call_thunk,
 };
-use crate::solidjs_compiler::shared::refs::{assignment_fallback, callable_test, unwrap_ts_ref_value};
+use crate::solidjs_compiler::shared::refs::{
+    assignment_fallback, callable_test, unwrap_ts_ref_value,
+};
 use crate::solidjs_compiler::shared::utils::{
     decode_html_entities, decode_jsx_attribute_entities, element_name, get_numbered_id,
     is_component_name, static_jsx_expression, trim_jsx_text,
@@ -53,7 +59,8 @@ pub(crate) struct AstUniversalTransform<'a, 'source> {
     pub(crate) bindings: BindingTable,
     pub(crate) pending_this_capture: Option<String>,
     pub(crate) current_this_capture: Option<String>,
-    pub(crate) function_parent_stack: std::vec::Vec<crate::solidjs_compiler::shared::transform::FunctionParentKind>,
+    pub(crate) function_parent_stack:
+        std::vec::Vec<crate::solidjs_compiler::shared::transform::FunctionParentKind>,
     pub(crate) next_function_class_method: bool,
     pub(crate) lowered_function_bodies: std::collections::HashSet<usize>,
     this_index: usize,
@@ -721,7 +728,9 @@ impl<'a, 'source> AstUniversalTransform<'a, 'source> {
                 }
                 JSXAttributeItem::Attribute(attr) => {
                     let key = match &attr.name {
-                        solid_oxc_ast::ast::JSXAttributeName::Identifier(name) => name.name.to_string(),
+                        solid_oxc_ast::ast::JSXAttributeName::Identifier(name) => {
+                            name.name.to_string()
+                        }
                         solid_oxc_ast::ast::JSXAttributeName::NamespacedName(name) => {
                             format!("{}:{}", name.namespace.name, name.name.name)
                         }
@@ -928,8 +937,12 @@ impl<'a, 'source> AstUniversalTransform<'a, 'source> {
         let call = ref_call(self, target);
         let statement = self.expression_statement(
             span,
-            self.ast()
-                .expression_logical(span, test, solid_oxc_ast::ast::LogicalOperator::And, call),
+            self.ast().expression_logical(
+                span,
+                test,
+                solid_oxc_ast::ast::LogicalOperator::And,
+                call,
+            ),
         );
         vec![declaration, statement]
     }
@@ -1184,7 +1197,11 @@ impl<'a, 'source> AstUniversalTransform<'a, 'source> {
                 {
                     call.callee.clone_in(self.allocator)
                 }
-                _ => crate::solidjs_compiler::shared::ast::concise_arrow_thunk(self.allocator, span, slot.value),
+                _ => crate::solidjs_compiler::shared::ast::concise_arrow_thunk(
+                    self.allocator,
+                    span,
+                    slot.value,
+                ),
             };
             let set_prop = self.set_prop_statement(
                 span,
@@ -1507,7 +1524,11 @@ impl<'a, 'source> AstUniversalTransform<'a, 'source> {
         if let Some(dom) = &mut self.dynamic_dom {
             return dom.next_ref_id();
         }
-        crate::solidjs_compiler::shared::utils::next_unique_local("_ref", &mut self.ref_index, &self.bindings)
+        crate::solidjs_compiler::shared::utils::next_unique_local(
+            "_ref",
+            &mut self.ref_index,
+            &self.bindings,
+        )
     }
 
     pub(crate) fn capture_this_expression(&mut self, span: Span) -> Expression<'a> {
@@ -1519,7 +1540,11 @@ impl<'a, 'source> AstUniversalTransform<'a, 'source> {
             name
         } else {
             let name = if let Some(dom) = &mut self.dynamic_dom {
-                crate::solidjs_compiler::shared::utils::next_unique_local("_self", &mut dom.this_index, &dom.bindings)
+                crate::solidjs_compiler::shared::utils::next_unique_local(
+                    "_self",
+                    &mut dom.this_index,
+                    &dom.bindings,
+                )
             } else {
                 crate::solidjs_compiler::shared::utils::next_unique_local(
                     "_self",
@@ -1575,7 +1600,10 @@ impl<'a, 'source> AstUniversalTransform<'a, 'source> {
         }
     }
 
-    pub(crate) fn enter_binding_scope(&mut self, kind: crate::solidjs_compiler::shared::bindings::BindingScopeKind) {
+    pub(crate) fn enter_binding_scope(
+        &mut self,
+        kind: crate::solidjs_compiler::shared::bindings::BindingScopeKind,
+    ) {
         self.bindings.enter_scope(kind);
         if let Some(dom) = &mut self.dynamic_dom {
             dom.bindings.enter_scope(kind);
@@ -1591,7 +1619,9 @@ impl<'a, 'source> AstUniversalTransform<'a, 'source> {
 
     pub(crate) fn process_statements(&mut self, statements: &mut ArenaVec<'a, Statement<'a>>) {
         self.statement_depth += 1;
-        self.enter_binding_scope(crate::solidjs_compiler::shared::bindings::BindingScopeKind::Block);
+        self.enter_binding_scope(
+            crate::solidjs_compiler::shared::bindings::BindingScopeKind::Block,
+        );
         let mut body = ArenaVec::new_in(&self.allocator);
         for mut statement in statements.drain(..) {
             if self.error.is_some() {
@@ -1657,7 +1687,9 @@ impl<'a, 'source> AstUniversalTransform<'a, 'source> {
         let (declaration, exported) = match statement {
             Statement::VariableDeclaration(declaration) => (declaration, false),
             Statement::ExportDeclaration(export) => match &mut export.declaration {
-                solid_oxc_ast::ast::Declaration::VariableDeclaration(declaration) => (declaration, true),
+                solid_oxc_ast::ast::Declaration::VariableDeclaration(declaration) => {
+                    (declaration, true)
+                }
                 _ => return None,
             },
             _ => return None,
@@ -1741,7 +1773,10 @@ impl<'a, 'source> AstUniversalTransform<'a, 'source> {
             expression,
             Expression::JSXElement(_) | Expression::JSXFragment(_)
         ) {
-            crate::solidjs_compiler::shared::transform::replace_this_in_jsx_root(self, &mut expression);
+            crate::solidjs_compiler::shared::transform::replace_this_in_jsx_root(
+                self,
+                &mut expression,
+            );
         }
         match expression {
             Expression::JSXElement(element) => {
@@ -1759,11 +1794,12 @@ impl<'a, 'source> AstUniversalTransform<'a, 'source> {
                 }
                 match lowered {
                     Ok((replacement, setup)) => {
-                        let replacement = crate::solidjs_compiler::shared::transform::finalize_root_capture(
-                            self,
-                            element.span,
-                            replacement,
-                        );
+                        let replacement =
+                            crate::solidjs_compiler::shared::transform::finalize_root_capture(
+                                self,
+                                element.span,
+                                replacement,
+                            );
                         (replacement, Some(setup))
                     }
                     Err(error) => {
@@ -1783,11 +1819,12 @@ impl<'a, 'source> AstUniversalTransform<'a, 'source> {
                 }
                 match lowered {
                     Ok(replacement) => {
-                        let replacement = crate::solidjs_compiler::shared::transform::finalize_root_capture(
-                            self,
-                            fragment.span,
-                            replacement,
-                        );
+                        let replacement =
+                            crate::solidjs_compiler::shared::transform::finalize_root_capture(
+                                self,
+                                fragment.span,
+                                replacement,
+                            );
                         (replacement, Some(std::vec::Vec::new()))
                     }
                     Err(error) => {
@@ -1846,7 +1883,11 @@ impl<'a> ConditionBuilder<'a> for AstUniversalTransform<'a, '_> {
         if let Some(dom) = &mut self.dynamic_dom {
             return dom.next_condition_id();
         }
-        crate::solidjs_compiler::shared::utils::next_unique_local("_c", &mut self.condition_index, &self.bindings)
+        crate::solidjs_compiler::shared::utils::next_unique_local(
+            "_c",
+            &mut self.condition_index,
+            &self.bindings,
+        )
     }
 
     fn classify(&self) -> Classify<'_> {
@@ -1865,7 +1906,9 @@ impl<'a> crate::solidjs_compiler::shared::component_children::ComponentChildLowe
     }
 }
 
-impl<'a> crate::solidjs_compiler::shared::mode_lower::ModeLower<'a> for AstUniversalTransform<'a, '_> {
+impl<'a> crate::solidjs_compiler::shared::mode_lower::ModeLower<'a>
+    for AstUniversalTransform<'a, '_>
+{
     fn source(&self) -> &str {
         self.source
     }
@@ -1884,7 +1927,9 @@ impl<'a> crate::solidjs_compiler::shared::mode_lower::ModeLower<'a> for AstUnive
     }
 }
 
-impl<'a> crate::solidjs_compiler::shared::component::ComponentLower<'a> for AstUniversalTransform<'a, '_> {
+impl<'a> crate::solidjs_compiler::shared::component::ComponentLower<'a>
+    for AstUniversalTransform<'a, '_>
+{
     fn mark_create_component(&mut self) {
         self.uses_create_component = true;
     }

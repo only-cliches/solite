@@ -17,8 +17,12 @@ use crate::solidjs_compiler::shared::ast::{
 use crate::solidjs_compiler::shared::ast_builder::AstBuilder;
 use crate::solidjs_compiler::shared::attr_plan::{AttrPlan, AttrPlanner, PlanValue};
 use crate::solidjs_compiler::shared::bindings::BindingTable;
-use crate::solidjs_compiler::shared::classify::{Classify, jsx_text_is_filtered, significant_children};
-use crate::solidjs_compiler::shared::component_callee::{ComponentCalleeContext, component_callee_expression};
+use crate::solidjs_compiler::shared::classify::{
+    Classify, jsx_text_is_filtered, significant_children,
+};
+use crate::solidjs_compiler::shared::component_callee::{
+    ComponentCalleeContext, component_callee_expression,
+};
 use crate::solidjs_compiler::shared::component_children::coverage_pragma_span_for;
 use crate::solidjs_compiler::shared::component_props::{
     ComponentPropContext, component_property, component_props_expression,
@@ -90,7 +94,8 @@ pub(crate) struct AstSsrTransform<'a, 'source> {
     uses_ssr_link_claim: bool,
     pub(crate) pending_this_capture: Option<String>,
     pub(crate) current_this_capture: Option<String>,
-    pub(crate) function_parent_stack: std::vec::Vec<crate::solidjs_compiler::shared::transform::FunctionParentKind>,
+    pub(crate) function_parent_stack:
+        std::vec::Vec<crate::solidjs_compiler::shared::transform::FunctionParentKind>,
     pub(crate) next_function_class_method: bool,
     pub(crate) lowered_function_bodies: std::collections::HashSet<usize>,
     this_index: usize,
@@ -730,8 +735,10 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
         {
             return name.clone();
         }
-        let name =
-            crate::solidjs_compiler::shared::utils::next_unique_template_id(&mut self.template_index, &self.bindings);
+        let name = crate::solidjs_compiler::shared::utils::next_unique_template_id(
+            &mut self.template_index,
+            &self.bindings,
+        );
         self.templates.push((parts.into_owned(), name.clone()));
         name
     }
@@ -743,8 +750,11 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
         if let Some((_, name)) = self.skips.iter().find(|(existing, _)| existing == keys) {
             return name.clone();
         }
-        let name =
-            crate::solidjs_compiler::shared::utils::next_unique_local("_sk", &mut self.skip_index, &self.bindings);
+        let name = crate::solidjs_compiler::shared::utils::next_unique_local(
+            "_sk",
+            &mut self.skip_index,
+            &self.bindings,
+        );
         self.skips.push((keys.to_vec(), name.clone()));
         name
     }
@@ -782,7 +792,11 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
     }
 
     fn next_link_value_id(&mut self) -> String {
-        crate::solidjs_compiler::shared::utils::next_unique_local("_lv", &mut self.link_value_index, &self.bindings)
+        crate::solidjs_compiler::shared::utils::next_unique_local(
+            "_lv",
+            &mut self.link_value_index,
+            &self.bindings,
+        )
     }
 
     /// `k => k === "a" || k === "b"` over the baked keys.
@@ -802,7 +816,8 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
                 solid_oxc_ast::ast::BinaryOperator::StrictEquality,
                 ast.expression_string_literal(SPAN, ast.str(key), None),
             );
-            test = ast.expression_logical(SPAN, test, solid_oxc_ast::ast::LogicalOperator::Or, right);
+            test =
+                ast.expression_logical(SPAN, test, solid_oxc_ast::ast::LogicalOperator::Or, right);
         }
         let param = ast.formal_parameter(
             SPAN,
@@ -832,20 +847,35 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
     /// Babel's `getStaticExpression` (`path.evaluate()`): resolves constant
     /// string/number bindings collected while walking statements.
     fn static_jsx_expression_value(&self, expression: &JSXExpression<'_>) -> Option<String> {
-        crate::solidjs_compiler::shared::utils::static_jsx_expression(expression, Some(&self.bindings))
-            .map(crate::solidjs_compiler::shared::utils::StaticValue::into_template_value)
+        crate::solidjs_compiler::shared::utils::static_jsx_expression(
+            expression,
+            Some(&self.bindings),
+        )
+        .map(crate::solidjs_compiler::shared::utils::StaticValue::into_template_value)
     }
 
     fn next_value_id(&mut self) -> String {
-        crate::solidjs_compiler::shared::utils::next_unique_local("_v", &mut self.value_index, &self.bindings)
+        crate::solidjs_compiler::shared::utils::next_unique_local(
+            "_v",
+            &mut self.value_index,
+            &self.bindings,
+        )
     }
 
     fn next_ref_id(&mut self) -> String {
-        crate::solidjs_compiler::shared::utils::next_unique_local("_ref", &mut self.ref_index, &self.bindings)
+        crate::solidjs_compiler::shared::utils::next_unique_local(
+            "_ref",
+            &mut self.ref_index,
+            &self.bindings,
+        )
     }
 
     fn next_group_id(&mut self) -> String {
-        crate::solidjs_compiler::shared::utils::next_unique_local("_g", &mut self.group_index, &self.bindings)
+        crate::solidjs_compiler::shared::utils::next_unique_local(
+            "_g",
+            &mut self.group_index,
+            &self.bindings,
+        )
     }
 
     /// Babel's `hoistExpression`: every dynamic hole gets a `_v$N` temp for
@@ -923,9 +953,12 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
             // Like the DOM compile, a template rooted at an SVG/MathML element
             // (`<g>`, `<image>`, …) is parsed under its owner tag: it renders
             // inside an `<svg>`/`<math>` of an enclosing template (#4241).
-            if let Some(wrapper) = element_name(&element.opening_element.name)
-                .ok()
-                .and_then(|tag_name| crate::solidjs_compiler::dom::element::xml_wrapper_tag(element, &tag_name))
+            if let Some(wrapper) =
+                element_name(&element.opening_element.name)
+                    .ok()
+                    .and_then(|tag_name| {
+                        crate::solidjs_compiler::dom::element::xml_wrapper_tag(element, &tag_name)
+                    })
             {
                 html = format!("<{wrapper}>{html}</{wrapper}>");
             }
@@ -934,7 +967,10 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
                 .then(|| crate::solidjs_compiler::shared::validate::is_invalid_markup(&html))
                 .flatten()
             {
-                let (line, column) = crate::solidjs_compiler::dom::template::line_and_column(self.source, span.start);
+                let (line, column) = crate::solidjs_compiler::dom::template::line_and_column(
+                    self.source,
+                    span.start,
+                );
                 return Err(Error::transform(format!(
                     "The HTML provided is malformed and will yield unexpected output when evaluated by a browser. ({line}:{column})\n\
                      User HTML:\n {}\n\
@@ -1282,13 +1318,15 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
                         );
                     }
                     Err(value) if !setup.is_empty() => {
-                        running_props.push(crate::solidjs_compiler::shared::ast::object_getter_property_with_setup(
-                            self.allocator,
-                            attr.span,
-                            &name,
-                            setup,
-                            value,
-                        ));
+                        running_props.push(
+                            crate::solidjs_compiler::shared::ast::object_getter_property_with_setup(
+                                self.allocator,
+                                attr.span,
+                                &name,
+                                setup,
+                                value,
+                            ),
+                        );
                     }
                     Err(value) => {
                         running_props.push(component_property(self, attr.span, &name, value, true));
@@ -1314,12 +1352,14 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
                 // otherwise `return value`.
                 let statements =
                     component_children_getter_statements(self.allocator, element.span, children);
-                running_props.push(crate::solidjs_compiler::shared::ast::object_getter_property_with_statements(
-                    self.allocator,
-                    coverage_pragma_span.unwrap_or(element.span),
-                    "children",
-                    statements,
-                ));
+                running_props.push(
+                    crate::solidjs_compiler::shared::ast::object_getter_property_with_statements(
+                        self.allocator,
+                        coverage_pragma_span.unwrap_or(element.span),
+                        "children",
+                        statements,
+                    ),
+                );
             } else {
                 running_props.push(object_property(
                     self.allocator,
@@ -1542,8 +1582,10 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
                     // so the getter returns it as-is instead of unwrapping
                     // the memo.
                     let span = child.value.span();
-                    let (value, setup) =
-                        crate::solidjs_compiler::shared::ast::split_zero_arg_iife(self.allocator, child.value);
+                    let (value, setup) = crate::solidjs_compiler::shared::ast::split_zero_arg_iife(
+                        self.allocator,
+                        child.value,
+                    );
                     let mut statements = self.ast().vec();
                     statements.extend(setup);
                     statements.push(self.ast().statement_return(span, Some(value)));
@@ -1603,7 +1645,11 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
         top_level: bool,
     ) -> Result<Expression<'a>> {
         let tag_name = element_name(&element.opening_element.name)?;
-        crate::solidjs_compiler::shared::removed::check_removed_attributes(self.source, element, &tag_name)?;
+        crate::solidjs_compiler::shared::removed::check_removed_attributes(
+            self.source,
+            element,
+            &tag_name,
+        )?;
         self.uses_ssr_element = true;
         let do_not_escape = (tag_name == "script" || tag_name == "style")
             && !self.foreign_raw_text_spans.contains(&element.span);
@@ -1975,11 +2021,14 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
                         if text.is_empty() {
                             continue;
                         }
-                        let local = if crate::solidjs_compiler::shared::utils::raw_text_close(tag_name).is_some() {
-                            self.register_raw_template(std::slice::from_ref(&text))
-                        } else {
-                            self.register_template(std::slice::from_ref(&text))
-                        };
+                        let local =
+                            if crate::solidjs_compiler::shared::utils::raw_text_close(tag_name)
+                                .is_some()
+                            {
+                                self.register_raw_template(std::slice::from_ref(&text))
+                            } else {
+                                self.register_template(std::slice::from_ref(&text))
+                            };
                         self.uses_ssr = true;
                         nodes.push(self.ssr_call(container.span, &local, 1, std::vec::Vec::new()));
                         continue;
@@ -2053,11 +2102,9 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
                 } else {
                     self.ast().expression_array(
                         element.span,
-                        self.ast().vec_from_iter(
-                            nodes
-                                .into_iter()
-                                .map(crate::solidjs_compiler::shared::array::expression_to_array_element),
-                        ),
+                        self.ast().vec_from_iter(nodes.into_iter().map(
+                            crate::solidjs_compiler::shared::array::expression_to_array_element,
+                        )),
                     )
                 };
                 // A spread select's children render under its bound value's
@@ -2107,7 +2154,11 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
         top_level: bool,
     ) -> Result<SsrTemplate<'a>> {
         let tag_name = element_name(&element.opening_element.name)?;
-        crate::solidjs_compiler::shared::removed::check_removed_attributes(self.source, element, &tag_name)?;
+        crate::solidjs_compiler::shared::removed::check_removed_attributes(
+            self.source,
+            element,
+            &tag_name,
+        )?;
         // A bound `<select value>` (#3013, #4891): the value is read once,
         // ahead of the children, into `ssrSelect`'s state on a transparent
         // owner; the select writes no value attribute (HTML has none) and
@@ -2619,7 +2670,8 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
                 )
             } else {
                 let key =
-                    crate::solidjs_compiler::shared::attr_plan::static_style_key(&property.key).unwrap_or_default();
+                    crate::solidjs_compiler::shared::attr_plan::static_style_key(&property.key)
+                        .unwrap_or_default();
                 let name = format!("{}:", escape_html_attribute(&key));
                 self.ast()
                     .expression_string_literal(span, self.ast().str(&name), None)
@@ -3581,7 +3633,10 @@ impl<'a, 'source> AstSsrTransform<'a, 'source> {
 
     /// Escape static template-literal quasis in attribute position so
     /// `url("${x}")` cannot leave a raw `"` inside style="..." / attr="...".
-    fn escape_template_quasis_for_attr(&self, template: &mut solid_oxc_ast::ast::TemplateLiteral<'a>) {
+    fn escape_template_quasis_for_attr(
+        &self,
+        template: &mut solid_oxc_ast::ast::TemplateLiteral<'a>,
+    ) {
         let specs: std::vec::Vec<Option<(String, String)>> = template
             .quasis
             .iter()
@@ -3841,7 +3896,9 @@ fn component_children_getter_statements<'a>(
             match first {
                 Argument::ArrowFunctionExpression(arrow) => {
                     let arrow = arrow.unbox();
-                    crate::solidjs_compiler::shared::ast::arrow_body_statements(allocator, span, arrow.body)
+                    crate::solidjs_compiler::shared::ast::arrow_body_statements(
+                        allocator, span, arrow.body,
+                    )
                 }
                 Argument::FunctionExpression(function) => match function.unbox().body {
                     Some(body) => function_body_statements(allocator, span, false, body),
@@ -4008,7 +4065,9 @@ impl<'a> AstSsrTransform<'a, '_> {
                 && !self.deferring
                 && matches!(
                     self.function_parent_stack.last(),
-                    Some(crate::solidjs_compiler::shared::transform::FunctionParentKind::ClassMethod)
+                    Some(
+                        crate::solidjs_compiler::shared::transform::FunctionParentKind::ClassMethod
+                    )
                 )
                 && let Some(capture) = self.take_this_capture_statement(statement.span())
             {
@@ -4049,7 +4108,9 @@ impl<'a> AstSsrTransform<'a, '_> {
         if self.jsx_root_span.is_none() {
             let was_deferring = self.deferring;
             self.deferring = true;
-            crate::solidjs_compiler::shared::transform::lower_deferred_jsx_statements(self, &mut body);
+            crate::solidjs_compiler::shared::transform::lower_deferred_jsx_statements(
+                self, &mut body,
+            );
             self.deferring = was_deferring;
         }
         self.bindings.exit_scope();
@@ -4078,8 +4139,9 @@ impl<'a> AstSsrTransform<'a, '_> {
                 // hoists (Babel's `scope.push` targets the arrow).
                 self.function_parent_stack
                     .push(crate::solidjs_compiler::shared::transform::FunctionParentKind::Arrow);
-                self.bindings
-                    .enter_scope(crate::solidjs_compiler::shared::bindings::BindingScopeKind::Function);
+                self.bindings.enter_scope(
+                    crate::solidjs_compiler::shared::bindings::BindingScopeKind::Function,
+                );
                 self.bindings.declare_function_params(&arrow.params);
                 self.push_var_scope(VarScopeKind::Collector);
                 self.visit_expression(&mut expression);
@@ -4145,7 +4207,11 @@ impl<'a> ConditionBuilder<'a> for AstSsrTransform<'a, '_> {
     }
 
     fn next_condition_id(&mut self) -> String {
-        crate::solidjs_compiler::shared::utils::next_unique_local("_c", &mut self.condition_index, &self.bindings)
+        crate::solidjs_compiler::shared::utils::next_unique_local(
+            "_c",
+            &mut self.condition_index,
+            &self.bindings,
+        )
     }
 
     fn classify(&self) -> Classify<'_> {
@@ -4640,7 +4706,8 @@ fn record_statement_jsx_spans(statement: &Statement<'_>, spans: &mut std::vec::V
             }
         }
         Statement::ExportDeclaration(export) => {
-            if let solid_oxc_ast::ast::Declaration::VariableDeclaration(declaration) = &export.declaration
+            if let solid_oxc_ast::ast::Declaration::VariableDeclaration(declaration) =
+                &export.declaration
             {
                 for declarator in &declaration.declarations {
                     if let Some(span) = declarator.init.as_ref().and_then(jsx_span) {

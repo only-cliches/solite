@@ -18,10 +18,37 @@ func soliteMobileSetDarkMode(_ enabled: UInt8)
 @_silgen_name("solite_mobile_set_text_scale")
 func soliteMobileSetTextScale(_ scaleFactor: Float)
 
+@_cdecl("solite_mobile_install_viewport_reporter")
+public func soliteMobileInstallViewportReporter() {
+    guard
+        let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow),
+        let root = window.rootViewController,
+        !root.children.contains(where: { $0 is SoliteViewportReporter })
+    else {
+        return
+    }
+
+    let reporter = SoliteViewportReporter()
+    root.addChild(reporter)
+    root.view.addSubview(reporter.view)
+    reporter.view.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+        reporter.view.leadingAnchor.constraint(equalTo: root.view.leadingAnchor),
+        reporter.view.trailingAnchor.constraint(equalTo: root.view.trailingAnchor),
+        reporter.view.topAnchor.constraint(equalTo: root.view.topAnchor),
+        reporter.view.bottomAnchor.constraint(equalTo: root.view.bottomAnchor),
+    ])
+    reporter.didMove(toParent: root)
+}
+
 final class SoliteViewportReporter: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(keyboardChanged(_:)),

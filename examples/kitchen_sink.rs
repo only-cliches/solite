@@ -38,6 +38,7 @@ struct RenderTargetData {
 }
 
 struct App {
+    redraw_proxy: winit::event_loop::EventLoopProxy<()>,
     window: Option<Arc<Window>>,
     gpu: Option<Gpu>,
     project: Option<DemoProject>,
@@ -121,6 +122,15 @@ impl App {
             })
     }
 
+    fn connect_redraws(&self, scene: &Scene<RenderTargetData>) {
+        for surface in scene.surfaces() {
+            let proxy = self.redraw_proxy.clone();
+            surface.instance.set_redraw_callback(move || {
+                let _ = proxy.send_event(());
+            });
+        }
+    }
+
     fn maybe_rebuild(&mut self) -> bool {
         let Some(watch) = self.watch.as_ref() else {
             return false;
@@ -150,6 +160,7 @@ impl App {
                     &project.birds_bytes,
                 ) {
                     Ok(mut scene) => {
+                        self.connect_redraws(&scene);
                         for surface in scene.surfaces_mut() {
                             let _ = surface.instance.tick();
                         }
@@ -206,7 +217,13 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<()> for App {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let attrs = Window::default_attributes()
             .with_title(format!("{PROJECT_NAME} demo"))
@@ -251,6 +268,8 @@ impl ApplicationHandler for App {
         for surface in scene.surfaces_mut() {
             let _ = surface.instance.tick();
         }
+
+        self.connect_redraws(&scene);
 
         let watch = match project.source.watch() {
             Ok(watch) => watch,
@@ -365,7 +384,7 @@ impl ApplicationHandler for App {
                             match capture_texture_to_png(
                                 &gpu.device,
                                 &gpu.queue,
-                                surface.instance.texture(),
+                                &surface.instance.texture(),
                                 &destination,
                             ) {
                                 Ok(()) => {
@@ -571,8 +590,11 @@ fn mount_targets(
 }
 
 fn main() {
-    let event_loop = EventLoop::new().expect("event loop");
+    let event_loop = EventLoop::<()>::with_user_event()
+        .build()
+        .expect("event loop");
     let mut app = App {
+        redraw_proxy: event_loop.create_proxy(),
         window: None,
         gpu: None,
         project: None,

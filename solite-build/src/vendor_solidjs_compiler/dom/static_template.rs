@@ -23,7 +23,10 @@ pub(crate) fn lower_static_native_template<'a>(
     // subtree — the emitted claimElement call needs an element reference, so
     // they take the dynamic-child path. Descendants are covered by recursion
     // (a child returning None propagates None up).
-    if crate::solidjs_compiler::dom::element::is_claim_target(&tag_name, &element.opening_element.attributes) {
+    if crate::solidjs_compiler::dom::element::is_claim_target(
+        &tag_name,
+        &element.opening_element.attributes,
+    ) {
         return Ok(None);
     }
     // Owner context is a runtime assignment. Custom elements, customized

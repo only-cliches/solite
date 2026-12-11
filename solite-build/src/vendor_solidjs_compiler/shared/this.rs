@@ -32,6 +32,10 @@ impl<'a> AstDomTransform<'a, '_> {
     }
 
     fn next_this_id(&mut self) -> String {
-        crate::solidjs_compiler::shared::utils::next_unique_local("_self", &mut self.this_index, &self.bindings)
+        crate::solidjs_compiler::shared::utils::next_unique_local(
+            "_self",
+            &mut self.this_index,
+            &self.bindings,
+        )
     }
 }

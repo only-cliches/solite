@@ -462,8 +462,13 @@ impl JsContext {
             mount
                 .call::<_, ()>((component, container_id))
                 .map_err(|err| {
+                    let caught = ctx.catch();
+                    let detail = caught
+                        .as_exception()
+                        .and_then(|exception| exception.message())
+                        .unwrap_or_else(|| format!("{caught:?}"));
                     JsContextError::MountError(format!(
-                        "failed to mount default export from '{module_path}': {err}",
+                        "failed to mount default export from '{module_path}': {err} [caught: {detail}]",
                     ))
                 })?;
 

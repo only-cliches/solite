@@ -295,17 +295,19 @@ impl<'a> AstDomTransform<'a, '_> {
         // (`validation_markup` in ssr/template.rs).
         if self.validate {
             for template in &self.template_state.templates {
-                if let Some(result) =
-                    crate::solidjs_compiler::shared::validate::is_invalid_markup(&template.closed_html)
-                {
+                if let Some(result) = crate::solidjs_compiler::shared::validate::is_invalid_markup(
+                    &template.closed_html,
+                ) {
                     let (line, column) = line_and_column(self.source, template.span.start);
-                    return Err(crate::solidjs_compiler::error::CompileError::transform(format!(
-                        "The HTML provided is malformed and will yield unexpected output when evaluated by a browser. ({line}:{column})\n\
+                    return Err(crate::solidjs_compiler::error::CompileError::transform(
+                        format!(
+                            "The HTML provided is malformed and will yield unexpected output when evaluated by a browser. ({line}:{column})\n\
                          User HTML:\n {}\n\
                          Browser HTML:\n {}\n\
                          Original HTML:\n {}",
-                        result.html, result.browser, template.closed_html
-                    )));
+                            result.html, result.browser, template.closed_html
+                        ),
+                    ));
                 }
             }
         }

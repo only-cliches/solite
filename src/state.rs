@@ -61,11 +61,22 @@ impl StateHandle {
     pub fn set(&self, path: &str, value: Value) {
         {
             let mut v = lock(&self.inner.value);
-            let mut current = &mut *v;
-            set_path(&mut current, &parse_path(path), value.clone());
+            let parsed_path = parse_path(path);
+            let mut patches = lock(&self.inner.patches);
+            if get_path(&v, &parsed_path) == Some(&value) {
+                // A JS write can update the snapshot while an older Rust patch waits.
+                let last_related = patches.iter().rev().find(|(pending, _)| {
+                    path_contains(path, pending) || path_contains(pending, path)
+                });
+                if last_related.is_none_or(|(pending, queued)| pending == path && queued == &value)
+                {
+                    return;
+                }
+            }
+            set_path(&mut v, &parsed_path, value.clone());
+            patches.push((path.to_owned(), value));
+            self.inner.dirty.store(true, Ordering::Release);
         }
-        lock(&self.inner.patches).push((path.to_owned(), value));
-        self.inner.dirty.store(true, Ordering::Release);
         if let Some(wake) = &self.inner.wake {
             wake.notify_one();
         }
@@ -73,7 +84,7 @@ impl StateHandle {
 
     /// Read the value at dot-separated `path`.
     pub fn get(&self, path: &str) -> Option<Value> {
-        get_path(lock(&self.inner.value).deref(), &parse_path(path))
+        get_path(lock(&self.inner.value).deref(), &parse_path(path)).cloned()
     }
 
     /// Snapshot the full state tree.
@@ -86,7 +97,8 @@ impl StateHandle {
         if !self.inner.dirty.load(Ordering::Acquire) {
             return Vec::new();
         }
-        let patches = std::mem::take(&mut *lock(&self.inner.patches));
+        let mut pending = lock(&self.inner.patches);
+        let patches = std::mem::take(&mut *pending);
         self.inner.dirty.store(false, Ordering::Release);
         patches
     }
@@ -96,6 +108,14 @@ impl StateHandle {
         let mut v = lock(&self.inner.value);
         set_path(&mut v, &parse_path(path), value);
     }
+}
+
+fn path_contains(parent: &str, path: &str) -> bool {
+    parent.is_empty()
+        || path == parent
+        || path
+            .strip_prefix(parent)
+            .is_some_and(|suffix| suffix.starts_with('.'))
 }
 
 fn parse_path(path: &str) -> Vec<PathSegment> {
@@ -161,10 +181,7 @@ fn set_path(root: &mut Value, path: &[PathSegment], value: Value) {
     }
 }
 
-fn get_path(root: &Value, path: &[PathSegment]) -> Option<Value> {
-    if path.is_empty() {
-        return Some(root.clone());
-    }
+fn get_path<'a>(root: &'a Value, path: &[PathSegment]) -> Option<&'a Value> {
     let mut current = root;
     for segment in path {
         current = match segment {
@@ -172,7 +189,7 @@ fn get_path(root: &Value, path: &[PathSegment]) -> Option<Value> {
             PathSegment::Index(index) => current.get(index)?,
         };
     }
-    Some(current.clone())
+    Some(current)
 }
 
 impl PathSegment {
@@ -233,6 +250,30 @@ mod tests {
         assert!(
             h.drain_patches().is_empty(),
             "dirty flag should clear after drain"
+        );
+    }
+
+    #[test]
+    fn state_set_skips_equal_values() {
+        let h = StateHandle::new(json!({"a": 1}));
+
+        h.set("a", json!(1));
+        assert!(h.drain_patches().is_empty());
+
+        h.set("a", json!(2));
+        h.set("a", json!(2));
+        assert_eq!(h.drain_patches(), vec![("a".to_owned(), json!(2))]);
+    }
+
+    #[test]
+    fn state_set_keeps_equal_value_when_an_older_patch_would_override_it() {
+        let h = StateHandle::new(json!({"a": {"b": 1}}));
+        h.set("a", json!({"b": 2}));
+        h.mirror_js_write("a.b", json!(3));
+        h.set("a.b", json!(3));
+        assert_eq!(
+            h.drain_patches().last(),
+            Some(&("a.b".to_owned(), json!(3)))
         );
     }
 

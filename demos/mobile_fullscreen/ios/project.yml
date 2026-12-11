@@ -1,0 +1,51 @@
+name: SoliteMobileDemo
+options:
+  bundleIdPrefix: dev.solite
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: dev.solite.mobile-fullscreen-demo
+    PRODUCT_NAME: SoliteMobileDemo
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    GENERATE_INFOPLIST_FILE: NO
+    INFOPLIST_FILE: Info.plist
+    CODE_SIGNING_ALLOWED: NO
+    LIBRARY_SEARCH_PATHS:
+      - "$(inherited)"
+      - "$(PROJECT_DIR)/../target/aarch64-apple-ios-sim/release"
+    OTHER_LDFLAGS:
+      - "$(inherited)"
+      - "-force_load"
+      - "$(PROJECT_DIR)/../target/aarch64-apple-ios-sim/release/libsolite_mobile_fullscreen_demo.a"
+      - "-framework UIKit"
+      - "-framework Foundation"
+      - "-framework Metal"
+      - "-framework QuartzCore"
+      - "-framework CoreGraphics"
+      - "-framework CoreText"
+      - "-framework CoreVideo"
+      - "-framework IOSurface"
+      - "-framework GameController"
+      - "-framework Security"
+      - "-lz"
+      - "-lc++"
+targets:
+  SoliteMobileDemo:
+    type: application
+    platform: iOS
+    sources:
+      - path: main.m
+      - path: SoliteMobileDemoHost.swift
+    preBuildScripts:
+      - name: Build Rust demo for iOS Simulator
+        script: |
+          cd "${SRCROOT}/.."
+          cargo build --manifest-path Cargo.toml --target aarch64-apple-ios-sim --release
+    settings:
+      base:
+        SUPPORTED_PLATFORMS: "iphonesimulator"
+        ARCHS: "arm64"
+        VALID_ARCHS: "arm64"

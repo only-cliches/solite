@@ -29,9 +29,10 @@ use bevy::{
 };
 use tokio::sync::mpsc;
 
+use crate::instance::InstanceCore as Instance;
 use crate::{
-    Event, Instance, InstanceConfig, KeyboardEvent, MouseButton, MouseEvent, StateHandle,
-    TouchEvent, TouchPhase, VirtualSourceFile,
+    Event, InstanceConfig, KeyboardEvent, MouseButton, MouseEvent, StateHandle, TouchEvent,
+    TouchPhase, VirtualSourceFile,
     gpu::{BlitColorSpace, BlitContext, BlitDraw},
 };
 

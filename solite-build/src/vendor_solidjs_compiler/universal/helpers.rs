@@ -23,7 +23,11 @@ impl<'a> AstUniversalTransform<'a, '_> {
         if let Some(dom) = &mut self.dynamic_dom {
             return dom.next_element_id();
         }
-        crate::solidjs_compiler::shared::utils::next_unique_local("_el", &mut self.element_index, &self.bindings)
+        crate::solidjs_compiler::shared::utils::next_unique_local(
+            "_el",
+            &mut self.element_index,
+            &self.bindings,
+        )
     }
 
     pub(super) fn variable_statement(

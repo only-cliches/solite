@@ -19,7 +19,8 @@
     width: 188px;
     height: 9px;
     border-radius: 999px;
-    background: rgba(120, 220, 200, 0.10);
+    background: rgba(120, 220, 200, 0.20);
+    box-shadow: inset 0 0 0 1px rgba(145, 235, 215, 0.20);
     overflow: hidden;
 }
 

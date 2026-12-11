@@ -17,8 +17,8 @@ use crate::renderer::Painter;
 use crate::viewport::ViewportEnvironment;
 
 use super::{
-    Event, FileWatch, Instance, InstanceConfig, InstanceError, RegisterFontError,
-    RegisterImageError, StylesheetId,
+    Event, FileWatch, InstanceConfig, InstanceError, RegisterFontError, RegisterImageError,
+    StylesheetId,
 };
 #[cfg(feature = "jsx-compiler")]
 use solite_build as compiler;
@@ -49,6 +49,21 @@ fn create_render_targets(
     width: u32,
     height: u32,
 ) -> RenderTargets {
+    let (texture, texture_view) = create_output_texture(device, width, height);
+    let painter = Painter::new(Arc::clone(device), Arc::clone(queue), width, height);
+
+    RenderTargets {
+        painter,
+        texture,
+        texture_view,
+    }
+}
+
+pub(super) fn create_output_texture(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("solite"),
         size: wgpu::Extent3d {
@@ -70,16 +85,11 @@ fn create_render_targets(
         view_formats: &[],
     });
     let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let painter = Painter::new(Arc::clone(device), Arc::clone(queue), width, height);
-
-    RenderTargets {
-        painter,
-        texture,
-        texture_view,
-    }
+    (texture, texture_view)
 }
 
-impl Instance {
+#[allow(dead_code)] // The public constructors are provided by the worker-backed handle.
+impl super::InstanceCore {
     /// Create a new instance.
     ///
     /// `component_source` is evaluated as an ES module. Bridge globals
@@ -174,15 +184,15 @@ impl Instance {
         let render_targets = create_render_targets(&device, &queue, phys_w, phys_h);
 
         let instance = Self {
-            width,
-            height,
-            scale_factor,
+            width: viewport_environment.logical_width,
+            height: viewport_environment.logical_height,
+            scale_factor: viewport_environment.scale_factor,
             viewport: viewport_environment,
             device,
             doc,
             js,
             painter: render_targets.painter,
-            texture: render_targets.texture,
+            texture: Arc::new(render_targets.texture),
             texture_view: render_targets.texture_view,
             state,
             synced: Default::default(),
@@ -194,6 +204,7 @@ impl Instance {
             active_node_id: None,
             focused_node_id: None,
             needs_paint: true, // first frame always paints
+            animation_origin: std::time::Instant::now(),
             wake,
             stylesheets,
             next_stylesheet_id,
@@ -247,7 +258,7 @@ impl Instance {
     /// and mounts the first match.
     ///
     /// Returns the instance and a channel receiver for JS-emitted events.
-    fn new_from_file_inner(
+    pub(super) fn new_from_file_inner(
         config: InstanceConfig,
         component_path: &Path,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Event>), InstanceError> {
@@ -362,15 +373,15 @@ impl Instance {
         let render_targets = create_render_targets(&device, &queue, phys_w, phys_h);
 
         let instance = Self {
-            width,
-            height,
-            scale_factor,
+            width: viewport_environment.logical_width,
+            height: viewport_environment.logical_height,
+            scale_factor: viewport_environment.scale_factor,
             viewport: viewport_environment,
             device,
             doc,
             js,
             painter: render_targets.painter,
-            texture: render_targets.texture,
+            texture: Arc::new(render_targets.texture),
             texture_view: render_targets.texture_view,
             state,
             synced: Default::default(),
@@ -382,6 +393,7 @@ impl Instance {
             active_node_id: None,
             focused_node_id: None,
             needs_paint: true, // first frame always paints
+            animation_origin: std::time::Instant::now(),
             wake,
             stylesheets,
             next_stylesheet_id,
@@ -565,15 +577,15 @@ impl Instance {
         let render_targets = create_render_targets(&device, &queue, phys_w, phys_h);
 
         let instance = Self {
-            width,
-            height,
-            scale_factor,
+            width: viewport_environment.logical_width,
+            height: viewport_environment.logical_height,
+            scale_factor: viewport_environment.scale_factor,
             viewport: viewport_environment,
             device,
             doc,
             js,
             painter: render_targets.painter,
-            texture: render_targets.texture,
+            texture: Arc::new(render_targets.texture),
             texture_view: render_targets.texture_view,
             state,
             synced: Default::default(),
@@ -585,6 +597,7 @@ impl Instance {
             active_node_id: None,
             focused_node_id: None,
             needs_paint: true, // first frame always paints
+            animation_origin: std::time::Instant::now(),
             wake,
             stylesheets,
             next_stylesheet_id,

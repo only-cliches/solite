@@ -64,7 +64,8 @@ pub(crate) struct AstDomTransform<'a, 'source> {
     pub(crate) bindings: BindingTable,
     pub(crate) pending_this_capture: Option<String>,
     pub(crate) current_this_capture: Option<String>,
-    pub(crate) function_parent_stack: std::vec::Vec<crate::solidjs_compiler::shared::transform::FunctionParentKind>,
+    pub(crate) function_parent_stack:
+        std::vec::Vec<crate::solidjs_compiler::shared::transform::FunctionParentKind>,
     pub(crate) next_function_class_method: bool,
     pub(crate) lowered_function_bodies: std::collections::HashSet<usize>,
     pub(crate) statement_depth: usize,
@@ -136,9 +137,9 @@ impl<'a, 'source> AstDomTransform<'a, 'source> {
     /// (`src/App.tsx:12:5`), or `None` when the kind is off or the module
     /// has no filename.
     pub(crate) fn source_location(&self, offset: u32) -> Option<String> {
-        self.location_base
-            .as_deref()
-            .map(|base| crate::solidjs_compiler::shared::location::source_location(base, self.source, offset))
+        self.location_base.as_deref().map(|base| {
+            crate::solidjs_compiler::shared::location::source_location(base, self.source, offset)
+        })
     }
 
     /// Local for the configured effect wrapper (Babel's `_$${name}` hint).
@@ -232,7 +233,11 @@ impl<'a, 'source> AstDomTransform<'a, 'source> {
         element: &JSXElement<'a>,
         tag_name: &str,
     ) -> Result<()> {
-        crate::solidjs_compiler::shared::removed::check_removed_attributes(self.source, element, tag_name)?;
+        crate::solidjs_compiler::shared::removed::check_removed_attributes(
+            self.source,
+            element,
+            tag_name,
+        )?;
         for child in &element.children {
             let solid_oxc_ast::ast::JSXChild::Element(child) = child else {
                 continue;
@@ -296,11 +301,12 @@ impl<'a, 'source> AstDomTransform<'a, 'source> {
         // children win and the attribute is dropped. With a spread, Babel
         // leaves `children` in the merged props so source-order precedence
         // is preserved by `spread()`.
-        let has_spread = element
-            .opening_element
-            .attributes
-            .iter()
-            .any(|attr| matches!(attr, solid_oxc_ast::ast::JSXAttributeItem::SpreadAttribute(_)));
+        let has_spread = element.opening_element.attributes.iter().any(|attr| {
+            matches!(
+                attr,
+                solid_oxc_ast::ast::JSXAttributeItem::SpreadAttribute(_)
+            )
+        });
         let element: &JSXElement<'a> =
             if !is_void_element(&tag_name) && !has_spread && element.children.is_empty() {
                 if let Some(child) = children_attribute_child(self, element) {
@@ -321,7 +327,8 @@ impl<'a, 'source> AstDomTransform<'a, 'source> {
         let wrapper_tag = self.xml_wrapper_tag(element, &tag_name);
         let skip_xmlns = wrapper_tag.is_some() || tag_name == "svg" || tag_name == "math";
 
-        let mut template = crate::solidjs_compiler::dom::template::TemplateHtml::open_tag(&tag_name);
+        let mut template =
+            crate::solidjs_compiler::dom::template::TemplateHtml::open_tag(&tag_name);
         let mut declarations = std::vec::Vec::new();
         let mut operations = std::vec::Vec::new();
         let mut dynamics = crate::solidjs_compiler::dom::dynamics::DynamicsBatch::default();
@@ -462,7 +469,11 @@ impl<'a, 'source> AstDomTransform<'a, 'source> {
         }
     }
 
-    fn template_call(&mut self, span: solid_oxc_span::Span, template_id: Option<&str>) -> Expression<'a> {
+    fn template_call(
+        &mut self,
+        span: solid_oxc_span::Span,
+        template_id: Option<&str>,
+    ) -> Expression<'a> {
         if self.hydratable {
             self.template_state.uses_get_next_element = true;
             let args = match template_id {
@@ -803,6 +814,10 @@ impl AstDomTransform<'_, '_> {
     /// The shared classification authority over this transform's bindings,
     /// source, and configured static marker.
     pub(crate) fn classify(&self) -> crate::solidjs_compiler::shared::classify::Classify<'_> {
-        crate::solidjs_compiler::shared::classify::Classify::new(&self.bindings, self.source, &self.static_marker)
+        crate::solidjs_compiler::shared::classify::Classify::new(
+            &self.bindings,
+            self.source,
+            &self.static_marker,
+        )
     }
 }
