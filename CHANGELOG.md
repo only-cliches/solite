@@ -14,6 +14,10 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Added
 
+- Edit single-line and multiline text with grapheme-aware selection, wrapping,
+  undo, clipboard services, IME composition and accessibility actions.
+  See [Editing text](EDITING.md) for the demo and platform adapters.
+
 - Route independent mouse, touch and pen input with per-pointer capture,
   cancellation, local coordinates, event propagation and consumption.
 - Query the resolved UI with `hit_test` and validate element handles across updates.

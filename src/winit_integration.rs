@@ -46,20 +46,32 @@
 //!   converted to pixels (with a default 16-px line height).
 //! - `CursorLeft` clears hover state.
 //! - `Resized` resizes the instance.
+//!
+//! Text hosts should call [`WinitBridge::sync_ime_window`] after each forwarded
+//! input event. It enables/disables the platform IME from the focused control,
+//! applies the cursor rectangle in physical pixels, and returns its
+//! [`TextInputPurpose`]. `WindowEvent::Ime` edits are forwarded as
+//! [`TextInputEvent`] with winit's byte-indexed preedit cursor unchanged. While
+//! native IME mode is active, printable `KeyboardInput` text is suppressed so
+//! a commit is not inserted twice; named keys such as arrows and Enter still
+//! reach Solite. Hosts can query [`WinitEventTarget::text_input_state`] to
+//! inspect the current purpose, caret, and surrounding text.
 
-use winit::dpi::PhysicalPosition;
-use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
+use winit::window::{ImePurpose, Window};
 
 #[cfg(feature = "a11y")]
 use crate::TickResult;
-use crate::events::{
-    InputError, InputResult, KeyboardEvent, MouseButton, MouseEvent, TouchEvent, TouchPhase,
-};
 use crate::instance::Instance;
 use crate::scene::Scene;
 use crate::viewport::ViewportEnvironment;
+use crate::{
+    InputError, InputResult, KeyboardEvent, MouseButton, MouseEvent, TextInputEvent,
+    TextInputPurpose, TextInputState, TouchEvent, TouchPhase,
+};
 use web_time::{Duration, Instant};
 
 /// Anything that can absorb mouse + keyboard events from the bridge. Both
@@ -74,6 +86,8 @@ pub trait WinitEventTarget {
     ) -> Result<InputResult, InputError>;
     fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError>;
     fn dispatch_key_up(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError>;
+    fn dispatch_text_input(&mut self, event: TextInputEvent) -> Result<InputResult, InputError>;
+    fn text_input_state(&mut self) -> Result<Option<TextInputState>, InputError>;
     fn cancel_pointers(&mut self) -> Result<InputResult, InputError>;
     /// Forward a single-finger touch event. The default implementation maps
     /// touch onto the mouse pipeline (Started→Down, Moved→Move, Ended
@@ -134,6 +148,12 @@ impl WinitEventTarget for Instance {
     fn dispatch_key_up(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         Instance::dispatch_key_up(self, event)
     }
+    fn dispatch_text_input(&mut self, event: TextInputEvent) -> Result<InputResult, InputError> {
+        Instance::dispatch_text_input(self, event)
+    }
+    fn text_input_state(&mut self) -> Result<Option<TextInputState>, InputError> {
+        Instance::text_input_state(self)
+    }
     fn dispatch_touch(&mut self, event: TouchEvent) -> Result<InputResult, InputError> {
         Instance::dispatch_touch(self, event)
     }
@@ -165,6 +185,12 @@ impl<T> WinitEventTarget for Scene<T> {
     }
     fn dispatch_key_up(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         Scene::dispatch_key_up(self, event)
+    }
+    fn dispatch_text_input(&mut self, event: TextInputEvent) -> Result<InputResult, InputError> {
+        Scene::dispatch_text_input(self, event)
+    }
+    fn text_input_state(&mut self) -> Result<Option<TextInputState>, InputError> {
+        Scene::text_input_state(self)
     }
     fn dispatch_touch(&mut self, event: TouchEvent) -> Result<InputResult, InputError> {
         self.dispatch_pointer(event.into())
@@ -279,6 +305,8 @@ pub struct WinitBridge {
     cursor: (f32, f32),
     cursor_inside: bool,
     focused: bool,
+    ime_active: bool,
+    ime_composing: bool,
     primary_button: WinitPrimaryButton,
     /// Device pixel ratio. Pointer/touch positions and `Resized` sizes arrive
     /// from winit in physical pixels; the bridge divides by this to hand the
@@ -295,10 +323,21 @@ impl Default for WinitBridge {
             cursor: (0.0, 0.0),
             cursor_inside: false,
             focused: false,
+            ime_active: false,
+            ime_composing: false,
             primary_button: WinitPrimaryButton::default(),
             scale: 1.0,
         }
     }
+}
+
+/// Native IME configuration derived from the currently focused text control.
+/// Cursor coordinates and extent are physical window pixels for winit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WinitImeState {
+    pub purpose: TextInputPurpose,
+    pub cursor_position: PhysicalPosition<f64>,
+    pub cursor_size: PhysicalSize<f64>,
 }
 
 /// Outcome of forwarding a single winit event.
@@ -480,6 +519,43 @@ impl WinitBridge {
         self.cursor
     }
 
+    /// Return the focused text control's purpose and native cursor rectangle.
+    /// The rectangle is converted from Solite logical pixels to winit's
+    /// physical window coordinates.
+    pub fn ime_state(
+        &self,
+        target: &mut impl WinitEventTarget,
+    ) -> Result<Option<WinitImeState>, InputError> {
+        Ok(target
+            .text_input_state()?
+            .map(|state| winit_ime_state(self.scale, state)))
+    }
+
+    /// Synchronize the native window's IME permission and candidate cursor.
+    /// Call after forwarding input that can change text focus or caret position.
+    /// `None` disables native IME input until a text field is focused again.
+    pub fn sync_ime_window(
+        &self,
+        window: &Window,
+        target: &mut impl WinitEventTarget,
+    ) -> Result<Option<WinitImeState>, InputError> {
+        let state = if self.focused {
+            self.ime_state(target)?
+        } else {
+            None
+        };
+        window.set_ime_allowed(state.is_some());
+        if let Some(state) = state {
+            window.set_ime_purpose(if state.purpose == TextInputPurpose::Password {
+                ImePurpose::Password
+            } else {
+                ImePurpose::Normal
+            });
+            window.set_ime_cursor_area(state.cursor_position, state.cursor_size);
+        }
+        Ok(state)
+    }
+
     /// Wake an idle winit event loop to sample a held button on macOS.
     pub fn next_pointer_poll_deadline(&self) -> Option<Instant> {
         (cfg!(target_os = "macos")
@@ -508,7 +584,16 @@ impl WinitBridge {
                 if !focused {
                     self.primary_button.reset();
                     self.modifiers = ModifiersState::empty();
-                    WinitForward::from_result(target.cancel_pointers())
+                    let mut result = target.cancel_pointers();
+                    if self.ime_composing {
+                        result = merge_input_results(
+                            result,
+                            target.dispatch_text_input(TextInputEvent::Cancel),
+                        );
+                    }
+                    self.ime_active = false;
+                    self.ime_composing = false;
+                    WinitForward::from_result(result)
                 } else {
                     WinitForward::default()
                 }
@@ -595,6 +680,7 @@ impl WinitBridge {
                 WinitForward::from_result(r)
             }
             WindowEvent::KeyboardInput { event, .. } => self.handle_key_event(target, event),
+            WindowEvent::Ime(event) => self.handle_ime_event(target, event),
             WindowEvent::Touch(touch) => {
                 let (x, y) = self.to_logical_pos(touch.location.x, touch.location.y);
                 self.cursor = (x, y);
@@ -636,7 +722,12 @@ impl WinitBridge {
         target: &mut impl WinitEventTarget,
         event: &KeyEvent,
     ) -> WinitForward {
-        let key = key_to_string(&event.logical_key, event.text.as_deref());
+        let key = key_to_dispatch(
+            &event.logical_key,
+            event.text.as_deref(),
+            self.ime_composing,
+            self.modifiers.control_key() || self.modifiers.super_key(),
+        );
         let code = match &event.physical_key {
             PhysicalKey::Code(code) => format!("{code:?}"),
             _ => String::new(),
@@ -656,6 +747,88 @@ impl WinitBridge {
             ElementState::Released => target.dispatch_key_up(kb_event),
         };
         WinitForward::from_result(r)
+    }
+
+    fn handle_ime_event(
+        &mut self,
+        target: &mut impl WinitEventTarget,
+        event: &Ime,
+    ) -> WinitForward {
+        match event {
+            Ime::Enabled => {
+                self.ime_active = true;
+                WinitForward::default()
+            }
+            Ime::Preedit(text, _) => {
+                self.ime_active = true;
+                self.ime_composing = !text.is_empty();
+                WinitForward::from_result(
+                    target.dispatch_text_input(text_event_from_winit_ime(event).unwrap()),
+                )
+            }
+            Ime::Commit(_) => {
+                self.ime_active = true;
+                self.ime_composing = false;
+                WinitForward::from_result(
+                    target.dispatch_text_input(text_event_from_winit_ime(event).unwrap()),
+                )
+            }
+            Ime::Disabled => {
+                self.ime_active = false;
+                let cancel = std::mem::replace(&mut self.ime_composing, false);
+                if cancel {
+                    WinitForward::from_result(target.dispatch_text_input(TextInputEvent::Cancel))
+                } else {
+                    WinitForward::default()
+                }
+            }
+        }
+    }
+}
+
+fn merge_input_results(
+    first: Result<InputResult, InputError>,
+    second: Result<InputResult, InputError>,
+) -> Result<InputResult, InputError> {
+    match (first, second) {
+        (Ok(a), Ok(b)) => Ok(a.merge(b)),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
+}
+
+fn key_to_dispatch(key: &Key, text: Option<&str>, ime_composing: bool, shortcut: bool) -> String {
+    if ime_composing
+        && !shortcut
+        && (text.is_some() || matches!(key, Key::Character(_) | Key::Dead(_)))
+    {
+        String::new()
+    } else {
+        key_to_string(key, text)
+    }
+}
+
+fn text_event_from_winit_ime(event: &Ime) -> Option<TextInputEvent> {
+    match event {
+        Ime::Preedit(text, cursor) => Some(TextInputEvent::Preedit {
+            text: text.clone(),
+            cursor: *cursor,
+        }),
+        Ime::Commit(text) => Some(TextInputEvent::Commit(text.clone())),
+        Ime::Enabled | Ime::Disabled => None,
+    }
+}
+
+fn winit_ime_state(scale: f64, state: TextInputState) -> WinitImeState {
+    WinitImeState {
+        purpose: state.purpose,
+        cursor_position: PhysicalPosition::new(
+            (state.caret.x as f64 * scale).round(),
+            (state.caret.y as f64 * scale).round(),
+        ),
+        cursor_size: PhysicalSize::new(
+            (state.caret.width as f64 * scale).round().max(1.0),
+            (state.caret.height as f64 * scale).round().max(1.0),
+        ),
     }
 }
 
@@ -870,6 +1043,51 @@ mod tests {
         // variants come through.
         let key = Key::Character(SmolStr::new_inline("a"));
         assert_eq!(key_to_string(&key, Some("A")), "A");
+    }
+
+    #[test]
+    fn ime_text_events_keep_preedit_byte_cursor_and_commit_text() {
+        let preedit = Ime::Preedit("😀".into(), Some((4, 4)));
+        assert_eq!(
+            text_event_from_winit_ime(&preedit),
+            Some(TextInputEvent::Preedit {
+                text: "😀".into(),
+                cursor: Some((4, 4))
+            })
+        );
+        assert_eq!(
+            text_event_from_winit_ime(&Ime::Commit("かな".into())),
+            Some(TextInputEvent::Commit("かな".into()))
+        );
+        assert_eq!(text_event_from_winit_ime(&Ime::Enabled), None);
+    }
+
+    #[test]
+    fn ime_text_keys_are_not_inserted_a_second_time_by_keyboard_events() {
+        let letter = Key::Character("a".into());
+        assert_eq!(key_to_dispatch(&letter, Some("a"), true, false), "");
+        assert_eq!(key_to_dispatch(&letter, Some("a"), true, true), "a");
+        assert_eq!(
+            key_to_dispatch(&Key::Named(NamedKey::Enter), None, true, false),
+            "Enter"
+        );
+        assert_eq!(key_to_dispatch(&letter, Some("a"), false, false), "a");
+    }
+
+    #[test]
+    fn ime_cursor_area_scales_from_logical_pixels() {
+        let state = TextInputState {
+            caret: crate::SurfaceRect::new(3.0, 5.0, 1.5, 20.0),
+            purpose: TextInputPurpose::Email,
+            surrounding_text: String::new(),
+            anchor: 0,
+            focus: 0,
+            composing: false,
+        };
+        let native = winit_ime_state(2.0, state);
+        assert_eq!(native.purpose, TextInputPurpose::Email);
+        assert_eq!(native.cursor_position, PhysicalPosition::new(6.0, 10.0));
+        assert_eq!(native.cursor_size, PhysicalSize::new(3.0, 40.0));
     }
 
     #[test]

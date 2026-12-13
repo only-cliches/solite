@@ -329,11 +329,13 @@ impl DomBridge {
                 Function::new(ctx.clone(), move |tag: String| -> JsResult<usize> {
                     let mut d = doc.borrow_mut();
                     let id = d.mutate().create_element(html_qual(&tag), vec![]);
-                    if tag.eq_ignore_ascii_case("input") {
+                    if tag.eq_ignore_ascii_case("input") || tag.eq_ignore_ascii_case("textarea") {
                         let text_id = d.create_text_node("");
                         d.mutate().append_children(id, &[text_id]);
                         drop(d);
-                        inputs.borrow_mut().insert(id, InputState::default());
+                        let mut state = InputState::default();
+                        state.editing.multiline = tag.eq_ignore_ascii_case("textarea");
+                        inputs.borrow_mut().insert(id, state);
                     } else if tag.eq_ignore_ascii_case("select") {
                         let text_id = d.create_text_node("");
                         d.mutate().append_children(id, &[text_id]);
@@ -426,11 +428,16 @@ impl DomBridge {
                         }
 
                         match key.as_str() {
-                            "value" => {
+                            "value" | "defaultValue" => {
                                 let handled_input = inputs
                                     .borrow_mut()
                                     .get_mut(&node_id)
-                                    .map(|state| state.set_value(value.clone()))
+                                    .map(|state| {
+                                        if key == "value" || !state.editing.initialized {
+                                            state.set_value(value.clone());
+                                            state.editing.initialized = true;
+                                        }
+                                    })
                                     .is_some();
                                 if handled_input {
                                     return Ok(());
@@ -450,6 +457,11 @@ impl DomBridge {
                                 }
 
                                 rebuild_parent_select_and_sync_display(&doc, &selects, node_id);
+                            }
+                            "maxlength" | "maxLength" => {
+                                if let Some(state) = inputs.borrow_mut().get_mut(&node_id) {
+                                    state.editing.max_length = value.parse().ok();
+                                }
                             }
                             "placeholder" => {
                                 if let Some(state) = inputs.borrow_mut().get_mut(&node_id) {
@@ -674,6 +686,7 @@ impl DomBridge {
             };
             globalThis.__sol_setProperty = function(nodeId, key, value) {
                 if (key === 'className') key = 'class';
+                if (key === 'readOnly') key = 'readonly';
                 if (key === 'style' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
                     __sol_setStyleObject(nodeId, value);
                     return;

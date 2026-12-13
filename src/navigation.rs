@@ -143,6 +143,10 @@ pub(crate) fn initial(doc: &BaseDocument, order: &[usize]) -> Option<usize> {
 /// Reveal the focused border box in each scrolling ancestor, from the
 /// innermost out. The position changes each time an inner region scrolls.
 pub(crate) fn reveal(doc: &mut BaseDocument, node_id: usize) {
+    reveal_above_keyboard(doc, node_id, 0.);
+}
+
+pub(crate) fn reveal_above_keyboard(doc: &mut BaseDocument, node_id: usize, inset: f32) {
     fn delta(start: f32, size: f32, viewport_start: f32, extent: f32) -> f64 {
         let offset = start - viewport_start;
         if offset < 0. || size >= extent {
@@ -202,10 +206,16 @@ pub(crate) fn reveal(doc: &mut BaseDocument, node_id: usize) {
         target.y,
         target.h,
         scroll.y as f32,
-        viewport.window_size.1 as f32 / scale,
+        (viewport.window_size.1 as f32 / scale - inset).max(1.),
     );
     if dx != 0. || dy != 0. {
         doc.scroll_viewport_by(dx, dy);
+        if inset > 0. && dy < 0. {
+            // Keyboards can cover even a fixed-size, non-scrolling root.
+            let mut adjusted = doc.viewport_scroll();
+            adjusted.y = (scroll.y - dy).min(adjusted.y + inset as f64);
+            doc.set_viewport_scroll(adjusted);
+        }
     }
 }
 

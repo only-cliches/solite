@@ -278,6 +278,28 @@ impl<T> Scene<T> {
         self.surfaces[index].instance.dispatch_navigation(action)
     }
 
+    pub fn dispatch_text_input(
+        &mut self,
+        event: crate::TextInputEvent,
+    ) -> Result<InputResult, InputError> {
+        let Some(index) = self.focused.and_then(|id| self.surface_index(id)) else {
+            return Ok(InputResult::default());
+        };
+        self.surfaces[index].instance.dispatch_text_input(event)
+    }
+
+    pub fn text_input_state(&mut self) -> Result<Option<crate::TextInputState>, InputError> {
+        let Some(index) = self.focused.and_then(|id| self.surface_index(id)) else {
+            return Ok(None);
+        };
+        let surface = &mut self.surfaces[index];
+        Ok(surface.instance.text_input_state()?.map(|mut state| {
+            state.caret.x += surface.rect.x;
+            state.caret.y += surface.rect.y;
+            state
+        }))
+    }
+
     pub fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         let Some(target) = self.focused else {
             return Ok(InputResult::default());
@@ -498,6 +520,19 @@ mod tests {
                 button: MouseButton::Left,
             },
         );
+
+        // Finish the editing gesture before starting a new click on surface A.
+        scene
+            .dispatch_mouse(
+                160.,
+                10.,
+                MouseEvent::Up {
+                    x: 160.,
+                    y: 10.,
+                    button: MouseButton::Left,
+                },
+            )
+            .unwrap();
 
         assert_eq!(scene.focused_surface(), Some(surface_b));
         assert_eq!(state_a.get("focused"), None);

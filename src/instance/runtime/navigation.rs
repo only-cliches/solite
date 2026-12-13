@@ -193,7 +193,7 @@ impl InstanceCore {
                             "ArrowRight"
                         })
                     }
-                    Up | Down if state.is_some_and(|s| s.is_number()) => {
+                    Up | Down if state.is_some_and(|s| s.is_number() || s.editing.multiline) => {
                         Some(if action == Up { "ArrowUp" } else { "ArrowDown" })
                     }
                     Submit if state.is_some() || is_button_node(&self.doc.borrow(), id) => {
@@ -224,7 +224,9 @@ impl InstanceCore {
         if matches!(action, Submit | Cancel) {
             let name = if action == Submit { "click" } else { "cancel" };
             let target = self.focused_node_id.or(self.pointers.modal).filter(|&id| {
-                self.js.find_handler_up(&self.doc.borrow(), id, name).is_some()
+                self.js
+                    .find_handler_up(&self.doc.borrow(), id, name)
+                    .is_some()
             });
             if let Some(id) = target {
                 let tick = self.js.dispatch_event(id, name, 0., 0.);

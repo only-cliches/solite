@@ -3,6 +3,13 @@
 //! Add [`SolitePlugin`] after Bevy's rendering plugins and put [`SoliteCamera`]
 //! on the camera. Access the UI through [`SoliteUi`] and read [`SoliteEvent`]
 //! messages from normal Bevy systems.
+//!
+//! When a text control receives focus, `SolitePlugin` enables Bevy's window
+//! IME and updates `Window::ime_position` from Solite's caret rectangle. Read
+//! [`SoliteUi::text_input_state`] for input purpose/caret information, or call
+//! [`SoliteUi::dispatch_text_input`] to feed host-originated commits and
+//! selection edits. The editor API uses UTF-8 byte offsets and keeps password
+//! surrounding text redacted.
 
 use std::sync::Arc;
 
@@ -25,14 +32,14 @@ use bevy::{
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         view::{ResolvedCompositingSpace, ViewTarget},
     },
-    window::{PrimaryWindow, WindowEvent},
+    window::{Ime, PrimaryWindow, WindowEvent},
 };
 use tokio::sync::mpsc;
 
 use crate::instance::InstanceCore as Instance;
 use crate::{
-    Event, InstanceConfig, KeyboardEvent, MouseButton, MouseEvent, StateHandle, TouchEvent,
-    TouchPhase, VirtualSourceFile,
+    Event, InstanceConfig, KeyboardEvent, MouseButton, MouseEvent, StateHandle, TextInputEvent,
+    TextInputState, TouchEvent, TouchPhase, VirtualSourceFile,
     gpu::{BlitColorSpace, BlitContext, BlitDraw},
 };
 
@@ -71,6 +78,8 @@ pub struct SoliteUi {
     focused: bool,
     keys: std::collections::HashSet<KeyCode>,
     last_input: crate::InputResult,
+    ime_enabled: bool,
+    ime_composing: bool,
     pending_paint: bool,
     frame_rect: Option<OverlayRect>,
 }
@@ -95,8 +104,33 @@ impl SoliteUi {
     pub fn set_keyboard_focus(&mut self, focused: bool) {
         self.focused = focused;
         if !focused {
+            if self.ime_composing {
+                self.last_input = self
+                    .instance
+                    .dispatch_text_input(TextInputEvent::Cancel)
+                    .unwrap_or_default();
+                self.ime_composing = false;
+            }
             self.last_input = self.instance.blur().unwrap_or_default();
         }
+    }
+
+    /// Current focused text-control state for native keyboard and cursor setup.
+    pub fn text_input_state(&mut self) -> Result<Option<TextInputState>, crate::InputError> {
+        self.instance.text_input_state()
+    }
+
+    /// Forward a host-provided IME edit or lifecycle action.
+    pub fn dispatch_text_input(
+        &mut self,
+        event: TextInputEvent,
+    ) -> Result<crate::InputResult, crate::InputError> {
+        self.instance.dispatch_text_input(event)
+    }
+
+    /// Whether the overlay currently requests native IME text input.
+    pub fn ime_enabled(&self) -> bool {
+        self.ime_enabled
     }
 }
 
@@ -234,6 +268,8 @@ fn mount(world: &mut World) {
         focused: false,
         keys: Default::default(),
         last_input: crate::InputResult::default(),
+        ime_enabled: false,
+        ime_composing: false,
         pending_paint: true,
         frame_rect: None,
     });
@@ -352,14 +388,15 @@ fn forward_gamepads(
 // shortcut: IME composition and accessibility are not forwarded; connect them when supported by the host integration.
 fn forward_input(
     mut ui: NonSendMut<SoliteUi>,
-    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
+    mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
     mut input: MessageReader<WindowEvent>,
     mut input_results: MessageWriter<SoliteInput>,
 ) {
-    let Ok((window_id, window)) = windows.single() else {
+    let Ok((window_id, mut window)) = windows.single_mut() else {
         return;
     };
-    let rect = bounds(ui.rect, window);
+    let rect = bounds(ui.rect, &window);
+    sync_ime_window(&mut ui, &mut window, rect);
     for event in input.read() {
         match event {
             WindowEvent::CursorMoved(e) if e.window == window_id => {
@@ -449,18 +486,32 @@ fn forward_input(
                 if !ui.focused {
                     continue;
                 }
-                let key = match &e.logical_key {
-                    Key::Space => " ".to_owned(),
-                    Key::Character(value) => e
-                        .text
-                        .as_ref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(value)
-                        .to_string(),
-                    Key::Unidentified(_) => "Unidentified".to_owned(),
-                    Key::Dead(Some(ch)) => ch.to_string(),
-                    Key::Dead(None) => String::new(),
-                    key => format!("{key:?}"),
+                let shortcut = (ui.keys.contains(&KeyCode::ControlLeft)
+                    || ui.keys.contains(&KeyCode::ControlRight)
+                    || ui.keys.contains(&KeyCode::SuperLeft)
+                    || ui.keys.contains(&KeyCode::SuperRight))
+                    && !(ui.keys.contains(&KeyCode::AltLeft)
+                        || ui.keys.contains(&KeyCode::AltRight));
+                let key = if ui.ime_composing
+                    && !shortcut
+                    && (e.text.is_some()
+                        || matches!(&e.logical_key, Key::Character(_) | Key::Dead(_)))
+                {
+                    String::new()
+                } else {
+                    match &e.logical_key {
+                        Key::Space => " ".to_owned(),
+                        Key::Character(value) => e
+                            .text
+                            .as_ref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(value)
+                            .to_string(),
+                        Key::Unidentified(_) => "Unidentified".to_owned(),
+                        Key::Dead(Some(ch)) => ch.to_string(),
+                        Key::Dead(None) => String::new(),
+                        key => format!("{key:?}"),
+                    }
                 };
                 let active = |a, b| ui.keys.contains(&a) || ui.keys.contains(&b);
                 let event = KeyboardEvent {
@@ -479,17 +530,89 @@ fn forward_input(
                     ui.last_input = ui.instance.dispatch_key_up(event).unwrap_or_default();
                 }
             }
+            WindowEvent::Ime(Ime::Enabled {
+                window: event_window,
+            }) if *event_window == window_id => {
+                ui.ime_enabled = true;
+            }
+            WindowEvent::Ime(Ime::Preedit {
+                window: event_window,
+                value,
+                cursor,
+            }) if *event_window == window_id => {
+                ui.ime_enabled = true;
+                ui.ime_composing = !value.is_empty();
+                ui.last_input = ui
+                    .instance
+                    .dispatch_text_input(TextInputEvent::Preedit {
+                        text: value.clone(),
+                        cursor: *cursor,
+                    })
+                    .unwrap_or_default();
+            }
+            WindowEvent::Ime(Ime::Commit {
+                window: event_window,
+                value,
+            }) if *event_window == window_id => {
+                ui.ime_enabled = true;
+                ui.ime_composing = false;
+                ui.last_input = ui
+                    .instance
+                    .dispatch_text_input(TextInputEvent::Commit(value.clone()))
+                    .unwrap_or_default();
+            }
+            WindowEvent::Ime(Ime::Disabled {
+                window: event_window,
+            }) if *event_window == window_id => {
+                ui.ime_enabled = false;
+                if std::mem::replace(&mut ui.ime_composing, false) {
+                    ui.last_input = ui
+                        .instance
+                        .dispatch_text_input(TextInputEvent::Cancel)
+                        .unwrap_or_default();
+                }
+            }
             WindowEvent::WindowFocused(e) if e.window == window_id && !e.focused => {
                 ui.focused = false;
                 ui.cursor = (-1.0, -1.0);
                 ui.keys.clear();
                 ui.last_input = ui.instance.cancel_pointers().unwrap_or_default();
+                if std::mem::replace(&mut ui.ime_composing, false) {
+                    let cancel = ui
+                        .instance
+                        .dispatch_text_input(TextInputEvent::Cancel)
+                        .unwrap_or_default();
+                    ui.last_input = ui.last_input.merge(cancel);
+                }
+                ui.ime_enabled = false;
                 let blur = ui.instance.blur().unwrap_or_default();
                 ui.last_input = ui.last_input.merge(blur);
             }
             _ => continue,
         }
+        if !matches!(event, WindowEvent::Ime(_)) {
+            sync_ime_window(&mut ui, &mut window, rect);
+        }
         input_results.write(SoliteInput(ui.last_input));
+    }
+}
+
+fn sync_ime_window(ui: &mut SoliteUi, window: &mut Window, rect: OverlayRect) {
+    let state = if ui.focused {
+        ui.instance.text_input_state().ok().flatten()
+    } else {
+        None
+    };
+    ui.ime_enabled = state.is_some();
+    window.ime_enabled = ui.ime_enabled;
+    if let Some(state) = state {
+        window.ime_position =
+            Vec2::new(rect.x as f32 + state.caret.x, rect.y as f32 + state.caret.y);
+    } else if std::mem::replace(&mut ui.ime_composing, false) {
+        ui.last_input = ui
+            .instance
+            .dispatch_text_input(TextInputEvent::Cancel)
+            .unwrap_or_default();
     }
 }
 

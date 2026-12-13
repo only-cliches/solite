@@ -253,6 +253,8 @@ pub struct InstanceCore {
     active_node_id: Option<usize>,
     focused_node_id: Option<usize>,
     focus: runtime::FocusState,
+    clipboard: Option<Arc<dyn crate::Clipboard>>,
+    editor_gesture: runtime::EditorGesture,
     needs_paint: bool,
     animation_origin: web_time::Instant,
     wake: Arc<tokio::sync::Notify>,

@@ -66,7 +66,18 @@ type Simplify<T> = T extends any ? {
 
 type RuntimeRendererNode = RuntimeRenderer<NodeHandle>;
 
+type SoliteSyncSource = "rust" | "js";
+interface SoliteSynced {
+  get<T = unknown>(name: string): T | undefined;
+  set(name: string, value: unknown): void;
+  onChange<T = unknown>(
+    name: string,
+    listener: (value: T, source: SoliteSyncSource) => void,
+  ): () => void;
+}
+
 declare global {
+  var synced: SoliteSynced;
   var state: Record<string, unknown>;
   var sendEvent: (type: string, payloadJson: string) => void;
   var __SOL_ROOT__: number;
@@ -107,6 +118,17 @@ declare global {
     consume(): void;
     setPointerCapture(pointerId?: number): void;
     releasePointerCapture(pointerId?: number): void;
+  }
+
+  interface SoliteInputEvent {
+    readonly type: "input";
+    readonly target: number;
+    readonly currentTarget: number;
+    readonly value: string;
+    readonly checked: boolean;
+    /** Unicode scalar offsets. Rust host text events use UTF-8 byte offsets. */
+    readonly selectionStart: number;
+    readonly selectionEnd: number;
   }
 
   interface SoliteRuntimeEvent {
@@ -162,6 +184,7 @@ interface NodeHandle {
 }
 
 declare module "solite-runtime" {
+  export const synced: SoliteSynced;
   export interface ForProps<T> {
     each?: readonly T[] | T[] | false | null;
     children: (item: T, index: Accessor<number>) => JSX.Element;
@@ -243,6 +266,17 @@ type PointerHandlerName =
   | "PointerDown" | "PointerMove" | "PointerUp" | "PointerCancel"
   | "PointerEnter" | "PointerLeave" | "PointerOver" | "PointerOut"
   | "GotPointerCapture" | "LostPointerCapture";
+type EditorHandlers = {
+  onInput?: (event: SoliteInputEvent) => void;
+  onSubmit?: (event: { target: number; currentTarget: number }) => void;
+  defaultValue?: string | number;
+  maxLength?: number;
+  maxlength?: number;
+  readOnly?: boolean;
+  readonly?: boolean;
+  rows?: number;
+};
+
 type PointerHandlers = {
   [K in `on${PointerHandlerName}${"" | "Capture"}`]?: (event: SolitePointerEvent) => void;
 };
@@ -253,7 +287,7 @@ declare global {
       __elementType?: unknown;
     }
     interface IntrinsicElements {
-      [tag: string]: PointerHandlers & Record<string, unknown>;
+      [tag: string]: PointerHandlers & EditorHandlers & Record<string, unknown>;
     }
   }
 }

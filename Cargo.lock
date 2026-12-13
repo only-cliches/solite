@@ -7419,6 +7419,7 @@ dependencies = [
  "stylo",
  "stylo_dom",
  "tokio",
+ "unicode-segmentation",
  "url",
  "vello",
  "wasm-bindgen",

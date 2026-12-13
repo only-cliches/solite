@@ -379,6 +379,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                             None,
                             |scene| {
                                 // Now that background has been drawn, offset pos and cx in order to draw our contents scrolled
+                                // The text editor uses the scrolled transform below. Applying
+                                // the content offset as well would scroll the glyphs twice.
+                                let editor_origin = content_position;
                                 let content_position = Point {
                                     x: content_position.x - node.scroll_offset.x,
                                     y: content_position.y - node.scroll_offset.y,
@@ -395,7 +398,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_custom_widget(scene);
                                 cx.draw_sub_document(scene);
                                 cx.draw_input(scene);
-                                cx.draw_text_input_text(scene, content_position);
+                                cx.draw_text_input_text(scene, editor_origin);
                                 cx.draw_inline_layout(scene, content_position);
                                 cx.draw_marker(scene, content_position);
                                 cx.draw_children(scene, cx.transform);

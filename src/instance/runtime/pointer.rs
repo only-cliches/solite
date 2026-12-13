@@ -31,6 +31,7 @@ pub(super) struct PointerState {
     pressed: Option<ElementHandle>,
     activation: Option<ElementHandle>,
     button: Option<MouseButton>,
+    selecting: Option<usize>,
     motion: Option<ActiveTouch>,
     pub(super) scrollbar_drag: Option<ScrollbarDrag>,
     pub(super) range_drag_id: Option<usize>,
@@ -313,7 +314,11 @@ impl InstanceCore {
             state = PointerState::default();
         }
         state.last = Some(event);
-        let hit = self.pointer_hit(x, y);
+        let handle = self.touch_handle_at(event);
+        let hit = handle
+            .and(self.focused_node_id)
+            .map(|id| self.element_handle(id))
+            .or_else(|| self.pointer_hit(x, y));
         if self.pointers.modal.is_some() {
             result.consumed = true;
             if hit.is_none() && !state.captured() {
@@ -414,7 +419,22 @@ impl InstanceCore {
                 Move => MouseEvent::Move { x, y },
                 Cancel => unreachable!(),
             };
-            result = result.merge(self.mouse_default(x, y, mouse, &mut state).into());
+            if handle.is_none() {
+                result = result.merge(self.mouse_default(x, y, mouse, &mut state).into());
+            }
+            if event.phase == Down
+                && button == MouseButton::Left
+                && !state.captured()
+                && let Some(editor) = state.activation
+                && self.start_editor_drag(editor.node, event, handle)
+            {
+                state.selecting = Some(editor.node);
+                self.change_capture(&mut state, Some(editor), event, &mut result);
+            } else if event.phase == Move
+                && let Some(editor) = state.selecting
+            {
+                self.position_editor_selection(editor, event, 0);
+            }
             result.consumed |= state.captured();
         }
         if event.phase == Up {
@@ -436,6 +456,7 @@ impl InstanceCore {
             state.activation = None;
             state.pressed = None;
             state.button = None;
+            state.selecting = None;
             if event.kind == PointerKind::Touch {
                 self.change_hover(&mut state, None, event, &mut result);
             }

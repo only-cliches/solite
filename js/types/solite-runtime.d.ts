@@ -120,6 +120,17 @@ declare global {
     releasePointerCapture(pointerId?: number): void;
   }
 
+  interface SoliteInputEvent {
+    readonly type: "input";
+    readonly target: number;
+    readonly currentTarget: number;
+    readonly value: string;
+    readonly checked: boolean;
+    /** Unicode scalar offsets. Rust host text events use UTF-8 byte offsets. */
+    readonly selectionStart: number;
+    readonly selectionEnd: number;
+  }
+
   interface SoliteRuntimeEvent {
     type: string;
     detail: unknown;
@@ -255,6 +266,17 @@ type PointerHandlerName =
   | "PointerDown" | "PointerMove" | "PointerUp" | "PointerCancel"
   | "PointerEnter" | "PointerLeave" | "PointerOver" | "PointerOut"
   | "GotPointerCapture" | "LostPointerCapture";
+type EditorHandlers = {
+  onInput?: (event: SoliteInputEvent) => void;
+  onSubmit?: (event: { target: number; currentTarget: number }) => void;
+  defaultValue?: string | number;
+  maxLength?: number;
+  maxlength?: number;
+  readOnly?: boolean;
+  readonly?: boolean;
+  rows?: number;
+};
+
 type PointerHandlers = {
   [K in `on${PointerHandlerName}${"" | "Capture"}`]?: (event: SolitePointerEvent) => void;
 };
@@ -265,7 +287,7 @@ declare global {
       __elementType?: unknown;
     }
     interface IntrinsicElements {
-      [tag: string]: PointerHandlers & Record<string, unknown>;
+      [tag: string]: PointerHandlers & EditorHandlers & Record<string, unknown>;
     }
   }
 }

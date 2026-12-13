@@ -5,9 +5,10 @@
 //! handlers receive `input` / `change` events with `event.value` and
 //! `event.target.value` already populated, mirroring the DOM event surface.
 //!
-//! v1 scope: single-line text and char-level caret/selection. Byte offsets are
-//! used only at the Blitz/Parley boundary for glyph layout.
+//! Single-line fields and textareas share one committed value. Solite converts
+//! character offsets to UTF-8 bytes at the host and Parley boundaries.
 
+mod editor;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -51,6 +52,7 @@ impl InputType {
 /// Per-input editable state.
 #[derive(Debug, Clone)]
 pub(crate) struct InputState {
+    pub(crate) editing: editor::Editing,
     value: String,
     /// Caret position as a **character** index, not a byte offset. Stored in
     /// chars to avoid landing on a UTF-8 boundary halfway through a codepoint
@@ -93,6 +95,7 @@ pub(crate) struct InputState {
 impl Default for InputState {
     fn default() -> Self {
         Self {
+            editing: Default::default(),
             value: String::new(),
             caret_chars: 0,
             blink_visible: true,
@@ -157,6 +160,9 @@ impl InputState {
             _ => InputType::Text,
         };
 
+        if self.input_type != next {
+            self.reset_history();
+        }
         self.input_type = next;
         self.masked = matches!(next, InputType::Password);
         self.clear_selection();
@@ -513,6 +519,7 @@ impl InputState {
         if self.value == value {
             return;
         }
+        self.reset_history();
         match self.input_type {
             InputType::Checkbox | InputType::Radio => {
                 if value.is_empty() {
@@ -616,10 +623,10 @@ impl InputState {
         if self.caret_chars == 0 {
             return false;
         }
-        let start = self.byte_index_of(self.caret_chars - 1);
+        let start = self.previous_grapheme();
         let end = self.byte_index_of(self.caret_chars);
         self.value.replace_range(start..end, "");
-        self.caret_chars -= 1;
+        self.caret_chars = self.char_index_for_byte(start);
         self.clear_selection();
         self.touch_blink_on();
         true
@@ -638,7 +645,7 @@ impl InputState {
             return false;
         }
         let start = self.byte_index_of(self.caret_chars);
-        let end = self.byte_index_of(self.caret_chars + 1);
+        let end = self.next_grapheme();
         self.value.replace_range(start..end, "");
         self.clear_selection();
         self.touch_blink_on();
@@ -669,7 +676,7 @@ impl InputState {
             return false;
         }
         self.prepare_selection_extension(extend);
-        self.caret_chars -= 1;
+        self.caret_chars = self.char_index_for_byte(self.previous_grapheme());
         if !extend {
             self.clear_selection();
         }
@@ -701,7 +708,7 @@ impl InputState {
             return false;
         }
         self.prepare_selection_extension(extend);
-        self.caret_chars += 1;
+        self.caret_chars = self.char_index_for_byte(self.next_grapheme());
         if !extend {
             self.clear_selection();
         }
@@ -916,9 +923,10 @@ impl InputState {
         if !self.input_type.is_text_like() {
             return;
         }
-        let len = self.len_chars();
-        let anchor = anchor.min(len);
-        let focus = focus.min(len);
+        self.set_byte_selection(self.byte_index_of(anchor), self.byte_index_of(focus));
+    }
+
+    fn set_selection_chars(&mut self, anchor: usize, focus: usize) {
         self.caret_chars = focus;
         self.selection_anchor_chars = (anchor != focus).then_some(anchor);
         self.touch_blink_on();

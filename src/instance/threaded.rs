@@ -533,6 +533,21 @@ impl Instance {
         self.input_call(move |core| core.dispatch_pointer(event))
     }
 
+    pub fn set_clipboard(&mut self, clipboard: Option<Arc<dyn crate::Clipboard>>) {
+        self.enqueue(move |core| core.set_clipboard(clipboard));
+    }
+
+    pub fn dispatch_text_input(
+        &mut self,
+        event: crate::TextInputEvent,
+    ) -> Result<InputResult, InputError> {
+        self.input_call(move |core| core.dispatch_text_input(event))
+    }
+
+    pub fn text_input_state(&self) -> Result<Option<crate::TextInputState>, InputError> {
+        self.input_call(InstanceCore::text_input_state)
+    }
+
     pub fn dispatch_navigation(
         &mut self,
         action: crate::NavigationAction,

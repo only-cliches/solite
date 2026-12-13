@@ -7,6 +7,8 @@ use style_dom::ElementState;
 
 use super::StylesheetId;
 use crate::events::*;
+mod editor;
+pub(super) use editor::EditorGesture;
 mod navigation;
 mod pointer;
 use crate::img::ImgEvent;
@@ -120,7 +122,7 @@ impl super::InstanceCore {
             .is_some_and(|state| state.tick_blink(web_time::Instant::now()))
     }
 
-    fn resolve_layout(&mut self) {
+    pub(super) fn resolve_layout(&mut self) {
         // Resolve CSS + layout.
         self.sync_input_render_text_before_layout();
         self.doc
@@ -137,6 +139,21 @@ impl super::InstanceCore {
             self.doc
                 .borrow_mut()
                 .resolve(self.animation_origin.elapsed().as_secs_f64());
+        }
+        if self.viewport.keyboard_inset > 0.
+            && let Some(id) = self.focused_node_id
+            && self
+                .js
+                .inputs
+                .borrow()
+                .get(&id)
+                .is_some_and(|s| s.is_text_like())
+        {
+            crate::navigation::reveal_above_keyboard(
+                &mut self.doc.borrow_mut(),
+                id,
+                self.viewport.keyboard_inset,
+            );
         }
         self.scrollbars = collect_scrollbar_regions(&self.doc.borrow());
         let number_input_ids: Vec<usize> = {
@@ -156,8 +173,13 @@ impl super::InstanceCore {
     /// Returns an owned GPU [`wgpu::TextureView`] backing the paint.
     pub fn render(&mut self) -> wgpu::TextureView {
         self.resolve_layout();
+        self.paint_resolved_layout()
+    }
+
+    pub(super) fn paint_resolved_layout(&mut self) -> wgpu::TextureView {
         let input_selections = self.collect_input_selections();
-        let input_carets = self.collect_input_carets();
+        let mut input_carets = self.collect_input_carets();
+        input_carets.extend(self.touch_handles(&input_selections));
 
         // Paint into the wgpu texture, layering scrollbars and spinners on top.
         {
@@ -300,6 +322,10 @@ impl super::InstanceCore {
         self.width = environment.logical_width;
         self.height = environment.logical_height;
         self.scale_factor = environment.scale_factor;
+        if environment.keyboard_inset < self.viewport.keyboard_inset {
+            // Drop any extra scroll range used to avoid the virtual keyboard.
+            self.doc.borrow_mut().scroll_viewport_by(0., 0.);
+        }
         self.viewport = environment;
 
         let (phys_w, phys_h) = physical_size;
@@ -1188,6 +1214,10 @@ impl super::InstanceCore {
                 self.set_select_open(previous, false);
             }
             result = combine_tick_result(result, self.js.dispatch_event(previous, "blur", x, y));
+            if let Some(input) = self.js.inputs.borrow_mut().get_mut(&previous) {
+                input.editing.preedit = None;
+                input.end_typing();
+            }
             if self.js.inputs.borrow().contains_key(&previous) {
                 self.refresh_input_text(previous);
                 self.needs_paint = true;
@@ -1204,6 +1234,7 @@ impl super::InstanceCore {
         };
 
         self.focused_node_id = Some(focus_id);
+        self.editor_gesture = Default::default();
         self.doc.borrow_mut().set_focus_to(focus_id);
         if self.js.inputs.borrow().contains_key(&focus_id) {
             if let Some(state) = self.js.inputs.borrow_mut().get_mut(&focus_id) {
@@ -1319,8 +1350,16 @@ impl super::InstanceCore {
             {
                 self.apply_radio_navigation_key(focused_id, &event)
             } else {
-                let (edited, emits_input_event) =
-                    apply_input_key(&self.js.inputs, focused_id, &event);
+                let (edited, emits_input_event) = if self.visual_key(focused_id, &event) {
+                    (true, false)
+                } else {
+                    apply_input_key(
+                        &self.js.inputs,
+                        focused_id,
+                        &event,
+                        self.clipboard.as_deref(),
+                    )
+                };
                 (edited, emits_input_event, None)
             }
         } else if event_name == "keydown" && self.js.selects.borrow().contains_key(&focused_id) {
@@ -1331,6 +1370,15 @@ impl super::InstanceCore {
         };
 
         let mut result = self.js.dispatch_key_event(focused_id, event_name, &event);
+        if event_name == "keydown"
+            && event.key == "Enter"
+            && self.js.inputs.borrow().get(&focused_id).is_some_and(|s| {
+                s.is_text_like() && !s.editing.multiline && s.editing.preedit.is_none()
+            })
+        {
+            result =
+                combine_tick_result(result, self.js.dispatch_event(focused_id, "submit", 0., 0.));
+        }
 
         // Button keyboard activation. Browsers fire `click` on:
         //   - `keydown` for Enter (Repeat included — long-press repeats the
@@ -1485,43 +1533,77 @@ impl super::InstanceCore {
 
     fn sync_input_render_text_before_layout(&self) {
         let focused_id = self.focused_node_id;
-        let inputs: Vec<(usize, String, bool, usize)> = self
-            .js
-            .inputs
-            .borrow()
-            .iter()
-            .map(|(input_id, state)| {
-                let (text, placeholder) = state.render(focused_id == Some(*input_id));
-                (
-                    *input_id,
-                    text,
-                    placeholder,
-                    state.display_caret_byte_index(),
-                )
-            })
-            .collect();
-        if inputs.is_empty() {
-            return;
-        }
-
+        let inputs = self.js.inputs.borrow();
         let mut doc = self.doc.borrow_mut();
-        for (input_id, text, placeholder, caret_byte) in inputs {
-            let Some(has_text_input) = doc.get_node(input_id).map(|node| {
-                node.element_data()
-                    .and_then(|element| element.text_input_data())
-                    .is_some()
-            }) else {
+        for (&input_id, state) in inputs.iter() {
+            let focused = focused_id == Some(input_id);
+            let (mut text, mut placeholder) = state.render(focused);
+            let Some(node) = doc.get_node(input_id) else {
                 continue;
             };
-
-            if has_text_input {
+            let data = node.element_data().and_then(|e| e.text_input_data());
+            if data.is_some() {
+                let scale = self.scale_factor as f32;
+                let layout = node.final_layout;
+                let width = layout.content_box_width().max(1.);
+                let height = layout.content_box_height().max(1.);
+                let multiline = state.editing.multiline;
+                let preedit = state.editing.preedit.as_ref().filter(|_| focused);
+                if preedit.is_some() && placeholder {
+                    text.clear();
+                    placeholder = false;
+                }
+                let anchor = char_index_to_byte_index(&text, state.anchor());
+                let focus = state.display_caret_byte_index();
+                let mut cursor = None;
                 doc.with_text_input(input_id, |mut driver| {
+                    if driver.editor.raw_compose().is_some() {
+                        driver.clear_compose();
+                    }
                     if driver.editor.raw_text() != text {
                         driver.editor.set_text(&text);
-                        driver.refresh_layout();
                     }
-                    driver.move_to_byte(caret_byte);
+                    if multiline {
+                        driver.editor.set_width(Some(width * scale));
+                    }
+                    driver.refresh_layout();
+                    // Preserve Parley's affinity at wrapped-line boundaries.
+                    let current = driver.editor.raw_selection();
+                    if current.anchor().index() != anchor || current.focus().index() != focus {
+                        driver.select_byte_range(anchor, focus);
+                    }
+                    if let Some((marked, range)) = preedit {
+                        if state.is_password() {
+                            let masked = "•".repeat(marked.chars().count());
+                            let mask_index =
+                                |index| marked[..index].chars().count() * '•'.len_utf8();
+                            driver.set_compose(
+                                &masked,
+                                range.map(|(a, b)| (mask_index(a), mask_index(b))),
+                            );
+                        } else {
+                            driver.set_compose(marked, *range);
+                        }
+                    }
+                    cursor = driver.editor.cursor_geometry(1.5);
                 });
+                if let Some(node) = doc.get_node_mut(input_id) {
+                    if !focused {
+                        node.scroll_offset = blitz_dom::Point { x: 0.0, y: 0.0 };
+                    } else if let Some(cursor) = cursor {
+                        let reveal = |offset: f64, start: f64, end: f64, extent: f32| {
+                            let min = end / scale as f64 - extent as f64;
+                            let max = start / scale as f64;
+                            offset.max(min).min(max).max(0.)
+                        };
+                        node.scroll_offset.x =
+                            reveal(node.scroll_offset.x, cursor.x0, cursor.x1, width);
+                        if multiline {
+                            node.scroll_offset.y =
+                                reveal(node.scroll_offset.y, cursor.y0, cursor.y1, height);
+                        }
+                    }
+                }
             } else if let Some(element) = doc
                 .get_node_mut(input_id)
                 .and_then(|node| node.element_data_mut())
@@ -1555,7 +1637,13 @@ impl super::InstanceCore {
         let Some(state) = inputs.get(&input_id) else {
             return Vec::new();
         };
-        if !state.blink_visible() {
+        if !state.blink_visible()
+            || state
+                .editing
+                .preedit
+                .as_ref()
+                .is_some_and(|(_, range)| range.is_none())
+        {
             return Vec::new();
         }
 
@@ -1573,10 +1661,17 @@ impl super::InstanceCore {
             return Vec::new();
         };
 
-        let input_origin = input_node.absolute_position(0.0, 0.0);
+        let input_origin = input_node.absolute_position(
+            input_node.scroll_offset.x as f32,
+            input_node.scroll_offset.y as f32,
+        );
+        let viewport = doc.viewport_scroll();
         let layout = input_node.final_layout;
-        let content_x = input_origin.x + layout.border.left + layout.padding.left;
-        let content_y = input_origin.y + layout.border.top + layout.padding.top;
+        let content_x =
+            input_origin.x + layout.border.left + layout.padding.left - viewport.x as f32;
+        let text_x = content_x - input_node.scroll_offset.x as f32;
+        let content_y = input_origin.y + layout.border.top + layout.padding.top - viewport.y as f32;
+        let text_y = content_y - input_node.scroll_offset.y as f32;
         let content_w = layout.content_box_width().max(0.0);
         let content_h = layout.content_box_height().max(1.0);
         // parley returns cursor geometry in physical pixels (set_scale(scale_factor)); divide
@@ -1588,9 +1683,8 @@ impl super::InstanceCore {
 
         let (x, y, caret_w, caret_h) = if cursor_h > 0.0 {
             (
-                (content_x + cursor.x0 as f32 / sf).clamp(content_x, content_x + content_w),
-                (content_y + y_offset + cursor.y0 as f32 / sf)
-                    .clamp(content_y, content_y + content_h),
+                (text_x + cursor.x0 as f32 / sf).clamp(content_x, content_x + content_w),
+                (text_y + y_offset + cursor.y0 as f32 / sf).clamp(content_y, content_y + content_h),
                 cursor_w.max(1.0),
                 cursor_h.max(1.0),
             )
@@ -1626,7 +1720,7 @@ impl super::InstanceCore {
         };
         let (selection_start_chars, selection_end_chars) =
             (state.selection_start(), state.selection_end());
-        if selection_start_chars == selection_end_chars {
+        if state.editing.preedit.is_some() || selection_start_chars == selection_end_chars {
             return Vec::new();
         }
         let selection_len = (selection_end_chars - selection_start_chars) as f32;
@@ -1646,9 +1740,16 @@ impl super::InstanceCore {
         };
 
         let layout = input_node.final_layout;
-        let input_origin = input_node.absolute_position(0.0, 0.0);
-        let content_x = input_origin.x + layout.border.left + layout.padding.left;
-        let content_y = input_origin.y + layout.border.top + layout.padding.top;
+        let input_origin = input_node.absolute_position(
+            input_node.scroll_offset.x as f32,
+            input_node.scroll_offset.y as f32,
+        );
+        let viewport = doc.viewport_scroll();
+        let content_x =
+            input_origin.x + layout.border.left + layout.padding.left - viewport.x as f32;
+        let text_x = content_x - input_node.scroll_offset.x as f32;
+        let content_y = input_origin.y + layout.border.top + layout.padding.top - viewport.y as f32;
+        let text_y = content_y - input_node.scroll_offset.y as f32;
         let content_w = layout.content_box_width().max(0.0);
         let content_h = layout.content_box_height().max(1.0);
         // parley geometry is in physical pixels; divide to CSS pixels for the paint scale pass.
@@ -1667,12 +1768,12 @@ impl super::InstanceCore {
 
         let mut selections = Vec::new();
         selection.geometry_with(layout_data, |rect, _line_idx| {
-            let x0 = (content_x + rect.x0 as f32 / sf).clamp(content_x, content_x + content_w);
-            let x1 = (content_x + rect.x1 as f32 / sf).clamp(content_x, content_x + content_w);
-            let y0 = (content_y + y_offset + rect.y0 as f32 / sf)
-                .clamp(content_y, content_y + content_h);
-            let y1 = (content_y + y_offset + rect.y1 as f32 / sf)
-                .clamp(content_y, content_y + content_h);
+            let x0 = (text_x + rect.x0 as f32 / sf).clamp(content_x, content_x + content_w);
+            let x1 = (text_x + rect.x1 as f32 / sf).clamp(content_x, content_x + content_w);
+            let y0 =
+                (text_y + y_offset + rect.y0 as f32 / sf).clamp(content_y, content_y + content_h);
+            let y1 =
+                (text_y + y_offset + rect.y1 as f32 / sf).clamp(content_y, content_y + content_h);
             let width = (x1 - x0).max(0.0);
             let height = (y1 - y0).max(0.0);
             if width <= 0.0 || height <= 0.0 {
@@ -1686,7 +1787,7 @@ impl super::InstanceCore {
             });
         });
 
-        if selections.is_empty() {
+        if selections.is_empty() && input_node.scroll_offset.x == 0. && !state.editing.multiline {
             let width = (estimated_input_char_width(input_node) * selection_len).max(1.0);
             let height = (content_h * 0.7).max(1.0);
             let y = content_y + ((content_h - height).max(0.0) * 0.5);
@@ -1822,6 +1923,14 @@ impl super::InstanceCore {
             }
         });
 
+        let mut runs = Vec::new();
+        update.nodes.retain(|(node_id, _)| {
+            // Replace any synthetic display text (including placeholder or
+            // masked password text) with the committed accessible value.
+            doc.get_node(node_id.0 as usize)
+                .and_then(|n| n.parent)
+                .is_none_or(|parent| !inputs.get(&parent).is_some_and(|s| s.is_text_like()))
+        });
         for (node_id, node) in update.nodes.iter_mut() {
             if node_id.0 == u64::MAX {
                 continue;
@@ -1884,6 +1993,7 @@ impl super::InstanceCore {
             // Registry-backed state takes priority over static attributes.
             if let Some(state) = inputs.get(&id) {
                 enrich_input_a11y_node(node, state);
+                runs.extend(editor::accessible_run(id, node, state));
             } else if let Some(state) = selects.get(&id) {
                 node.set_role(Role::ComboBox);
                 node.set_value(state.current_label());
@@ -1910,6 +2020,7 @@ impl super::InstanceCore {
             }
         }
 
+        update.nodes.extend(runs);
         update.focus = self
             .focused_node_id
             .filter(|&id| !a11y_target_unavailable(&doc, id))
@@ -1948,6 +2059,9 @@ impl super::InstanceCore {
             }
             Action::Increment => self.step_number_input(node_id, 1).unwrap_or_default(),
             Action::Decrement => self.step_number_input(node_id, -1).unwrap_or_default(),
+            Action::SetTextSelection | Action::ReplaceSelectedText => {
+                self.accessible_edit(node_id, req)
+            }
             Action::SetValue => match &req.data {
                 Some(ActionData::Value(value)) => self.set_input_value_via_a11y(node_id, value),
                 Some(ActionData::NumericValue(value)) => {
@@ -2366,6 +2480,7 @@ fn apply_input_key(
     inputs: &crate::input::InputRegistry,
     input_id: usize,
     event: &KeyboardEvent,
+    clipboard: Option<&dyn crate::Clipboard>,
 ) -> (bool, bool) {
     let mut map = inputs.borrow_mut();
     let Some(state) = map.get_mut(&input_id) else {
@@ -2463,99 +2578,51 @@ fn apply_input_key(
     }
 
     let key = event.key.as_str();
-    let word_modifier = (event.ctrl_key || event.meta_key) && !event.alt_key;
-
-    if word_modifier {
-        match key {
-            "a" | "A" => {
-                let edited = state.select_all();
-                return (edited, false);
-            }
-            "ArrowLeft" => {
-                let edited = state.move_word_left_extending(with_shift);
-                return (edited, false);
-            }
-            "ArrowRight" => {
-                let edited = state.move_word_right_extending(with_shift);
-                return (edited, false);
-            }
-            "Backspace" => {
-                let edited = state.delete_word_left();
-                return (edited, edited);
-            }
-            "Delete" => {
-                let edited = state.delete_word_right();
-                return (edited, edited);
-            }
-            _ => {}
+    if state.editing.preedit.is_some() {
+        if key == "Escape" {
+            state.editing.preedit = None;
+            return (true, false);
         }
+        return (false, false);
     }
-
-    match event.key.as_str() {
-        "Backspace" => {
-            let edited = state.backspace();
-            (edited, edited)
-        }
-        "Delete" => {
-            let edited = state.delete_forward();
-            (edited, edited)
-        }
-        "ArrowLeft" => {
-            let edited = state.move_left_extending(with_shift);
-            (edited, false)
-        }
-        "ArrowRight" => {
-            let edited = state.move_right_extending(with_shift);
-            (edited, false)
-        }
-        "Home" => {
-            let edited = state.move_home_extending(with_shift);
-            (edited, false)
-        }
-        "End" => {
-            let edited = state.move_end_extending(with_shift);
-            (edited, false)
-        }
-        " " => {
-            if state.is_numeric_like() {
-                let edited = false;
-                (edited, edited)
-            } else {
-                let edited = state.insert(' ');
-                (edited, edited)
-            }
-        }
-        "Space" => {
-            if state.is_numeric_like() {
-                let edited = false;
-                (edited, edited)
-            } else {
-                let edited = state.insert(' ');
-                (edited, edited)
-            }
-        }
-        // Modifier-only keys produce empty / multi-char `key` strings we
-        // shouldn't insert. Single-char printable keys *do* go in.
-        key if key.chars().count() == 1 => {
-            if event.ctrl_key || event.meta_key || event.alt_key {
-                return (false, false);
-            }
-            let ch = match key.chars().next() {
-                Some(ch) => ch,
-                None => return (false, false),
-            };
-            if ch.is_control() {
-                return (false, false);
-            }
-            let edited = if state.is_numeric_like() {
-                state.insert_numeric_char(ch)
-            } else {
-                state.insert(ch)
-            };
-            (edited, edited)
-        }
-        _ => (false, false),
+    let shortcut = (event.ctrl_key || event.meta_key) && !event.alt_key;
+    let typed = !has_modifier
+        && (key == "Space" || (key.chars().count() == 1 && !key.chars().any(char::is_control)));
+    if !typed {
+        state.end_typing();
     }
+    let edited = match key {
+        "a" | "A" if shortcut => return (state.select_all(), false),
+        "z" | "Z" if shortcut => state.undo(with_shift),
+        "y" | "Y" if shortcut => state.undo(true),
+        "x" | "X" | "c" | "C" if shortcut => {
+            let Some(clipboard) = clipboard.filter(|_| !state.is_password()) else {
+                return (false, false);
+            };
+            if let Some(text) = state.selected_text() {
+                clipboard.write_text(&text);
+            }
+            key.eq_ignore_ascii_case("x") && state.edit(false, |s| s.delete_selection())
+        }
+        "v" | "V" if shortcut => clipboard
+            .and_then(|c| c.read_text())
+            .is_some_and(|text| state.replace_text(&text, false)),
+        "ArrowLeft" if shortcut => return (state.move_word_left_extending(with_shift), false),
+        "ArrowRight" if shortcut => return (state.move_word_right_extending(with_shift), false),
+        "Backspace" if shortcut => state.edit(false, |s| s.delete_word_left()),
+        "Delete" if shortcut => state.edit(false, |s| s.delete_word_right()),
+        "Backspace" => state.edit(false, |s| s.backspace()),
+        "Delete" => state.edit(false, |s| s.delete_forward()),
+        "ArrowLeft" => return (state.move_left_extending(with_shift), false),
+        "ArrowRight" => return (state.move_right_extending(with_shift), false),
+        "Home" => return (state.move_home_extending(with_shift), false),
+        "End" => return (state.move_end_extending(with_shift), false),
+        "Enter" if state.editing.multiline => state.replace_text("\n", false),
+        "Space" if typed => state.replace_text(" ", true),
+        _ if typed => state.replace_text(key, true),
+        _ => false,
+    };
+    (edited, edited)
 }
 
 /// Layer live `<input>` state onto its accessibility node: role, toggled /
@@ -2606,7 +2673,11 @@ fn enrich_input_a11y_node(node: &mut A11yNode, state: &crate::input::InputState)
             node.set_role(Role::PasswordInput);
             node.clear_value();
         } else {
-            node.set_role(Role::TextInput);
+            node.set_role(if state.editing.multiline {
+                Role::MultilineTextInput
+            } else {
+                Role::TextInput
+            });
             node.set_value(state.value());
         }
         if let Some(placeholder) = state.placeholder() {
