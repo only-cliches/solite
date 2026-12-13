@@ -35,6 +35,7 @@ winit = ["dep:winit"]
 a11y = ["winit", "dep:accesskit", "dep:accesskit_winit"]
 # Bevy plugin for a single UI overlay on a 3D camera.
 bevy = ["dep:bevy"]
+gamepad = ["dep:gilrs", "dep:web-sys", "dep:js-sys", "dep:wasm-bindgen"]
 
 [dependencies]
 blitz-dom = { version = "=0.3.0-alpha.6", path = "vendor/blitz/packages/blitz-dom", default-features = false, features = ["svg", "woff", "accessibility", "file_input", "custom-widget", "incremental"] }
@@ -70,6 +71,12 @@ bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 reqwest = { version = "0.12", default-features = false }
 wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", optional = true, features = ["Window", "Navigator"] }
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+gilrs = { version = "0.11", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 notify = "6"
@@ -147,3 +154,7 @@ required-features = ["jsx-compiler"]
 name = "a11y_touch"
 path = "examples/a11y_touch.rs"
 required-features = ["a11y", "capture", "jsx-compiler"]
+
+[[example]]
+name = "controller_settings"
+required-features = ["gamepad", "winit", "jsx-compiler"]

@@ -95,18 +95,7 @@ impl SoliteUi {
     pub fn set_keyboard_focus(&mut self, focused: bool) {
         self.focused = focused;
         if !focused {
-            self.last_input = self
-                .instance
-                .dispatch_mouse(
-                    -1.0,
-                    -1.0,
-                    MouseEvent::Down {
-                        x: -1.0,
-                        y: -1.0,
-                        button: MouseButton::Left,
-                    },
-                )
-                .unwrap_or_default();
+            self.last_input = self.instance.blur().unwrap_or_default();
         }
     }
 }
@@ -194,6 +183,13 @@ impl Plugin for SolitePlugin {
             .add_systems(PreStartup, mount)
             .add_systems(PreUpdate, forward_input)
             .add_systems(PostUpdate, update_ui);
+        #[cfg(feature = "gamepad")]
+        app.init_resource::<SoliteGamepad>().add_systems(
+            PreUpdate,
+            forward_gamepads
+                .after(bevy::input::InputSystems)
+                .after(forward_input),
+        );
         let render_app = app
             .get_sub_app_mut(RenderApp)
             .expect("SolitePlugin requires Bevy's RenderPlugin");
@@ -306,6 +302,50 @@ fn extract_overlay(
         render_pending(&mut ui, &mut draw);
     } else {
         draw.0 = None;
+    }
+}
+
+/// Configure or disable navigation driven by Bevy's controller components.
+#[cfg(feature = "gamepad")]
+#[derive(Resource)]
+pub struct SoliteGamepad {
+    pub enabled: bool,
+    pub navigation: crate::gamepad::GamepadNavigation,
+    active: Option<Entity>,
+}
+
+#[cfg(feature = "gamepad")]
+impl Default for SoliteGamepad {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            navigation: Default::default(),
+            active: None,
+        }
+    }
+}
+
+#[cfg(feature = "gamepad")]
+fn forward_gamepads(
+    mut ui: NonSendMut<SoliteUi>,
+    mut config: ResMut<SoliteGamepad>,
+    time: Res<Time>,
+    pads: Query<(Entity, &Gamepad)>,
+    mut results: MessageWriter<SoliteInput>,
+) {
+    let selected = pads.iter().next().filter(|_| config.enabled);
+    let entity = selected.map(|(entity, _)| entity);
+    if config.active != entity {
+        config.navigation.reset();
+        config.active = entity;
+    }
+    if let Some((_, pad)) = selected {
+        let state = crate::gamepad::bevy_gamepad_state(pad);
+        for action in config.navigation.update(state, time.delta_secs()) {
+            ui.last_input = ui.instance.dispatch_navigation(action).unwrap_or_default();
+            ui.focused |= ui.last_input.consumed;
+            results.write(SoliteInput(ui.last_input));
+        }
     }
 }
 

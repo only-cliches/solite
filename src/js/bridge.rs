@@ -724,7 +724,7 @@ impl DomBridge {
                     event.localY = event.clientY - y;
                     event.bounds = bounds;
                     event.currentTarget = {
-                        __solId: id,
+                        ...globalThis.__sol_nodeHandle(id),
                         getBoundingClientRect: () => bounds,
                         setPointerCapture(pointer = event.pointerId) {
                             if (pointer === event.pointerId) event.__capture = id;

@@ -533,6 +533,26 @@ impl Instance {
         self.input_call(move |core| core.dispatch_pointer(event))
     }
 
+    pub fn dispatch_navigation(
+        &mut self,
+        action: crate::NavigationAction,
+    ) -> Result<InputResult, InputError> {
+        self.input_call(move |core| core.dispatch_navigation(action))
+    }
+
+    pub fn focus(&mut self, handle: ElementHandle) -> Result<InputResult, InputError> {
+        self.input_call(move |core| core.focus(handle))
+    }
+
+    pub fn focus_by_id(&mut self, id: &str) -> Result<InputResult, InputError> {
+        let id = id.to_owned();
+        self.input_call(move |core| core.focus_by_id(&id))
+    }
+
+    pub fn focused_element(&self) -> Result<Option<ElementHandle>, InputError> {
+        self.input_call(InstanceCore::focused_element)
+    }
+
     pub fn blur(&mut self) -> Result<InputResult, InputError> {
         self.input_call(InstanceCore::blur)
     }

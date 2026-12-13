@@ -168,6 +168,8 @@ declare global {
 
 interface NodeHandle {
   readonly __solId: number;
+  focus(): void;
+  blur(): void;
 }
 
 declare module "solite-runtime" {

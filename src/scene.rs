@@ -261,6 +261,23 @@ impl<T> Scene<T> {
         Ok(result)
     }
 
+    /// Route to the focused surface, defaulting to the topmost surface
+    /// so a controller can start interacting before the first pointer press.
+    pub fn dispatch_navigation(
+        &mut self,
+        action: crate::NavigationAction,
+    ) -> Result<InputResult, InputError> {
+        let Some(index) = self
+            .focused
+            .and_then(|id| self.surface_index(id))
+            .or_else(|| self.surfaces.len().checked_sub(1))
+        else {
+            return Ok(InputResult::default());
+        };
+        self.focused = Some(self.surfaces[index].id);
+        self.surfaces[index].instance.dispatch_navigation(action)
+    }
+
     pub fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         let Some(target) = self.focused else {
             return Ok(InputResult::default());

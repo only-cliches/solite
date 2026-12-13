@@ -18,6 +18,9 @@ history before this changelog was introduced; the repository has no release tags
   cancellation, local coordinates, event propagation and consumption.
 - Query the resolved UI with `hit_test` and validate element handles across updates.
 
+- Navigate menus with directional focus, scoped wrapping, autofocus, modal trapping
+  and focus restoration. The optional `gamepad` feature supports desktop, browser
+  and Bevy controller input. See the [navigation guide](NAVIGATION.md).
 - Support `wasm32-unknown-unknown` with WebGPU. Solite paints into a host-composited
   texture on the calling thread, with bundled UI modules, a Fira Mono fallback,
   and asynchronous HTTP resources.

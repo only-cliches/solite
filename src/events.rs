@@ -236,3 +236,16 @@ impl ElementHandle {
         self.node
     }
 }
+
+/// A logical navigation action, independent of the host input device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum NavigationAction {
+    Up,
+    Down,
+    Left,
+    Right,
+    Next,
+    Previous,
+    Submit,
+    Cancel,
+}

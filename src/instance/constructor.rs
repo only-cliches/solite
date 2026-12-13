@@ -214,6 +214,7 @@ impl super::InstanceCore {
             hovered_node_id: None,
             active_node_id: None,
             focused_node_id: None,
+            focus: Default::default(),
             needs_paint: true, // first frame always paints
             animation_origin: web_time::Instant::now(),
             wake,
@@ -394,6 +395,7 @@ impl super::InstanceCore {
             hovered_node_id: None,
             active_node_id: None,
             focused_node_id: None,
+            focus: Default::default(),
             needs_paint: true, // first frame always paints
             animation_origin: web_time::Instant::now(),
             wake,
@@ -588,6 +590,7 @@ impl super::InstanceCore {
             hovered_node_id: None,
             active_node_id: None,
             focused_node_id: None,
+            focus: Default::default(),
             needs_paint: true, // first frame always paints
             animation_origin: web_time::Instant::now(),
             wake,

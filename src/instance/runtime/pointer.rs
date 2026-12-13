@@ -51,7 +51,7 @@ impl InstanceCore {
         result.into()
     }
 
-    fn element_handle(&self, node: usize) -> ElementHandle {
+    pub(super) fn element_handle(&self, node: usize) -> ElementHandle {
         ElementHandle {
             instance: self.pointers.instance,
             node,
@@ -331,6 +331,7 @@ impl InstanceCore {
         let activation = hit.and_then(|h| self.activation_target(h, name));
         let now = web_time::Instant::now();
         if event.phase == Down {
+            self.set_keyboard_mode(false);
             self.momentum = None;
             let (doc_x, doc_y) = self.document_coords_for_client(x, y);
             let overlay = scrollbar::hit_scrollbar(&self.scrollbars, doc_x, doc_y).is_some()

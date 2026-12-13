@@ -32,6 +32,8 @@ import { createStore } from "solid-js";
 // Opaque wrapper for a Rust-side blitz-dom node ID.
 export interface NodeHandle {
   readonly __solId: number;
+  focus(): void;
+  blur(): void;
 }
 
 type PathPart = string | number;
@@ -45,11 +47,16 @@ const handleCache = new Map<number, NodeHandle>();
 const wrap = (id: number): NodeHandle => {
   let handle = handleCache.get(id);
   if (!handle) {
-    handle = { __solId: id };
+    handle = {
+      __solId: id,
+      focus: () => __sol_requestFocus(id, true),
+      blur: () => __sol_requestFocus(id, false),
+    };
     handleCache.set(id, handle);
   }
   return handle;
 };
+(globalThis as any).__sol_nodeHandle = wrap;
 const unwrap = (n: NodeHandle | number | null | undefined): number =>
   typeof n === "number" ? n : n?.__solId ?? 0;
 const unwrapOpt = (n: NodeHandle | number | null | undefined): number | null =>
@@ -64,6 +71,7 @@ const normalizeStateValue = (value: unknown) =>
   value && typeof value === "object" ? value : {};
 
 // Low-level bridge ops provided by Rust on the global scope.
+declare const __sol_requestFocus: (id: number, focused: boolean) => void;
 declare const __sol_createElement: (tag: string) => number;
 declare const __sol_createTextNode: (text: string) => number;
 declare const __sol_setProperty: (

@@ -42,6 +42,7 @@ use style::Atom;
 use style::animation::DocumentAnimationSet;
 use style::attr::{AttrIdentifier, AttrValue};
 use style::data::{ElementData as StyloElementData, ElementStyles};
+use style::invalidation::element::restyle_hints::RestyleHint;
 use style::media_queries::MediaType;
 use style::properties::ComputedValues;
 use style::properties::style_structs::Font;
@@ -59,6 +60,7 @@ use style::{
     stylesheets::{AllowImportRules, DocumentStyleSheet, Origin, Stylesheet},
     stylist::Stylist,
 };
+use style_dom::ElementState;
 use url::Url;
 use web_time::Instant;
 
@@ -229,6 +231,8 @@ pub struct BaseDocument {
     pub(crate) hover_node_is_text: bool,
     /// The node which is currently focussed (if any)
     pub(crate) focus_node_id: Option<usize>,
+    /// Whether the current focus should match `:focus-visible`.
+    focus_visible: bool,
     /// The node which is currently active (if any)
     pub(crate) active_node_id: Option<usize>,
     /// The node which recieved a mousedown event (if any)
@@ -426,6 +430,7 @@ impl BaseDocument {
             hover_node_id: None,
             hover_node_is_text: false,
             focus_node_id: None,
+            focus_visible: false,
             active_node_id: None,
             mousedown_node_id: None,
             has_active_animations: false,
@@ -1240,6 +1245,23 @@ impl BaseDocument {
         }
     }
 
+    /// Set whether the current focus matches `:focus-visible` independently
+    /// from `:focus`. Hosts should set this true for keyboard/gamepad
+    /// navigation and false for pointer-driven focus.
+    pub fn set_focus_visible(&mut self, visible: bool) {
+        self.focus_visible = visible;
+        if let Some(id) = self.focus_node_id {
+            self.snapshot_node_and(id, |node| {
+                if visible {
+                    node.element_state.insert(ElementState::FOCUSRING);
+                } else {
+                    node.element_state.remove(ElementState::FOCUSRING);
+                }
+                node.set_restyle_hint(RestyleHint::restyle_subtree());
+            });
+        }
+    }
+
     pub fn set_mousedown_node_id(&mut self, node_id: Option<usize>) {
         self.mousedown_node_id = node_id;
     }
@@ -1259,7 +1281,14 @@ impl BaseDocument {
         }
 
         // Focus the new node
-        self.snapshot_node_and(focus_node_id, |node| node.focus(shell_provider));
+        let focus_visible = self.focus_visible;
+        self.snapshot_node_and(focus_node_id, |node| {
+            node.focus(shell_provider);
+            if !focus_visible {
+                node.element_state.remove(ElementState::FOCUSRING);
+                node.set_restyle_hint(RestyleHint::restyle_subtree());
+            }
+        });
 
         self.focus_node_id = Some(focus_node_id);
 

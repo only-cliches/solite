@@ -296,14 +296,16 @@ impl ApplicationHandler for MobileApp {
                     event_loop.exit();
                     return;
                 }
-                if self.update_keyboard(&event) {
-                    self.request_redraw();
-                }
                 if let Some(instance) = self.instance.as_mut() {
                     let forwarded = self.bridge.handle(instance, &bridge_event);
+                    if !forwarded.consumed && self.update_keyboard(&event) {
+                        self.request_redraw();
+                    }
                     if forwarded.needs_redraw || forwarded.jobs_pending {
                         self.request_redraw();
                     }
+                } else if self.update_keyboard(&event) {
+                    self.request_redraw();
                 }
             }
             WindowEvent::Focused(false) => {

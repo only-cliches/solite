@@ -252,6 +252,7 @@ pub struct InstanceCore {
     hovered_node_id: Option<usize>,
     active_node_id: Option<usize>,
     focused_node_id: Option<usize>,
+    focus: runtime::FocusState,
     needs_paint: bool,
     animation_origin: web_time::Instant,
     wake: Arc<tokio::sync::Notify>,

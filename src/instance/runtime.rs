@@ -7,6 +7,7 @@ use style_dom::ElementState;
 
 use super::StylesheetId;
 use crate::events::*;
+mod navigation;
 mod pointer;
 use crate::img::ImgEvent;
 use crate::js::TickResult;
@@ -19,6 +20,7 @@ use crate::touch::{ActiveTouch, GestureMode, Momentum, TOUCH_HIT_SLOP};
 use crate::viewport::{FullscreenViewport, ViewportEnvironment};
 #[cfg(feature = "a11y")]
 use accesskit::{Action, ActionData, ActionRequest, Node as A11yNode, Role, Toggled, TreeUpdate};
+pub(super) use navigation::FocusState;
 pub(super) use pointer::PointerRegistry;
 use pointer::PointerState;
 
@@ -38,7 +40,7 @@ impl super::InstanceCore {
     pub fn tick(&mut self) -> TickResult {
         let published = self.js.publish_synced(&self.synced.begin_tick(), "rust");
         let mut result = self.js.tick(&self.state, 256);
-        result.needs_paint |= published;
+        result.needs_paint |= published || self.js.focus_request.get().is_some();
         result.needs_paint |= self.doc.borrow().is_animating();
 
         // Advance the caret blink on the focused native input, if any. The
@@ -129,8 +131,14 @@ impl super::InstanceCore {
         // Compute scrollbar geometry from the resolved layout — final_layout
         // and scroll_offset are now current. Reused by `dispatch_mouse` for
         // scrollbar hit-testing this frame.
-        self.scrollbars = collect_scrollbar_regions(&self.doc.borrow());
         self.pointers.modal = crate::focus::active_modal(&self.doc.borrow());
+        if self.reconcile_focus() {
+            // Focus callbacks and pseudo-classes can change layout.
+            self.doc
+                .borrow_mut()
+                .resolve(self.animation_origin.elapsed().as_secs_f64());
+        }
+        self.scrollbars = collect_scrollbar_regions(&self.doc.borrow());
         let number_input_ids: Vec<usize> = {
             let inputs = self.js.inputs.borrow();
             inputs
@@ -1127,6 +1135,10 @@ impl super::InstanceCore {
 
     fn key_input(&mut self, name: &str, event: KeyboardEvent) -> Result<InputResult, InputError> {
         let mut result = self.prepare_input();
+        if name == "keydown" {
+            self.set_keyboard_mode(true);
+            result.needs_paint |= self.needs_paint;
+        }
         let focused = self.focused_node_id;
         let handled = focused.is_some_and(|id| {
             let doc = self.doc.borrow();
@@ -1209,26 +1221,31 @@ impl super::InstanceCore {
     }
 
     fn focus_adjacent_control(&mut self, backwards: bool) -> TickResult {
-        let control_order =
-            crate::focus::collect_tab_order(&self.doc.borrow(), &self.js.inputs, &self.js.selects);
-
-        if control_order.is_empty() {
-            return TickResult::default();
-        }
-
-        let next_index = match self
-            .focused_node_id
-            .and_then(|id| control_order.iter().position(|candidate| *candidate == id))
-        {
-            Some(current) if backwards => (current + control_order.len() - 1) % control_order.len(),
-            Some(current) => (current + 1) % control_order.len(),
-            None if backwards => control_order.len() - 1,
-            None => 0,
+        let order = self.control_order();
+        let next = if self.focused_node_id.is_some_and(|id| order.contains(&id)) {
+            crate::navigation::choose(
+                &self.doc.borrow(),
+                &order,
+                self.focused_node_id,
+                if backwards {
+                    NavigationAction::Previous
+                } else {
+                    NavigationAction::Next
+                },
+            )
+        } else if backwards {
+            order.last().copied()
+        } else {
+            order.first().copied()
         };
-
-        let mut result = self.set_focused_node(Some(control_order[next_index]), 0.0, 0.0);
-        result.needs_paint = true;
-        result
+        let Some(next) = next else {
+            return TickResult::default();
+        };
+        let result = self.navigate_to(next);
+        TickResult {
+            needs_paint: result.needs_paint,
+            jobs_pending: result.jobs_pending,
+        }
     }
 
     fn dispatch_key(&mut self, event_name: &str, event: KeyboardEvent) -> TickResult {

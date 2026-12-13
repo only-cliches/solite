@@ -5705,11 +5705,16 @@ var handleCache = /* @__PURE__ */ new Map();
 var wrap2 = (id) => {
   let handle = handleCache.get(id);
   if (!handle) {
-    handle = { __solId: id };
+    handle = {
+      __solId: id,
+      focus: () => __sol_requestFocus(id, true),
+      blur: () => __sol_requestFocus(id, false)
+    };
     handleCache.set(id, handle);
   }
   return handle;
 };
+globalThis.__sol_nodeHandle = wrap2;
 var unwrap = (n) => typeof n === "number" ? n : n?.__solId ?? 0;
 var unwrapOpt = (n) => n == null ? null : typeof n === "number" ? n : n.__solId;
 var toPathParts = (path) => path === "" ? [] : path.split(".").map((part) => /^\d+$/.test(part) ? Number(part) : part);

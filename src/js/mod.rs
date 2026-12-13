@@ -257,6 +257,7 @@ pub(crate) struct JsContext {
     /// Most recent boundary error from host-facing JS bridges.
     pub(crate) last_send_event_error: Arc<Mutex<Option<String>>>,
     node_generations: Rc<RefCell<HashMap<usize, u64>>>,
+    pub(crate) focus_request: Rc<std::cell::Cell<Option<(usize, bool)>>>,
 }
 
 impl Drop for JsContext {
@@ -477,6 +478,7 @@ impl JsContext {
             imported_stylesheets,
             last_send_event_error,
             node_generations: Rc::new(RefCell::new(HashMap::new())),
+            focus_request: Default::default(),
         })
     }
 
@@ -512,6 +514,7 @@ impl JsContext {
             imported_stylesheets,
             last_send_event_error,
             node_generations: Rc::new(RefCell::new(HashMap::new())),
+            focus_request: Default::default(),
         })
     }
 
@@ -596,6 +599,10 @@ impl JsContext {
                 .install(ctx.clone())
                 .map_err(|err| JsContextError::MountError(err.to_string()))?;
 
+            let focus_request = Rc::clone(&self.focus_request);
+            ctx.globals().set("__sol_requestFocus", rquickjs::function::Func::from(move |id: usize, focused: bool| {
+                focus_request.set(Some((id, focused)));
+            })).map_err(|err| JsContextError::MountError(err.to_string()))?;
             state::install(ctx.clone(), state)
                 .map_err(|err| JsContextError::MountError(err.to_string()))?;
 

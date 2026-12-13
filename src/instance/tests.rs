@@ -6344,3 +6344,5 @@ fn removing_a_captured_element_invalidates_the_handle() {
     assert!(!ui.has_pointer_capture(4));
     assert!(!ui.is_element_valid(hit));
 }
+
+mod navigation;
