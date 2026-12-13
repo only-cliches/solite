@@ -161,7 +161,7 @@ Input dispatch returns `Result<InputResult, InputError>`. Check `consumed` befor
 - **Game events.** The HUD above reads `speedMph` from the reactive state store. Clicking Pause calls `sendEvent`. Drain the receiver returned at mount with `events.try_recv()` and handle the event named `"pause"` in your game. [HUD state and event handling](demos/drive_game/src/hud.rs)
 - **Shared settings.** Register a Serde value with `ui.register_synced(name, value, mode)?`. Choose `SyncMode::Rust`, `SyncMode::Js`, or `SyncMode::Shared` to control who can write after initialization. Each tick publishes queued Rust values first, then validates and commits JS replacements for Rust to read before the next tick. Use the Rust handle’s `get`, `set`, and `on_change` methods or import `synced` from `solite-runtime` for reactive `get`, `set`, and `onChange` in JS.
 
-See [Virtualized collections](COLLECTIONS.md) for large lists, grids, measurement and scrolling.
+See [Virtualized collections](COLLECTIONS.md) for large lists, grids, trees, tables, measurement and scrolling.
 
 See [Editing text](EDITING.md) for single-line and multiline fields, host clipboard services and IME adapters.
 
@@ -185,10 +185,14 @@ Linking and using the compiler at runtime added **6.13 MiB** over the precompile
 | `jsx-compiler` | Compile JSX/TSX at runtime, including when using `SourceProject::mount_live` and watching the source directory during development. |
 | `winit` | Forward winit window events to a Solite instance. |
 | `a11y` | Connect a winit window to screen readers through AccessKit. Enables `winit`. |
+| `gamepad` | Poll desktop or web gamepads and map controller input to navigation. |
+| `bevy-world` | Bind interactive Solite textures to Bevy meshes and route camera and controller rays. |
 | `bevy` | Composite a Solite overlay onto a Bevy 0.20 3D camera. |
 | `capture` | Read the rendered texture back to a PNG, including from a headless instance. |
 
-For Bevy, add `SolitePlugin` after `DefaultPlugins` and mark a 3D camera with `SoliteCamera`. The plugin composites after 3D post-processing and exposes HUD events as `SoliteEvent` messages. The Bevy adapter currently handles mouse, wheel, touch, and keyboard input. IME composition and screen-reader forwarding are still pending for Bevy. Run `cargo run -p solite-bevy-demo` to try it. [Bevy overlay example](demos/bevy_overlay/src/main.rs)
+For Bevy, add `SolitePlugin` after `DefaultPlugins` and mark a 3D camera with `SoliteCamera`. The plugin composites after 3D post-processing and exposes HUD events as `SoliteEvent` messages. The overlay forwards mouse, wheel, touch, keyboard and IME events. Screen-reader forwarding is still pending for Bevy. Run `cargo run -p solite-bevy-demo` to try it. [Bevy overlay example](demos/bevy_overlay/src/main.rs)
+
+For interactive meshes, see [World-space UI](WORLD.md). Run the dashboard and settings example with `cargo run --example world_dashboard --features bevy-world-demo`. Custom engines can use `solite::world` without enabling Bevy.
 
 ### Mobile fullscreen and desktop driving demo
 

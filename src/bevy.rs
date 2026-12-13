@@ -36,12 +36,16 @@ use bevy::{
 };
 use tokio::sync::mpsc;
 
+#[cfg(feature = "bevy-world")]
+use crate::bevy_world::{self, SoliteWorldCamera, SoliteWorldInput, SoliteWorldRegistry};
 use crate::instance::InstanceCore as Instance;
 use crate::{
     Event, InstanceConfig, KeyboardEvent, MouseButton, MouseEvent, StateHandle, TextInputEvent,
     TextInputState, TouchEvent, TouchPhase, VirtualSourceFile,
     gpu::{BlitColorSpace, BlitContext, BlitDraw},
 };
+#[cfg(feature = "bevy-world")]
+use bevy::{camera::visibility::VisibleEntities, picking::mesh_picking::ray_cast::MeshRayCast};
 
 /// Logical pixel bounds of the overlay in the primary window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,12 +222,7 @@ impl Plugin for SolitePlugin {
             .add_systems(PreUpdate, forward_input)
             .add_systems(PostUpdate, update_ui);
         #[cfg(feature = "gamepad")]
-        app.init_resource::<SoliteGamepad>().add_systems(
-            PreUpdate,
-            forward_gamepads
-                .after(bevy::input::InputSystems)
-                .after(forward_input),
-        );
+        install_gamepads(app);
         let render_app = app
             .get_sub_app_mut(RenderApp)
             .expect("SolitePlugin requires Bevy's RenderPlugin");
@@ -341,12 +340,38 @@ fn extract_overlay(
     }
 }
 
+#[cfg(feature = "gamepad")]
+struct ControllerPlugin;
+
+#[cfg(feature = "gamepad")]
+pub(crate) fn install_gamepads(app: &mut App) {
+    if !app.is_plugin_added::<ControllerPlugin>() {
+        app.add_plugins(ControllerPlugin);
+    }
+}
+
+#[cfg(feature = "gamepad")]
+impl Plugin for ControllerPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<SoliteInput>();
+        app.init_resource::<SoliteGamepad>().add_systems(
+            PreUpdate,
+            forward_gamepads
+                .after(bevy::input::InputSystems)
+                .after(forward_input),
+        );
+    }
+}
+
 /// Configure or disable navigation driven by Bevy's controller components.
 #[cfg(feature = "gamepad")]
 #[derive(Resource)]
 pub struct SoliteGamepad {
     pub enabled: bool,
     pub navigation: crate::gamepad::GamepadNavigation,
+    /// Set a world UI entity to route controller actions there instead of the HUD.
+    #[cfg(feature = "bevy-world")]
+    pub world_ui: Option<Entity>,
     active: Option<Entity>,
 }
 
@@ -356,6 +381,8 @@ impl Default for SoliteGamepad {
         Self {
             enabled: true,
             navigation: Default::default(),
+            #[cfg(feature = "bevy-world")]
+            world_ui: None,
             active: None,
         }
     }
@@ -363,7 +390,9 @@ impl Default for SoliteGamepad {
 
 #[cfg(feature = "gamepad")]
 fn forward_gamepads(
-    mut ui: NonSendMut<SoliteUi>,
+    mut overlay: Option<NonSendMut<SoliteUi>>,
+    #[cfg(feature = "bevy-world")] mut registry: Option<NonSendMut<SoliteWorldRegistry>>,
+    #[cfg(feature = "bevy-world")] mut world_results: Option<MessageWriter<SoliteWorldInput>>,
     mut config: ResMut<SoliteGamepad>,
     time: Res<Time>,
     pads: Query<(Entity, &Gamepad)>,
@@ -378,6 +407,25 @@ fn forward_gamepads(
     if let Some((_, pad)) = selected {
         let state = crate::gamepad::bevy_gamepad_state(pad);
         for action in config.navigation.update(state, time.delta_secs()) {
+            #[cfg(feature = "bevy-world")]
+            if let Some(target) = config.world_ui
+                && let Some(registry) = registry.as_mut()
+                && registry.contains_ui(target)
+            {
+                let result = registry
+                    .dispatch_navigation(target, action)
+                    .unwrap_or_default();
+                results.write(SoliteInput(result));
+                if let Some(writer) = world_results.as_mut() {
+                    writer.write(SoliteWorldInput {
+                        ui: target,
+                        surface: Entity::PLACEHOLDER,
+                        result,
+                    });
+                }
+                continue;
+            }
+            let Some(ui) = overlay.as_mut() else { continue };
             ui.last_input = ui.instance.dispatch_navigation(action).unwrap_or_default();
             ui.focused |= ui.last_input.consumed;
             results.write(SoliteInput(ui.last_input));
@@ -385,12 +433,18 @@ fn forward_gamepads(
     }
 }
 
-// shortcut: IME composition and accessibility are not forwarded; connect them when supported by the host integration.
 fn forward_input(
     mut ui: NonSendMut<SoliteUi>,
     mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
     mut input: MessageReader<WindowEvent>,
     mut input_results: MessageWriter<SoliteInput>,
+    #[cfg(feature = "bevy-world")] mut world_results: Option<MessageWriter<SoliteWorldInput>>,
+    #[cfg(feature = "bevy-world")] mut world_registry: Option<NonSendMut<SoliteWorldRegistry>>,
+    #[cfg(feature = "bevy-world")] mut world_raycast: Option<MeshRayCast>,
+    #[cfg(feature = "bevy-world")] world_cameras: Query<
+        (Entity, &Camera, &GlobalTransform, &VisibleEntities),
+        With<SoliteWorldCamera>,
+    >,
 ) {
     let Ok((window_id, mut window)) = windows.single_mut() else {
         return;
@@ -402,10 +456,67 @@ fn forward_input(
             WindowEvent::CursorMoved(e) if e.window == window_id => {
                 ui.cursor = (e.position.x - rect.x as f32, e.position.y - rect.y as f32);
                 let (x, y) = ui.cursor;
+                #[cfg(feature = "bevy-world")]
+                let captured = forward_world_pointer(
+                    &mut world_registry,
+                    &mut world_raycast,
+                    &world_cameras,
+                    crate::PointerEvent {
+                        id: crate::PointerEvent::MOUSE_ID,
+                        kind: crate::PointerKind::Mouse,
+                        phase: crate::PointerPhase::Move,
+                        x: e.position.x,
+                        y: e.position.y,
+                        button: None,
+                        buttons: crate::PointerButtons::default(),
+                        pressure: None,
+                    },
+                    true,
+                );
+                #[cfg(feature = "bevy-world")]
+                if let Some(result) = captured {
+                    ui.last_input = result.result;
+                    input_results.write(SoliteInput(ui.last_input));
+                    if let Some(writer) = world_results.as_mut() {
+                        writer.write(result);
+                    }
+                    continue;
+                }
                 ui.last_input = ui
                     .instance
                     .dispatch_mouse(x, y, MouseEvent::Move { x, y })
                     .unwrap_or_default();
+                #[cfg(feature = "bevy-world")]
+                if !ui.last_input.consumed {
+                    if let Some(result) = forward_world_pointer(
+                        &mut world_registry,
+                        &mut world_raycast,
+                        &world_cameras,
+                        crate::PointerEvent {
+                            id: crate::PointerEvent::MOUSE_ID,
+                            kind: crate::PointerKind::Mouse,
+                            phase: crate::PointerPhase::Move,
+                            x: e.position.x,
+                            y: e.position.y,
+                            button: None,
+                            buttons: crate::PointerButtons::default(),
+                            pressure: None,
+                        },
+                        false,
+                    ) {
+                        ui.last_input = ui.last_input.merge(result.result);
+                        if let Some(writer) = world_results.as_mut() {
+                            writer.write(result);
+                        }
+                    }
+                } else if let Some(registry) = world_registry.as_mut()
+                    && let Ok(Some(result)) = registry.cancel_pointer(crate::PointerEvent::MOUSE_ID)
+                {
+                    ui.last_input = ui.last_input.merge(result.result);
+                    if let Some(writer) = world_results.as_mut() {
+                        writer.write(result);
+                    }
+                }
             }
             WindowEvent::CursorLeft(e) if e.window == window_id => {
                 ui.cursor = (-1.0, -1.0);
@@ -430,7 +541,57 @@ fn forward_input(
                     ButtonState::Pressed => MouseEvent::Down { x, y, button },
                     ButtonState::Released => MouseEvent::Up { x, y, button },
                 };
+                #[cfg(feature = "bevy-world")]
+                let pointer_event =
+                    crate::PointerEvent::mouse(x + rect.x as f32, y + rect.y as f32, event);
+                #[cfg(feature = "bevy-world")]
+                if let Some(result) = forward_world_pointer(
+                    &mut world_registry,
+                    &mut world_raycast,
+                    &world_cameras,
+                    pointer_event,
+                    true,
+                ) {
+                    ui.last_input = result.result;
+                    input_results.write(SoliteInput(ui.last_input));
+                    if let Some(writer) = world_results.as_mut() {
+                        writer.write(result);
+                    }
+                    continue;
+                }
                 ui.last_input = ui.instance.dispatch_mouse(x, y, event).unwrap_or_default();
+                #[cfg(feature = "bevy-world")]
+                if !ui.last_input.consumed {
+                    if let Some(result) = forward_world_pointer(
+                        &mut world_registry,
+                        &mut world_raycast,
+                        &world_cameras,
+                        pointer_event,
+                        false,
+                    ) {
+                        if pointer_event.phase == crate::PointerPhase::Down {
+                            let mut cancel = pointer_event.at([x, y]);
+                            cancel.phase = crate::PointerPhase::Cancel;
+                            cancel.buttons = crate::PointerButtons::default();
+                            if let Ok(cleanup) = ui.instance.dispatch_pointer(cancel) {
+                                ui.last_input.needs_paint |= cleanup.needs_paint;
+                                ui.last_input.jobs_pending |= cleanup.jobs_pending;
+                            }
+                        }
+                        ui.last_input = ui.last_input.merge(result.result);
+                        if let Some(writer) = world_results.as_mut() {
+                            writer.write(result);
+                        }
+                    }
+                } else if e.state == ButtonState::Released
+                    && let Some(registry) = world_registry.as_mut()
+                    && let Ok(Some(result)) = registry.cancel_pointer(crate::PointerEvent::MOUSE_ID)
+                {
+                    ui.last_input = ui.last_input.merge(result.result);
+                    if let Some(writer) = world_results.as_mut() {
+                        writer.write(result);
+                    }
+                }
             }
             WindowEvent::MouseWheel(e) if e.window == window_id => {
                 let factor = if e.unit == MouseScrollUnit::Line {
@@ -439,6 +600,23 @@ fn forward_input(
                     1.0
                 };
                 let (x, y) = ui.cursor;
+                #[cfg(feature = "bevy-world")]
+                if let Some(result) = forward_world_wheel(
+                    &mut world_registry,
+                    &mut world_raycast,
+                    &world_cameras,
+                    Vec2::new(x + rect.x as f32, y + rect.y as f32),
+                    e.x * factor,
+                    e.y * factor,
+                    true,
+                ) {
+                    ui.last_input = result.result;
+                    input_results.write(SoliteInput(ui.last_input));
+                    if let Some(writer) = world_results.as_mut() {
+                        writer.write(result);
+                    }
+                    continue;
+                }
                 ui.last_input = ui
                     .instance
                     .dispatch_mouse(
@@ -452,6 +630,23 @@ fn forward_input(
                         },
                     )
                     .unwrap_or_default();
+                #[cfg(feature = "bevy-world")]
+                if !ui.last_input.consumed {
+                    if let Some(result) = forward_world_wheel(
+                        &mut world_registry,
+                        &mut world_raycast,
+                        &world_cameras,
+                        Vec2::new(x + rect.x as f32, y + rect.y as f32),
+                        e.x * factor,
+                        e.y * factor,
+                        false,
+                    ) {
+                        ui.last_input = ui.last_input.merge(result.result);
+                        if let Some(writer) = world_results.as_mut() {
+                            writer.write(result);
+                        }
+                    }
+                }
             }
             WindowEvent::TouchInput(e) if e.window == window_id => {
                 let x = e.position.x - rect.x as f32;
@@ -466,6 +661,29 @@ fn forward_input(
                     ui.focused =
                         x >= 0.0 && y >= 0.0 && x < rect.width as f32 && y < rect.height as f32;
                 }
+                #[cfg(feature = "bevy-world")]
+                let pointer_event: crate::PointerEvent = TouchEvent {
+                    id: e.id,
+                    phase,
+                    x: e.position.x,
+                    y: e.position.y,
+                }
+                .into();
+                #[cfg(feature = "bevy-world")]
+                if let Some(result) = forward_world_pointer(
+                    &mut world_registry,
+                    &mut world_raycast,
+                    &world_cameras,
+                    pointer_event,
+                    true,
+                ) {
+                    ui.last_input = result.result;
+                    input_results.write(SoliteInput(ui.last_input));
+                    if let Some(writer) = world_results.as_mut() {
+                        writer.write(result);
+                    }
+                    continue;
+                }
                 ui.last_input = ui
                     .instance
                     .dispatch_touch(TouchEvent {
@@ -475,6 +693,38 @@ fn forward_input(
                         y,
                     })
                     .unwrap_or_default();
+                #[cfg(feature = "bevy-world")]
+                if !ui.last_input.consumed {
+                    if let Some(result) = forward_world_pointer(
+                        &mut world_registry,
+                        &mut world_raycast,
+                        &world_cameras,
+                        pointer_event,
+                        false,
+                    ) {
+                        if pointer_event.phase == crate::PointerPhase::Down {
+                            let mut cancel = pointer_event.at([x, y]);
+                            cancel.phase = crate::PointerPhase::Cancel;
+                            cancel.buttons = crate::PointerButtons::default();
+                            if let Ok(cleanup) = ui.instance.dispatch_pointer(cancel) {
+                                ui.last_input.needs_paint |= cleanup.needs_paint;
+                                ui.last_input.jobs_pending |= cleanup.jobs_pending;
+                            }
+                        }
+                        ui.last_input = ui.last_input.merge(result.result);
+                        if let Some(writer) = world_results.as_mut() {
+                            writer.write(result);
+                        }
+                    }
+                } else if phase == TouchPhase::Moved
+                    && let Some(registry) = world_registry.as_mut()
+                    && let Ok(Some(result)) = registry.cancel_pointer(e.id)
+                {
+                    ui.last_input = ui.last_input.merge(result.result);
+                    if let Some(writer) = world_results.as_mut() {
+                        writer.write(result);
+                    }
+                }
             }
             WindowEvent::KeyboardInput(e) if e.window == window_id => {
                 let pressed = e.state == ButtonState::Pressed;
@@ -577,6 +827,12 @@ fn forward_input(
                 ui.cursor = (-1.0, -1.0);
                 ui.keys.clear();
                 ui.last_input = ui.instance.cancel_pointers().unwrap_or_default();
+                #[cfg(feature = "bevy-world")]
+                if let Some(registry) = world_registry.as_mut()
+                    && let Ok(result) = registry.cancel_all_pointers()
+                {
+                    ui.last_input = ui.last_input.merge(result);
+                }
                 if std::mem::replace(&mut ui.ime_composing, false) {
                     let cancel = ui
                         .instance
@@ -595,6 +851,80 @@ fn forward_input(
         }
         input_results.write(SoliteInput(ui.last_input));
     }
+}
+
+#[cfg(feature = "bevy-world")]
+fn forward_world_pointer(
+    registry: &mut Option<NonSendMut<SoliteWorldRegistry>>,
+    raycast: &mut Option<MeshRayCast>,
+    cameras: &Query<(Entity, &Camera, &GlobalTransform, &VisibleEntities), With<SoliteWorldCamera>>,
+    event: crate::PointerEvent,
+    captured_only: bool,
+) -> Option<SoliteWorldInput> {
+    let registry = registry.as_mut()?;
+    let registry: &mut SoliteWorldRegistry = &mut **registry;
+    let raycast = raycast.as_mut()?;
+    if captured_only {
+        let existing = if matches!(
+            event.phase,
+            crate::PointerPhase::Up | crate::PointerPhase::Cancel
+        ) {
+            registry.has_pointer_target(event.id)
+        } else {
+            registry.has_pointer_capture(event.id)
+        };
+        if !existing {
+            return None;
+        }
+    }
+    let requested = if captured_only {
+        registry.pointer_camera(event.id)
+    } else {
+        None
+    };
+    let Some((camera, ray)) =
+        bevy_world::camera_ray(cameras, Vec2::new(event.x, event.y), requested)
+    else {
+        return registry.cancel_pointer(event.id).ok().flatten();
+    };
+    bevy_world::cast_and_route(registry, raycast, ray, event, Some(camera), cameras)
+        .ok()
+        .flatten()
+}
+
+#[cfg(feature = "bevy-world")]
+fn forward_world_wheel(
+    registry: &mut Option<NonSendMut<SoliteWorldRegistry>>,
+    raycast: &mut Option<MeshRayCast>,
+    cameras: &Query<(Entity, &Camera, &GlobalTransform, &VisibleEntities), With<SoliteWorldCamera>>,
+    position: Vec2,
+    delta_x: f32,
+    delta_y: f32,
+    captured_only: bool,
+) -> Option<SoliteWorldInput> {
+    let registry = registry.as_mut()?;
+    let registry: &mut SoliteWorldRegistry = &mut **registry;
+    let raycast = raycast.as_mut()?;
+    let active = registry.has_pointer_capture(crate::PointerEvent::MOUSE_ID);
+    if captured_only && !active {
+        return None;
+    }
+    let requested = if active {
+        registry.pointer_camera(crate::PointerEvent::MOUSE_ID)
+    } else {
+        None
+    };
+    let (camera, ray) = bevy_world::camera_ray(cameras, position, requested)?;
+    let ray = bevy_world::bevy_ray(ray)?;
+    let hit = bevy_world::cast_visible_hit(raycast, ray, Some(camera), cameras)
+        .filter(|(id, _)| registry.accepts_camera(*id, Some(camera)));
+    if !active && hit.is_none() {
+        return None;
+    }
+    registry
+        .dispatch_wheel(ray, hit, crate::PointerEvent::MOUSE_ID, delta_x, delta_y)
+        .ok()
+        .flatten()
 }
 
 fn sync_ime_window(ui: &mut SoliteUi, window: &mut Window, rect: OverlayRect) {

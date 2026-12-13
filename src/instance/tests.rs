@@ -6345,7 +6345,8 @@ fn removing_a_captured_element_invalidates_the_handle() {
     assert!(!ui.is_element_valid(hit));
 }
 
-mod editor;
-mod navigation;
 mod collections;
 mod data;
+mod editor;
+mod navigation;
+mod world;

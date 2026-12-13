@@ -35,6 +35,8 @@ winit = ["dep:winit"]
 a11y = ["winit", "dep:accesskit", "dep:accesskit_winit"]
 # Bevy plugin for a single UI overlay on a 3D camera.
 bevy = ["dep:bevy"]
+bevy-world = ["bevy", "bevy/bevy_pbr", "bevy/bevy_picking", "bevy/mesh_picking"]
+bevy-world-demo = ["bevy-world", "jsx-compiler", "bevy/bevy_winit", "bevy/x11", "bevy/async_executor", "bevy/multi_threaded", "bevy/bevy_log"]
 gamepad = ["dep:gilrs", "dep:web-sys", "dep:js-sys", "dep:wasm-bindgen"]
 
 [dependencies]
@@ -167,3 +169,7 @@ required-features = ["winit", "jsx-compiler"]
 [[example]]
 name = "collections"
 required-features = ["winit", "jsx-compiler"]
+
+[[example]]
+name = "world_dashboard"
+required-features = ["bevy-world-demo"]

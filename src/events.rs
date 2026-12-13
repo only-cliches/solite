@@ -169,6 +169,12 @@ pub struct PointerEvent {
 impl PointerEvent {
     pub const MOUSE_ID: PointerId = u64::MAX;
 
+    /// Retain contact identity and button state while mapping to a UI surface.
+    pub fn at(mut self, point: [f32; 2]) -> Self {
+        [self.x, self.y] = point;
+        self
+    }
+
     /// Convert a mouse button or motion event. Route wheel events separately.
     pub(crate) fn mouse(x: f32, y: f32, event: MouseEvent) -> Self {
         let (phase, button, buttons) = match event {

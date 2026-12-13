@@ -17,6 +17,11 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Added
 
+- Route rays and mesh UV hits into world-space UI with per-surface scaling,
+  texture sharing and pointer capture. The optional `bevy-world` feature adds
+  mesh materials, camera-aware picking, entity state and HUD routing. See the
+  [interactive dashboard](WORLD.md).
+
 - Explore hierarchical and tabular data with `TreeView` and `DataGrid`,
   including lazy branches, sorting, filtering, column resizing, selection,
   editable cell templates and accessible row positions.

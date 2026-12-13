@@ -1,5 +1,7 @@
 #[cfg(feature = "bevy")]
 pub mod bevy;
+#[cfg(feature = "bevy-world")]
+pub mod bevy_world;
 #[cfg(all(feature = "capture", not(target_arch = "wasm32")))]
 pub mod capture;
 mod events;
@@ -30,6 +32,7 @@ mod viewport;
 mod winit_integration;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod workflow;
+pub mod world;
 
 // The JSX/TS compiler and AOT bundler live in the lightweight `solite-build`
 // crate (so it can be a build-dependency without pulling in the renderer). Their
