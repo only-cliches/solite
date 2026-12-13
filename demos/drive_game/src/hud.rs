@@ -209,6 +209,17 @@ impl WinitEventTarget for Hud {
         self.instance.dispatch_mouse(x, y, event)
     }
 
+    fn dispatch_text_input(
+        &mut self,
+        event: solite::TextInputEvent,
+    ) -> Result<InputResult, InputError> {
+        self.instance.dispatch_text_input(event)
+    }
+
+    fn text_input_state(&mut self) -> Result<Option<solite::TextInputState>, InputError> {
+        self.instance.text_input_state()
+    }
+
     fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         self.instance.dispatch_key_down(event)
     }

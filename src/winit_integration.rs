@@ -86,8 +86,13 @@ pub trait WinitEventTarget {
     ) -> Result<InputResult, InputError>;
     fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError>;
     fn dispatch_key_up(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError>;
-    fn dispatch_text_input(&mut self, event: TextInputEvent) -> Result<InputResult, InputError>;
-    fn text_input_state(&mut self) -> Result<Option<TextInputState>, InputError>;
+    /// Targets without text fields can leave IME input to the host.
+    fn dispatch_text_input(&mut self, _event: TextInputEvent) -> Result<InputResult, InputError> {
+        Ok(InputResult::default())
+    }
+    fn text_input_state(&mut self) -> Result<Option<TextInputState>, InputError> {
+        Ok(None)
+    }
     fn cancel_pointers(&mut self) -> Result<InputResult, InputError>;
     /// Forward a single-finger touch event. The default implementation maps
     /// touch onto the mouse pipeline (Started→Down, Moved→Move, Ended

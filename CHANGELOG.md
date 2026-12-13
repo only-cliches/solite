@@ -7,6 +7,9 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Changed
 
+- Keep IME forwarding optional for custom winit targets and forward text input
+  through the driving HUD.
+
 - **Breaking** — Pointer, mouse, touch, wheel and keyboard dispatch return
   `Result<InputResult, InputError>` synchronously. Native painting stays asynchronous.
 - **Breaking** — Pointer clicks activate on release over the original control.
