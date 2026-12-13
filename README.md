@@ -155,6 +155,8 @@ Solite accepts TTF, OTF, WOFF, and WOFF2. Use `ui.register_font_from_path("Cockp
 
 ### Connect input, events, and state
 
+Input dispatch returns `Result<InputResult, InputError>`. Check `consumed` before passing an event to gameplay. See the [0.4 migration guide](MIGRATION.md) for pointer capture, multitouch, and release-based clicks.
+
 - **Accessible controls and pointer interactions.** Use familiar HTML5-style text fields, sliders, checkboxes, radio buttons, and select menus, with form semantics exposed through AccessKit. Forward mouse and touch input for interactions such as dragging sliders, scrollbars, and custom UI elements. The optional `winit` bridge translates window events, and `a11y` connects the UI to screen readers. [Form controls](examples/kitchen_sink.rs) · [Accessibility and touch](examples/a11y_touch.rs)
 - **Game events.** The HUD above reads `speedMph` from the reactive state store. Clicking Pause calls `sendEvent`. Drain the receiver returned at mount with `events.try_recv()` and handle the event named `"pause"` in your game. [HUD state and event handling](demos/drive_game/src/hud.rs)
 - **Shared settings.** Register a Serde value with `ui.register_synced(name, value, mode)?`. Choose `SyncMode::Rust`, `SyncMode::Js`, or `SyncMode::Shared` to control who can write after initialization. Each tick publishes queued Rust values first, then validates and commits JS replacements for Rust to read before the next tick. Use the Rust handle’s `get`, `set`, and `on_change` methods or import `synced` from `solite-runtime` for reactive `get`, `set`, and `onChange` in JS.

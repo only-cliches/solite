@@ -40,6 +40,7 @@ pub(crate) struct DomBridge {
     /// CSS modules imported for side effects, keyed by their resolved module
     /// path so development tooling can replace them without remounting.
     pub imported_stylesheets: Rc<RefCell<HashMap<String, String>>>,
+    pub node_generations: Rc<RefCell<HashMap<usize, u64>>>,
 }
 
 fn html_qual(tag: &str) -> QualName {
@@ -258,6 +259,7 @@ impl DomBridge {
         img_watcher: ImgWatcherHandle,
         base_url: Rc<RefCell<Url>>,
         imported_stylesheets: Rc<RefCell<HashMap<String, String>>>,
+        node_generations: Rc<RefCell<HashMap<usize, u64>>>,
     ) -> Self {
         Self {
             doc,
@@ -267,6 +269,7 @@ impl DomBridge {
             img_watcher,
             base_url,
             imported_stylesheets,
+            node_generations,
         }
     }
 
@@ -707,11 +710,42 @@ impl DomBridge {
         // ── __sol_extractEventName — JS helper ─────────────────────────────────
         ctx.eval::<(), _>(
             r#"
+            // Keep event objects and their callbacks in QuickJS so references
+            // between an event and its methods are visible to its cycle collector.
+            globalThis.__sol_pointerEvent = function(event) {
+                event.__stopped = event.__consumed = event.defaultPrevented = false;
+                event.preventDefault = () => { event.defaultPrevented = true; };
+                event.stopPropagation = () => { event.__stopped = true; };
+                event.consume = () => { event.__consumed = true; };
+                return function(id, x, y, width, height) {
+                    const bounds = { x, y, left: x, top: y, width, height,
+                                     right: x + width, bottom: y + height };
+                    event.localX = event.clientX - x;
+                    event.localY = event.clientY - y;
+                    event.bounds = bounds;
+                    event.currentTarget = {
+                        __solId: id,
+                        getBoundingClientRect: () => bounds,
+                        setPointerCapture(pointer = event.pointerId) {
+                            if (pointer === event.pointerId) event.__capture = id;
+                        },
+                        releasePointerCapture(pointer = event.pointerId) {
+                            if (pointer === event.pointerId) event.__capture = null;
+                        }
+                    };
+                    event.setPointerCapture = event.currentTarget.setPointerCapture;
+                    event.releasePointerCapture = event.currentTarget.releasePointerCapture;
+                };
+            };
             globalThis.__sol_extractEventName = function(key) {
                 let event = null;
                 if (key.startsWith('on:')) event = key.slice(3).toLowerCase();
                 else if (key.startsWith('on') && key.length > 2) event = key.slice(2).toLowerCase();
                 else return null;
+
+                if (event.endsWith('capture') && event !== 'gotpointercapture' && event !== 'lostpointercapture') {
+                    return event.slice(0, -7) + ':capture';
+                }
 
                 switch (event) {
                     case 'hoverenter':
@@ -804,11 +838,23 @@ impl DomBridge {
         {
             let doc = Rc::clone(&self.doc);
             let selects = Rc::clone(&self.selects);
+            let generations = Rc::clone(&self.node_generations);
             globals.set(
                 "__sol_removeNode",
                 Function::new(
                     ctx.clone(),
                     move |_parent: usize, node: usize| -> JsResult<()> {
+                        let mut removed = Vec::new();
+                        {
+                            let borrow = doc.borrow();
+                            let mut pending = vec![node];
+                            while let Some(id) = pending.pop() {
+                                if let Some(n) = borrow.get_node(id) {
+                                    removed.push(id);
+                                    pending.extend(n.children.iter().copied());
+                                }
+                            }
+                        }
                         // Find parent select before removal
                         let parent_select = {
                             let borrow = doc.borrow();
@@ -816,6 +862,12 @@ impl DomBridge {
                         };
 
                         doc.borrow_mut().mutate().remove_node(node);
+                        {
+                            let mut map = generations.borrow_mut();
+                            for id in removed {
+                                *map.entry(id).or_insert(0) += 1;
+                            }
+                        }
 
                         // Rebuild select state if this was an option
                         if let Some(select_id) = parent_select {
@@ -969,6 +1021,7 @@ mod tests {
             img_watcher,
             base_url,
             imported_stylesheets,
+            Rc::new(RefCell::new(HashMap::new())),
         );
         (doc, handlers, bridge)
     }

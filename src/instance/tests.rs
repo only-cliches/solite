@@ -192,18 +192,17 @@ async fn try_make_test_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>),
     Ok((Arc::new(device), Arc::new(queue)))
 }
 
-async fn make_test_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
-    try_make_test_device()
-        .await
-        .expect("no adapter available for test")
-}
-
 fn test_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
-    pollster::block_on(make_test_device())
+    try_test_device().expect("no adapter available for test")
 }
 
 fn try_test_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>), String> {
-    pollster::block_on(try_make_test_device())
+    // Avoid loading and unloading the Vulkan driver independently on every
+    // test thread. Textures, painters and documents stay local to each test.
+    type TestDevice = (Arc<wgpu::Device>, Arc<wgpu::Queue>);
+    static GPU: std::sync::OnceLock<Result<TestDevice, String>> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| pollster::block_on(try_make_test_device()))
+        .clone()
 }
 
 /// Render `instance` and read its output texture back into tightly-packed RGBA8.
@@ -235,6 +234,18 @@ fn make_key_event(
     }
 }
 
+fn click_at(instance: &mut Instance, x: f32, y: f32) -> crate::InputResult {
+    let button = MouseButton::Left;
+    let down = instance
+        .dispatch_mouse(x, y, MouseEvent::Down { x, y, button })
+        .unwrap();
+    down.merge(
+        instance
+            .dispatch_mouse(x, y, MouseEvent::Up { x, y, button })
+            .unwrap(),
+    )
+}
+
 #[test]
 fn dispatch_mouse_click_updates_rust_state() {
     let (device, queue) = test_device();
@@ -258,27 +269,11 @@ fn dispatch_mouse_click_updates_rust_state() {
 
     let _ = instance.render();
 
-    let result = instance.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    let result = click_at(&mut instance, 10.0, 10.0);
     assert!(result.needs_paint);
     assert_eq!(state.get("clicked"), Some(json!(true)));
 
-    let result_again = instance.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    let result_again = click_at(&mut instance, 10.0, 10.0);
     assert!(result_again.needs_paint);
     assert_eq!(state.get("clicked"), Some(json!(true)));
 }
@@ -487,34 +482,14 @@ fn resize_updates_size_and_keeps_click_working() {
     );
     let state = instance.state();
     let _ = instance.render();
-    assert!(
-        instance
-            .dispatch_mouse(
-                20.0,
-                20.0,
-                MouseEvent::Down {
-                    x: 20.0,
-                    y: 20.0,
-                    button: MouseButton::Left,
-                },
-            )
-            .needs_paint
-    );
+    assert!(click_at(&mut instance, 20., 20.).needs_paint);
     assert_eq!(state.get("count"), Some(json!(1)));
 
     instance.resize(220, 80);
     assert_eq!(instance.size(), (220, 80));
     let _ = instance.render();
 
-    let second = instance.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    let second = click_at(&mut instance, 10.0, 10.0);
     assert!(second.needs_paint);
     assert_eq!(state.get("count"), Some(json!(2)));
 }
@@ -555,7 +530,9 @@ fn dispatch_mouse_move_updates_hover_state_and_handlers() {
             .is_some_and(|n| n.is_hovered())
     );
 
-    let enter = instance.dispatch_mouse(10.0, 10.0, MouseEvent::Move { x: 10.0, y: 10.0 });
+    let enter = instance
+        .dispatch_mouse(10.0, 10.0, MouseEvent::Move { x: 10.0, y: 10.0 })
+        .unwrap();
     assert!(enter.needs_paint);
 
     assert!(
@@ -577,7 +554,10 @@ fn dispatch_mouse_move_updates_hover_state_and_handlers() {
     assert_eq!(state.get("enterCurrent"), Some(json!(btn_id)));
     assert_eq!(state.get("enterRelated"), Some(json!(null)));
 
-    let stay = instance.dispatch_mouse(20.0, 20.0, MouseEvent::Move { x: 20.0, y: 20.0 });
+    let _ = instance.render();
+    let stay = instance
+        .dispatch_mouse(20.0, 20.0, MouseEvent::Move { x: 20.0, y: 20.0 })
+        .unwrap();
     assert!(!stay.needs_paint);
     assert_eq!(state.get("over"), Some(json!(1)));
     assert_eq!(state.get("enter"), Some(json!(1)));
@@ -585,7 +565,9 @@ fn dispatch_mouse_move_updates_hover_state_and_handlers() {
     assert_eq!(state.get("hoverEnter"), Some(json!(1)));
     assert!(state.get("out").is_none());
 
-    let leave = instance.dispatch_mouse(500.0, 500.0, MouseEvent::Move { x: 500.0, y: 500.0 });
+    let leave = instance
+        .dispatch_mouse(500.0, 500.0, MouseEvent::Move { x: 500.0, y: 500.0 })
+        .unwrap();
     assert!(leave.needs_paint);
 
     assert!(
@@ -641,7 +623,7 @@ fn dispatch_wheel_scrolls_and_dispatches_events() {
         .scroll_offset
         .y;
 
-    let result = instance.dispatch_wheel(10.0, 10.0, 0.0, 40.0);
+    let result = instance.dispatch_wheel(10.0, 10.0, 0.0, 40.0).unwrap();
     assert!(result.needs_paint);
 
     let after_top = instance
@@ -719,26 +701,10 @@ fn two_instances_share_device_and_keep_state_independent() {
     let _ = a.render();
     let _ = b.render();
 
-    let click_a = a.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    let click_a = click_at(&mut a, 10.0, 10.0);
     assert!(click_a.needs_paint);
 
-    let click_b = b.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    let click_b = click_at(&mut b, 10.0, 10.0);
     assert!(click_b.needs_paint);
 
     assert_eq!(state_a.get("clicked"), Some(json!(true)));
@@ -750,18 +716,7 @@ fn two_instances_share_device_and_keep_state_independent() {
 
     let _ = a.render();
     let _ = b.render();
-    assert!(
-        a.dispatch_mouse(
-            8.0,
-            8.0,
-            MouseEvent::Down {
-                x: 8.0,
-                y: 8.0,
-                button: MouseButton::Left,
-            },
-        )
-        .needs_paint
-    );
+    assert!(click_at(&mut a, 8.0, 8.0).needs_paint);
 }
 
 // Regression: a reactive child that always resolves to a string should
@@ -891,28 +846,12 @@ fn click_triggers_reactive_list_update() {
     let _ = instance.render();
     assert_eq!(instance.state().get("listLen"), Some(json!(0)));
 
-    // Click the button — Down{Left} fires "click" in solite.
-    let _ = instance.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    // A complete press and release activates the button.
+    let _ = click_at(&mut instance, 10.0, 10.0);
     assert_eq!(instance.state().get("count"), Some(json!(1)));
     assert_eq!(instance.state().get("listLen"), Some(json!(1)));
 
-    let _ = instance.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    let _ = click_at(&mut instance, 10.0, 10.0);
     assert_eq!(instance.state().get("count"), Some(json!(2)));
     assert_eq!(instance.state().get("listLen"), Some(json!(2)));
 }
@@ -1629,7 +1568,7 @@ fn scrollbar_thumb_drag_moves_scroll_offset() {
             button: MouseButton::Left,
         },
     );
-    assert!(instance.scrollbar_drag.is_some());
+    assert!(instance.has_pointer_capture(crate::PointerEvent::MOUSE_ID));
 
     // Move down 30 logical pixels — scroll_offset should grow.
     let _ = instance.dispatch_mouse(
@@ -1659,7 +1598,7 @@ fn scrollbar_thumb_drag_moves_scroll_offset() {
             button: MouseButton::Left,
         },
     );
-    assert!(instance.scrollbar_drag.is_none());
+    assert!(!instance.has_pointer_capture(crate::PointerEvent::MOUSE_ID));
 }
 
 #[test]
@@ -1781,7 +1720,7 @@ fn document_scroll_scrolls_root_container() {
         .y;
 
     // Wheel down (negative winit delta → content scrolls down).
-    let result = instance.dispatch_wheel(10.0, 10.0, 0.0, -40.0);
+    let result = instance.dispatch_wheel(10.0, 10.0, 0.0, -40.0).unwrap();
     assert!(result.needs_paint);
 
     let after = instance
@@ -3104,15 +3043,7 @@ fn open_select_arrow_enter_and_escape_match_keyboard_behavior() {
         .and_then(|root| root.children.first().copied())
         .expect("select should exist");
 
-    let _ = instance.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    let _ = click_at(&mut instance, 10.0, 10.0);
 
     {
         let state = instance.js.selects.borrow();
@@ -3151,15 +3082,7 @@ fn open_select_arrow_enter_and_escape_match_keyboard_behavior() {
     }
     assert_eq!(instance.state().get("selectValue"), None);
 
-    let _ = instance.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    let _ = click_at(&mut instance, 10.0, 10.0);
     let _ = instance.dispatch_key_down(make_key_event(
         "ArrowDown",
         "ArrowDown",
@@ -3238,15 +3161,7 @@ fn radio_arrow_keys_move_selection_and_focus() {
     let (mut instance, _rx) = make_instance_with(COMPONENT, &[]);
     let _ = instance.render();
 
-    let _ = instance.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    click_at(&mut instance, 10., 10.);
     assert_eq!(instance.state().get("focused"), Some(json!("r1")));
     assert_eq!(instance.state().get("selected"), Some(json!("r1")));
 
@@ -3545,15 +3460,7 @@ fn input_checkbox_and_radio_types_toggle() {
     let _ = instance.render();
 
     // Checkbox: clicking toggles it; Space while focused toggles again.
-    let _ = instance.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    let _ = click_at(&mut instance, 10.0, 10.0);
     assert_eq!(instance.state().get("checkbox"), Some(json!(true)));
 
     // Space toggles it back off.
@@ -3561,15 +3468,7 @@ fn input_checkbox_and_radio_types_toggle() {
     assert_eq!(instance.state().get("checkbox"), Some(json!(false)));
 
     // Click toggles on again so radio tests start from a stable state.
-    let _ = instance.dispatch_mouse(
-        10.0,
-        10.0,
-        MouseEvent::Down {
-            x: 10.0,
-            y: 10.0,
-            button: MouseButton::Left,
-        },
-    );
+    let _ = click_at(&mut instance, 10.0, 10.0);
     assert_eq!(instance.state().get("checkbox"), Some(json!(true)));
 
     let ids = [
@@ -3594,29 +3493,13 @@ fn input_checkbox_and_radio_types_toggle() {
     };
 
     // Pick the first radio.
-    let _ = instance.dispatch_mouse(
-        radio1_x,
-        radio1_y,
-        MouseEvent::Down {
-            x: radio1_x,
-            y: radio1_y,
-            button: MouseButton::Left,
-        },
-    );
+    let _ = click_at(&mut instance, radio1_x, radio1_y);
     let _ = instance.dispatch_key_down(type_key(" "));
     assert_eq!(instance.input_value(ids[0]).as_deref(), Some("on"));
     assert_eq!(instance.input_value(ids[1]).as_deref(), Some("off"));
 
     // Focus/select second radio and ensure group semantics switch.
-    let _ = instance.dispatch_mouse(
-        radio2_x,
-        radio2_y,
-        MouseEvent::Down {
-            x: radio2_x,
-            y: radio2_y,
-            button: MouseButton::Left,
-        },
-    );
+    let _ = click_at(&mut instance, radio2_x, radio2_y);
     let _ = instance.dispatch_key_down(type_key(" "));
     assert_eq!(instance.input_value(ids[0]).as_deref(), Some("off"));
     assert_eq!(instance.input_value(ids[1]).as_deref(), Some("on"));
@@ -6200,14 +6083,9 @@ fn disabled_controls_block_activation_and_hidden_controls_stay_out_of_tab_order(
         &[],
     );
 
-    let click = MouseEvent::Down {
-        x: 10.0,
-        y: 10.0,
-        button: MouseButton::Left,
-    };
     instance.render();
-    instance.dispatch_mouse(10.0, 10.0, click);
-    instance.dispatch_key_down(type_key("Tab"));
+    click_at(&mut instance, 10., 10.);
+    instance.dispatch_key_down(type_key("Tab")).unwrap();
     assert_eq!(instance.focused_node_id, None);
     assert_eq!(instance.state().get("clicked"), None);
 
@@ -6215,12 +6093,12 @@ fn disabled_controls_block_activation_and_hidden_controls_stay_out_of_tab_order(
         .js
         .eval_test_code(r#"__sol_setProperty(__sol_button, "disabled", false);"#);
     instance.render();
-    instance.dispatch_key_down(type_key("Tab"));
+    instance.dispatch_key_down(type_key("Tab")).unwrap();
     assert_eq!(
         instance.focused_node_id,
         Some(js_node_id(&instance, "button"))
     );
-    instance.dispatch_mouse(10.0, 10.0, click);
+    click_at(&mut instance, 10., 10.);
     assert_eq!(instance.state().get("clicked"), Some(json!(true)));
 }
 
@@ -6326,4 +6204,143 @@ fn accessibility_form_labels_values_and_actions_follow_live_controls() {
     assert_eq!(node(choice).is_expanded(), Some(true));
     assert!(request(&mut instance, choice, Action::Collapse, None).needs_paint);
     assert!(!request(&mut instance, choice, Action::Collapse, None).needs_paint);
+}
+
+#[test]
+fn pointer_click_requires_matching_release_and_no_drag() {
+    use crate::{TouchEvent, TouchPhase::*};
+    let (mut ui, _) = make_instance_with(CLICK_BUTTON_COMPONENT, &[]);
+    let touch = |ui: &mut Instance, phase, x| {
+        ui.dispatch_touch(TouchEvent {
+            id: 4,
+            phase,
+            x,
+            y: 10.,
+        })
+        .unwrap()
+    };
+    assert!(touch(&mut ui, Started, 10.).consumed);
+    assert_eq!(ui.state().get("count"), None);
+    touch(&mut ui, Cancelled, 10.);
+    touch(&mut ui, Started, 10.);
+    touch(&mut ui, Moved, 50.);
+    touch(&mut ui, Ended, 10.);
+    touch(&mut ui, Started, 10.);
+    touch(&mut ui, Ended, 200.);
+    assert_eq!(ui.state().get("count"), None);
+    touch(&mut ui, Started, 10.);
+    assert!(touch(&mut ui, Ended, 10.).consumed);
+    assert_eq!(ui.state().get("count"), Some(json!(1)));
+}
+
+#[test]
+fn pointer_capture_is_independent_and_cancels_on_focus_loss() {
+    use crate::{TouchEvent, TouchPhase::*};
+    let (mut ui, mut rx) = make_instance_with(
+        r#"
+        export default function App() {
+            const root = __sol_createElement("div");
+            for (const label of ["left", "right"]) {
+                const pad = __sol_createElement("div");
+                __sol_setProperty(pad, "style", "display:block;width:80px;height:40px");
+                __sol_setProperty(pad, "onPointerDown", e => e.currentTarget.setPointerCapture(e.pointerId));
+                for (const type of ["Move","Up","Cancel"]) {
+                    __sol_setProperty(pad, "onPointer"+type, e => sendEvent(label+type,JSON.stringify(e.pointerId)));
+                }
+                __sol_insertNode(root, pad, null);
+            }
+            return root;
+        }"#,
+        &[],
+    );
+    let touch = |ui: &mut Instance, id, phase, y| {
+        ui.dispatch_touch(TouchEvent {
+            id,
+            phase,
+            x: 10.,
+            y,
+        })
+        .unwrap()
+    };
+    assert!(touch(&mut ui, 1, Started, 10.).consumed);
+    assert!(touch(&mut ui, 2, Started, 60.).consumed);
+    assert!(ui.has_pointer_capture(1) && ui.has_pointer_capture(2));
+    touch(&mut ui, 1, Moved, 150.);
+    touch(&mut ui, 2, Moved, 10.);
+    touch(&mut ui, 1, Ended, 150.);
+    assert!(!ui.has_pointer_capture(1) && ui.has_pointer_capture(2));
+    ui.cancel_pointers().unwrap();
+    assert!(!ui.has_pointer_capture(2));
+    for (name, id) in [
+        ("leftMove", 1),
+        ("rightMove", 2),
+        ("leftUp", 1),
+        ("rightCancel", 2),
+    ] {
+        let event = rx.try_recv().unwrap();
+        assert_eq!((event.name.as_str(), event.payload), (name, json!(id)));
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn pointer_input_reports_consumption_independently_of_paint() {
+    let (mut ui, _) = make_instance_with(
+        r#"
+        export default function App() {
+            const node = __sol_createElement('div');
+            __sol_setProperty(node, "style","display:block;width:80px;height:60px");
+            __sol_setProperty(node,"onPointerDown", e => { if (e.localX > 40) e.consume() });
+            return node;
+        }"#,
+        &[],
+    );
+    let down = |ui: &mut Instance, x| {
+        ui.dispatch_mouse(
+            x,
+            10.,
+            MouseEvent::Down {
+                x,
+                y: 10.,
+                button: MouseButton::Left,
+            },
+        )
+        .unwrap()
+    };
+    let result = down(&mut ui, 10.);
+    assert!(!result.consumed && result.needs_paint);
+    ui.cancel_pointers().unwrap();
+    assert!(down(&mut ui, 50.).consumed);
+}
+
+#[test]
+fn removing_a_captured_element_invalidates_the_handle() {
+    use crate::{TouchEvent, TouchPhase};
+    let (mut ui, _) = make_instance_with(
+        r#"
+        export default function App() {
+            const parent = __sol_createElement("div");
+            const node = __sol_createElement("div");
+            __sol_setProperty(node,"style","display:block;width:80px;height:60px");
+            __sol_setProperty(node,"onPointerDown", e => e.currentTarget.setPointerCapture(e.pointerId));
+            __sol_insertNode(parent,node,null);
+            addEventListener("remove", () => __sol_removeNode(parent,node));
+            return parent;
+        }"#,
+        &[],
+    );
+    let hit = ui.hit_test(10., 10.).unwrap().unwrap();
+    assert!(ui.is_element_valid(hit));
+    ui.dispatch_touch(TouchEvent {
+        id: 4,
+        phase: TouchPhase::Started,
+        x: 10.,
+        y: 10.,
+    })
+    .unwrap();
+    assert!(ui.has_pointer_capture(4));
+    ui.dispatch_runtime_event("remove", json!(null));
+    ui.tick();
+    assert!(!ui.has_pointer_capture(4));
+    assert!(!ui.is_element_valid(hit));
 }

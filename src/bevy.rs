@@ -54,6 +54,10 @@ pub struct SoliteCamera;
 #[derive(Message, Clone, Debug)]
 pub struct SoliteEvent(pub Event);
 
+/// Result for one Bevy window input event routed through Solite.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct SoliteInput(pub crate::InputResult);
+
 /// The mounted UI. Access this as a Bevy `NonSend` or `NonSendMut` parameter.
 pub struct SoliteUi {
     /// Access state, events, and styles on the mounted instance. The plugin
@@ -66,7 +70,7 @@ pub struct SoliteUi {
     cursor: (f32, f32),
     focused: bool,
     keys: std::collections::HashSet<KeyCode>,
-    active_touch: Option<u64>,
+    last_input: crate::InputResult,
     pending_paint: bool,
     frame_rect: Option<OverlayRect>,
 }
@@ -81,21 +85,28 @@ impl SoliteUi {
     pub fn has_focus(&self) -> bool {
         self.focused
     }
+    /// The consumption and scheduling outcome from the latest routed event.
+    pub fn last_input_result(&self) -> crate::InputResult {
+        self.last_input
+    }
 
     /// Route keyboard input to the overlay, or clear its focused element.
     /// A subsequent Tab key press selects the first focusable element.
     pub fn set_keyboard_focus(&mut self, focused: bool) {
         self.focused = focused;
         if !focused {
-            self.instance.dispatch_mouse(
-                -1.0,
-                -1.0,
-                MouseEvent::Down {
-                    x: -1.0,
-                    y: -1.0,
-                    button: MouseButton::Left,
-                },
-            );
+            self.last_input = self
+                .instance
+                .dispatch_mouse(
+                    -1.0,
+                    -1.0,
+                    MouseEvent::Down {
+                        x: -1.0,
+                        y: -1.0,
+                        button: MouseButton::Left,
+                    },
+                )
+                .unwrap_or_default();
         }
     }
 }
@@ -178,6 +189,7 @@ impl Plugin for SolitePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(OverlaySettings(self.clone()))
             .add_message::<SoliteEvent>()
+            .add_message::<SoliteInput>()
             .add_plugins(ExtractComponentPlugin::<SoliteCamera>::default())
             .add_systems(PreStartup, mount)
             .add_systems(PreUpdate, forward_input)
@@ -225,7 +237,7 @@ fn mount(world: &mut World) {
         cursor: (-1.0, -1.0),
         focused: false,
         keys: Default::default(),
-        active_touch: None,
+        last_input: crate::InputResult::default(),
         pending_paint: true,
         frame_rect: None,
     });
@@ -302,6 +314,7 @@ fn forward_input(
     mut ui: NonSendMut<SoliteUi>,
     windows: Query<(Entity, &Window), With<PrimaryWindow>>,
     mut input: MessageReader<WindowEvent>,
+    mut input_results: MessageWriter<SoliteInput>,
 ) {
     let Ok((window_id, window)) = windows.single() else {
         return;
@@ -312,12 +325,17 @@ fn forward_input(
             WindowEvent::CursorMoved(e) if e.window == window_id => {
                 ui.cursor = (e.position.x - rect.x as f32, e.position.y - rect.y as f32);
                 let (x, y) = ui.cursor;
-                ui.instance.dispatch_mouse(x, y, MouseEvent::Move { x, y });
+                ui.last_input = ui
+                    .instance
+                    .dispatch_mouse(x, y, MouseEvent::Move { x, y })
+                    .unwrap_or_default();
             }
             WindowEvent::CursorLeft(e) if e.window == window_id => {
                 ui.cursor = (-1.0, -1.0);
-                ui.instance
-                    .dispatch_mouse(-1.0, -1.0, MouseEvent::Move { x: -1.0, y: -1.0 });
+                ui.last_input = ui
+                    .instance
+                    .dispatch_mouse(-1.0, -1.0, MouseEvent::Move { x: -1.0, y: -1.0 })
+                    .unwrap_or_default();
             }
             WindowEvent::MouseButtonInput(e) if e.window == window_id => {
                 let button = match e.button {
@@ -335,7 +353,7 @@ fn forward_input(
                     ButtonState::Pressed => MouseEvent::Down { x, y, button },
                     ButtonState::Released => MouseEvent::Up { x, y, button },
                 };
-                ui.instance.dispatch_mouse(x, y, event);
+                ui.last_input = ui.instance.dispatch_mouse(x, y, event).unwrap_or_default();
             }
             WindowEvent::MouseWheel(e) if e.window == window_id => {
                 let factor = if e.unit == MouseScrollUnit::Line {
@@ -344,16 +362,19 @@ fn forward_input(
                     1.0
                 };
                 let (x, y) = ui.cursor;
-                ui.instance.dispatch_mouse(
-                    x,
-                    y,
-                    MouseEvent::Wheel {
+                ui.last_input = ui
+                    .instance
+                    .dispatch_mouse(
                         x,
                         y,
-                        delta_x: e.x * factor,
-                        delta_y: e.y * factor,
-                    },
-                );
+                        MouseEvent::Wheel {
+                            x,
+                            y,
+                            delta_x: e.x * factor,
+                            delta_y: e.y * factor,
+                        },
+                    )
+                    .unwrap_or_default();
             }
             WindowEvent::TouchInput(e) if e.window == window_id => {
                 let x = e.position.x - rect.x as f32;
@@ -365,36 +386,18 @@ fn forward_input(
                     BevyTouchPhase::Canceled => TouchPhase::Cancelled,
                 };
                 if phase == TouchPhase::Started {
-                    if ui.active_touch.is_some() {
-                        continue;
-                    }
                     ui.focused =
                         x >= 0.0 && y >= 0.0 && x < rect.width as f32 && y < rect.height as f32;
-                    if !ui.focused {
-                        ui.instance.dispatch_mouse(
-                            -1.0,
-                            -1.0,
-                            MouseEvent::Down {
-                                x: -1.0,
-                                y: -1.0,
-                                button: MouseButton::Left,
-                            },
-                        );
-                        continue;
-                    }
-                    ui.active_touch = Some(e.id);
-                } else if ui.active_touch != Some(e.id) {
-                    continue;
                 }
-                ui.instance.dispatch_touch(TouchEvent {
-                    id: e.id,
-                    phase,
-                    x,
-                    y,
-                });
-                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                    ui.active_touch = None;
-                }
+                ui.last_input = ui
+                    .instance
+                    .dispatch_touch(TouchEvent {
+                        id: e.id,
+                        phase,
+                        x,
+                        y,
+                    })
+                    .unwrap_or_default();
             }
             WindowEvent::KeyboardInput(e) if e.window == window_id => {
                 let pressed = e.state == ButtonState::Pressed;
@@ -431,35 +434,22 @@ fn forward_input(
                     meta_key: active(KeyCode::SuperLeft, KeyCode::SuperRight),
                 };
                 if pressed {
-                    ui.instance.dispatch_key_down(event);
+                    ui.last_input = ui.instance.dispatch_key_down(event).unwrap_or_default();
                 } else {
-                    ui.instance.dispatch_key_up(event);
+                    ui.last_input = ui.instance.dispatch_key_up(event).unwrap_or_default();
                 }
             }
             WindowEvent::WindowFocused(e) if e.window == window_id && !e.focused => {
                 ui.focused = false;
                 ui.cursor = (-1.0, -1.0);
                 ui.keys.clear();
-                if let Some(id) = ui.active_touch.take() {
-                    ui.instance.dispatch_touch(TouchEvent {
-                        id,
-                        phase: TouchPhase::Cancelled,
-                        x: -1.0,
-                        y: -1.0,
-                    });
-                }
-                ui.instance.dispatch_mouse(
-                    -1.0,
-                    -1.0,
-                    MouseEvent::Down {
-                        x: -1.0,
-                        y: -1.0,
-                        button: MouseButton::Left,
-                    },
-                );
+                ui.last_input = ui.instance.cancel_pointers().unwrap_or_default();
+                let blur = ui.instance.blur().unwrap_or_default();
+                ui.last_input = ui.last_input.merge(blur);
             }
-            _ => {}
+            _ => continue,
         }
+        input_results.write(SoliteInput(ui.last_input));
     }
 }
 
@@ -550,6 +540,7 @@ mod tests {
         let mut app = App::new();
         app.add_message::<WindowEvent>()
             .add_message::<SoliteEvent>()
+            .add_message::<SoliteInput>()
             .insert_resource(OverlaySettings(settings))
             .insert_resource(RenderDevice::new((*gpu.device).clone()))
             .insert_resource(RenderQueue::new((*gpu.queue).clone()))

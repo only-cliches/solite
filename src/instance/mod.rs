@@ -18,7 +18,7 @@ use crate::events::Event;
 use crate::js::{JsContext, JsContextError};
 use crate::net::SoliteNetProvider;
 use crate::renderer::Painter;
-use crate::scrollbar::{ScrollbarColors, ScrollbarDrag, ScrollbarRegion};
+use crate::scrollbar::{ScrollbarColors, ScrollbarRegion};
 use crate::state::StateHandle;
 use crate::viewport::ViewportEnvironment;
 
@@ -248,7 +248,7 @@ pub struct InstanceCore {
     event_tx: tokio::sync::mpsc::UnboundedSender<Event>,
     container_id: usize,
     document_scroll: bool,
-    range_drag_id: Option<usize>,
+    pointers: runtime::PointerRegistry,
     hovered_node_id: Option<usize>,
     active_node_id: Option<usize>,
     focused_node_id: Option<usize>,
@@ -264,11 +264,7 @@ pub struct InstanceCore {
     /// Spinner geometries for `<input type="number">` elements, computed at
     /// the last `render()`. Reused by `dispatch_mouse`.
     spinners: Vec<crate::spinner::NumberSpinner>,
-    /// Currently-dragging scrollbar, if any.
-    scrollbar_drag: Option<ScrollbarDrag>,
-    /// Touch gesture state: the active finger and any coasting fling. Drives
-    /// `dispatch_touch` and the momentum step in `tick`.
-    touch: crate::touch::TouchState,
+    momentum: Option<crate::touch::Momentum>,
     /// Host-supplied scrollbar theme override. When unset, scrollbar colours
     /// are derived per node from the container's computed `color` property.
     scrollbar_theme: Option<ScrollbarColors>,

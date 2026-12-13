@@ -1,4 +1,3 @@
-import { createSignal } from "solite-runtime";
 import { Bar } from "./Bar";
 
 type TelemetryKey =
@@ -45,15 +44,8 @@ const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 const MIN_MPH = 20;
 const MAX_MPH = 50;
 
-// Window-space geometry of the slider track, in logical (CSS) pixels. The card
-// is anchored to the top-right with a fixed offset, so the track's vertical
-// extent is constant regardless of window size. Keep in sync with styles.css.
-const TRACK_TOP = 98;
-const TRACK_HEIGHT = 170;
-
-
-function valueFromY(y: number): number {
-  let fraction = (TRACK_TOP + TRACK_HEIGHT - y) / TRACK_HEIGHT;
+function valueFromLocalY(localY: number, height: number): number {
+  let fraction = 1 - localY / Math.max(height, 1);
   fraction = Math.max(0, Math.min(1, fraction));
   return Math.round(MIN_MPH + fraction * (MAX_MPH - MIN_MPH));
 }
@@ -98,26 +90,17 @@ function App() {
         " rgba(4, 14, 16, 0.92) " + p + "%, rgba(4, 14, 16, 0.92) 100%)",
     };
   };
-  // Rectangular handle, vertically centered on the current value. Positioned in
-  // card-space, matching .slider-track (top: 74, height: 170 in styles.css).
-  const HANDLE_H = 14;
-  const handleStyle = () => ({
-    top: 84 + (1 - sliderFrac()) * 170 - HANDLE_H / 2 + "px",
-  });
-
-  // Drag handling. Pressing the slider starts a drag and mounts a full-screen
-  // capture layer so pointer moves/release are tracked anywhere on screen — not
-  // just over the thin track. Without this, drifting off the track mid-drag
-  // (or releasing outside it) silently drops the gesture.
-  const [dragging, setDragging] = createSignal(false);
-  const startDrag = (clientY: number) => {
-    setDragging(true);
-    applyMaxSpeed(valueFromY(clientY));
+  const handleStyle = () => ({ top: `${(1 - sliderFrac()) * 100}%` });
+  const startDrag = (event: SolitePointerEvent) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const bounds = event.currentTarget.getBoundingClientRect();
+    applyMaxSpeed(valueFromLocalY(event.localY, bounds.height));
   };
-  const moveDrag = (clientY: number) => {
-    if (dragging()) applyMaxSpeed(valueFromY(clientY));
+  const moveDrag = (event: SolitePointerEvent) => {
+    if (!event.isCaptured || event.buttons === 0) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    applyMaxSpeed(valueFromLocalY(event.localY, bounds.height));
   };
-  const endDrag = () => setDragging(false);
 
   return (
     <div class="screen">
@@ -159,12 +142,13 @@ function App() {
         <div class="speed-card-title">Max</div>
         <div class="speed-card-value">{() => maxSpeed().toFixed(0)}</div>
         <div class="speed-card-unit">mph</div>
-        <div class="slider-track" style={sliderFill()}></div>
-        <div class="slider-handle" style={handleStyle()}></div>
+        <div class="slider-track" style={sliderFill()}>
+          <div class="slider-handle" style={handleStyle()}></div>
+        </div>
         <div
           class="slider-hit"
-          onClick={(event) => startDrag(event.y)}
-          onMouseUp={endDrag}
+          onPointerDown={startDrag}
+          onPointerMove={(event: SolitePointerEvent) => moveDrag(event)}
         ></div>
       </section>
 
@@ -191,16 +175,6 @@ function App() {
         </div>
       </section>
 
-      {() =>
-        dragging() ? (
-          <div
-            class="drag-capture"
-            onMouseMove={(event) => moveDrag(event.y)}
-            onMouseUp={endDrag}
-            onMouseLeave={endDrag}
-          ></div>
-        ) : null
-      }
     </div>
   );
 }

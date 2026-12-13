@@ -52,9 +52,12 @@ use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 
-use crate::events::{KeyboardEvent, MouseButton, MouseEvent, TouchEvent, TouchPhase};
+#[cfg(feature = "a11y")]
+use crate::TickResult;
+use crate::events::{
+    InputError, InputResult, KeyboardEvent, MouseButton, MouseEvent, TouchEvent, TouchPhase,
+};
 use crate::instance::Instance;
-use crate::js::TickResult;
 use crate::scene::Scene;
 use crate::viewport::ViewportEnvironment;
 use web_time::{Duration, Instant};
@@ -63,14 +66,20 @@ use web_time::{Duration, Instant};
 /// [`Instance`] (single render target) and [`Scene`] (multi-surface
 /// composition) implement this so the same bridge can drive either.
 pub trait WinitEventTarget {
-    fn dispatch_mouse(&mut self, x: f32, y: f32, event: MouseEvent) -> TickResult;
-    fn dispatch_key_down(&mut self, event: KeyboardEvent) -> TickResult;
-    fn dispatch_key_up(&mut self, event: KeyboardEvent) -> TickResult;
+    fn dispatch_mouse(
+        &mut self,
+        x: f32,
+        y: f32,
+        event: MouseEvent,
+    ) -> Result<InputResult, InputError>;
+    fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError>;
+    fn dispatch_key_up(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError>;
+    fn cancel_pointers(&mut self) -> Result<InputResult, InputError>;
     /// Forward a single-finger touch event. The default implementation maps
-    /// touch onto the mouse pipeline (Started→Down, Moved→Move, Ended/Cancelled
+    /// touch onto the mouse pipeline (Started→Down, Moved→Move, Ended
     /// →Up) so any target gets basic touch-as-pointer for free. [`Instance`]
     /// overrides this with full tap/pan/momentum gesture handling.
-    fn dispatch_touch(&mut self, event: TouchEvent) -> TickResult {
+    fn dispatch_touch(&mut self, event: TouchEvent) -> Result<InputResult, InputError> {
         let TouchEvent { x, y, phase, .. } = event;
         match phase {
             TouchPhase::Started => self.dispatch_mouse(
@@ -83,7 +92,8 @@ pub trait WinitEventTarget {
                 },
             ),
             TouchPhase::Moved => self.dispatch_mouse(x, y, MouseEvent::Move { x, y }),
-            TouchPhase::Ended | TouchPhase::Cancelled => self.dispatch_mouse(
+            TouchPhase::Cancelled => self.cancel_pointers(),
+            TouchPhase::Ended => self.dispatch_mouse(
                 x,
                 y,
                 MouseEvent::Up {
@@ -110,17 +120,25 @@ pub trait WinitEventTarget {
 }
 
 impl WinitEventTarget for Instance {
-    fn dispatch_mouse(&mut self, x: f32, y: f32, event: MouseEvent) -> TickResult {
+    fn dispatch_mouse(
+        &mut self,
+        x: f32,
+        y: f32,
+        event: MouseEvent,
+    ) -> Result<InputResult, InputError> {
         Instance::dispatch_mouse(self, x, y, event)
     }
-    fn dispatch_key_down(&mut self, event: KeyboardEvent) -> TickResult {
+    fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         Instance::dispatch_key_down(self, event)
     }
-    fn dispatch_key_up(&mut self, event: KeyboardEvent) -> TickResult {
+    fn dispatch_key_up(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         Instance::dispatch_key_up(self, event)
     }
-    fn dispatch_touch(&mut self, event: TouchEvent) -> TickResult {
+    fn dispatch_touch(&mut self, event: TouchEvent) -> Result<InputResult, InputError> {
         Instance::dispatch_touch(self, event)
+    }
+    fn cancel_pointers(&mut self) -> Result<InputResult, InputError> {
+        Instance::cancel_pointers(self)
     }
     fn resize(&mut self, width: u32, height: u32) {
         Instance::resize(self, width, height);
@@ -134,14 +152,25 @@ impl WinitEventTarget for Instance {
 }
 
 impl<T> WinitEventTarget for Scene<T> {
-    fn dispatch_mouse(&mut self, x: f32, y: f32, event: MouseEvent) -> TickResult {
+    fn dispatch_mouse(
+        &mut self,
+        x: f32,
+        y: f32,
+        event: MouseEvent,
+    ) -> Result<InputResult, InputError> {
         Scene::dispatch_mouse(self, x, y, event)
     }
-    fn dispatch_key_down(&mut self, event: KeyboardEvent) -> TickResult {
+    fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         Scene::dispatch_key_down(self, event)
     }
-    fn dispatch_key_up(&mut self, event: KeyboardEvent) -> TickResult {
+    fn dispatch_key_up(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         Scene::dispatch_key_up(self, event)
+    }
+    fn dispatch_touch(&mut self, event: TouchEvent) -> Result<InputResult, InputError> {
+        self.dispatch_pointer(event.into())
+    }
+    fn cancel_pointers(&mut self) -> Result<InputResult, InputError> {
+        Scene::cancel_pointers(self)
     }
     // No `resize` — `Scene` lays out per-surface; the host owns that policy.
 }
@@ -284,14 +313,23 @@ pub struct WinitForward {
     /// `CloseRequested` was observed. Hosts usually translate this into
     /// `EventLoop::exit()`.
     pub close_requested: bool,
+    pub consumed: bool,
+    pub error: Option<InputError>,
 }
 
 impl WinitForward {
-    fn from_tick(tick: TickResult) -> Self {
-        Self {
-            needs_redraw: tick.needs_paint,
-            jobs_pending: tick.jobs_pending,
-            close_requested: false,
+    fn from_result(result: Result<InputResult, InputError>) -> Self {
+        match result {
+            Ok(r) => Self {
+                needs_redraw: r.needs_paint,
+                jobs_pending: r.jobs_pending,
+                consumed: r.consumed,
+                ..Self::default()
+            },
+            Err(error) => Self {
+                error: Some(error),
+                ..Self::default()
+            },
         }
     }
 }
@@ -468,8 +506,9 @@ impl WinitBridge {
             WindowEvent::Focused(focused) => {
                 self.focused = *focused;
                 if !focused {
-                    let state = self.primary_button.reset();
-                    self.forward_primary_button(target, state)
+                    self.primary_button.reset();
+                    self.modifiers = ModifiersState::empty();
+                    WinitForward::from_result(target.cancel_pointers())
                 } else {
                     WinitForward::default()
                 }
@@ -511,13 +550,13 @@ impl WinitBridge {
                         y: self.cursor.1,
                     },
                 );
-                WinitForward::from_tick(r)
+                WinitForward::from_result(r)
             }
             WindowEvent::CursorLeft { .. } => {
                 self.cursor_inside = false;
                 // Move pointer offscreen so blitz clears `:hover`.
                 let r = target.dispatch_mouse(-1.0, -1.0, MouseEvent::Move { x: -1.0, y: -1.0 });
-                WinitForward::from_tick(r)
+                WinitForward::from_result(r)
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let Some(btn) = winit_to_solite_button(*button) else {
@@ -533,7 +572,7 @@ impl WinitBridge {
                     ElementState::Released => MouseEvent::Up { x, y, button: btn },
                 };
                 let r = target.dispatch_mouse(x, y, mouse_event);
-                WinitForward::from_tick(r)
+                WinitForward::from_result(r)
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (dx, dy) = match delta {
@@ -553,7 +592,7 @@ impl WinitBridge {
                         delta_y: dy,
                     },
                 );
-                WinitForward::from_tick(r)
+                WinitForward::from_result(r)
             }
             WindowEvent::KeyboardInput { event, .. } => self.handle_key_event(target, event),
             WindowEvent::Touch(touch) => {
@@ -571,7 +610,7 @@ impl WinitBridge {
                     x,
                     y,
                 });
-                WinitForward::from_tick(r)
+                WinitForward::from_result(r)
             }
             _ => WinitForward::default(),
         }
@@ -589,7 +628,7 @@ impl WinitBridge {
             Some(ElementState::Released) => MouseEvent::Up { x, y, button },
             None => return WinitForward::default(),
         };
-        WinitForward::from_tick(target.dispatch_mouse(x, y, event))
+        WinitForward::from_result(target.dispatch_mouse(x, y, event))
     }
 
     fn handle_key_event(
@@ -616,7 +655,7 @@ impl WinitBridge {
             ElementState::Pressed => target.dispatch_key_down(kb_event),
             ElementState::Released => target.dispatch_key_up(kb_event),
         };
-        WinitForward::from_tick(r)
+        WinitForward::from_result(r)
     }
 }
 

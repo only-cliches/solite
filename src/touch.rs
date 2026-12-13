@@ -1,24 +1,4 @@
-//! Single-finger touch gesture state: pan/tap classification + flick momentum.
-//!
-//! Touch is modelled as a pointer. solite's mouse-down path fires `click` on
-//! press (not release), so we must decide *before* touching the document
-//! whether a press is a tap or the start of a scroll — otherwise every attempt
-//! to scroll content that sits inside a click handler would fire the click.
-//!
-//! [`Instance::classify_touch_start`](crate::Instance) inspects the hit target
-//! non-mutatingly and returns a [`GestureMode`]:
-//!
-//! - [`GestureMode::Control`] — the press landed on a draggable control
-//!   (range slider, scrollbar) or an interactive element. We run the real
-//!   mouse-down immediately and forward later moves as mouse moves / the
-//!   release as a mouse up.
-//! - [`GestureMode::Pan`] — the press landed on plain/scrollable content.
-//!   Dragging scrolls the hit node (blitz bubbles to the scrollable ancestor);
-//!   a release that never travelled past [`TAP_SLOP`] is synthesised into a
-//!   tap (mouse down+up), and a release after a drag seeds [`Momentum`].
-//!
-//! `Instance::advance_touch_momentum` integrates the fling each `tick()` until
-//! friction brings it below [`MOMENTUM_MIN_SPEED`].
+//! Pointer motion tracking and touch scrolling inertia.
 
 use web_time::Instant;
 
@@ -57,7 +37,6 @@ pub(crate) enum GestureMode {
 /// The finger currently in contact with the surface.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ActiveTouch {
-    pub id: u64,
     pub mode: GestureMode,
     start: (f32, f32),
     last: (f32, f32),
@@ -69,9 +48,8 @@ pub(crate) struct ActiveTouch {
 }
 
 impl ActiveTouch {
-    pub fn new(id: u64, mode: GestureMode, x: f32, y: f32, now: Instant) -> Self {
+    pub fn new(mode: GestureMode, x: f32, y: f32, now: Instant) -> Self {
         Self {
-            id,
             mode,
             start: (x, y),
             last: (x, y),
@@ -159,14 +137,6 @@ impl Momentum {
     }
 }
 
-/// Touch state held on the [`Instance`](crate::Instance): the active finger (if
-/// any) and any coasting fling.
-#[derive(Debug, Default)]
-pub(crate) struct TouchState {
-    pub active: Option<ActiveTouch>,
-    pub momentum: Option<Momentum>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,7 +145,7 @@ mod tests {
     #[test]
     fn small_move_stays_a_tap() {
         let now = Instant::now();
-        let mut t = ActiveTouch::new(1, GestureMode::Pan { node_id: 5 }, 100.0, 100.0, now);
+        let mut t = ActiveTouch::new(GestureMode::Pan { node_id: 5 }, 100.0, 100.0, now);
         t.record_move(103.0, 101.0, now + Duration::from_millis(10));
         assert!(!t.panned(), "movement under TAP_SLOP must not become a pan");
     }
@@ -183,7 +153,7 @@ mod tests {
     #[test]
     fn move_past_slop_becomes_a_pan() {
         let now = Instant::now();
-        let mut t = ActiveTouch::new(1, GestureMode::Pan { node_id: 5 }, 100.0, 100.0, now);
+        let mut t = ActiveTouch::new(GestureMode::Pan { node_id: 5 }, 100.0, 100.0, now);
         let (dx, dy) = t.record_move(100.0, 130.0, now + Duration::from_millis(16));
         assert!(t.panned());
         assert_eq!(

@@ -100,6 +100,45 @@ type RuntimeEventListener = (event: {
   preventDefault: () => void;
 }) => void;
 
+export interface SoliteBounds {
+  readonly x: number; readonly y: number;
+  readonly left: number; readonly top: number;
+  readonly right: number; readonly bottom: number;
+  readonly width: number; readonly height: number;
+}
+
+/** Event payload passed to pointer handlers installed on Solite elements. */
+export interface SolitePointerEvent {
+  readonly type: string;
+  readonly target: number;
+  readonly currentTarget: NodeHandle & {
+    setPointerCapture(pointerId?: number): void;
+    releasePointerCapture(pointerId?: number): void;
+    getBoundingClientRect(): SoliteBounds;
+  };
+  readonly bounds: SoliteBounds;
+  readonly pointerId: number;
+  readonly isCaptured: boolean;
+  readonly pointerType: "mouse" | "touch" | "pen";
+  readonly eventPhase: 1 | 2 | 3;
+  readonly phase: "down" | "move" | "up" | "cancel";
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly localX: number;
+  readonly localY: number;
+  readonly x: number;
+  readonly y: number;
+  readonly buttons: number;
+  readonly button: number;
+  readonly pressure: number;
+  readonly defaultPrevented: boolean;
+  preventDefault(): void;
+  stopPropagation(): void;
+  consume(): void;
+  setPointerCapture(pointerId?: number): void;
+  releasePointerCapture(pointerId?: number): void;
+}
+
 const stateStore = createStore<Record<string, unknown>>(normalizeStateValue({}));
 let stateMap: Record<string, unknown> = stateStore[0] as unknown as Record<string, unknown>;
 let setStateForPath = stateStore[1];

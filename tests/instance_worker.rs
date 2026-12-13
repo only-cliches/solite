@@ -50,7 +50,7 @@ fn worker_continues_promise_jobs_after_a_single_event() {
 }
 
 #[test]
-fn queued_input_observes_an_earlier_tick() {
+fn synchronous_input_observes_an_earlier_tick() {
     let (mut instance, mut events) = mount(
         r#"
         export default function App() {
@@ -70,7 +70,7 @@ fn queued_input_observes_an_earlier_tick() {
 }
 
 #[test]
-fn queued_pointer_moves_keep_their_order_and_share_a_paint() {
+fn synchronous_pointer_moves_report_paused_and_deliver_in_order() {
     let (mut instance, mut events) = mount(
         r#"
         export default function App() {
@@ -88,16 +88,20 @@ fn queued_pointer_moves_keep_their_order_and_share_a_paint() {
         let _ = notify.send(());
     });
     instance.pause_painting();
-    for x in 1..=20 {
-        let x = x as f32;
-        instance.dispatch_mouse(x, 16.0, MouseEvent::Move { x, y: 16.0 });
-    }
+    assert_eq!(
+        instance.dispatch_mouse(2., 16., MouseEvent::Move { x: 2., y: 16. }),
+        Err(solite::InputError::Paused)
+    );
     instance.resume_painting();
     for x in 1..=20 {
-        assert_eq!(next_event(&mut events).payload, json!(x));
+        let x = x as f32;
+        instance
+            .dispatch_mouse(x, 16.0, MouseEvent::Move { x, y: 16.0 })
+            .unwrap();
+        assert_eq!(events.try_recv().unwrap().payload.as_f64(), Some(x.into()));
     }
     assert_eq!(instance.take_send_event_error(), None);
-    assert_eq!(painted.try_iter().count(), 1);
+    painted.recv_timeout(TIMEOUT).expect("asynchronous paint");
 }
 
 #[test]
@@ -185,4 +189,87 @@ fn pending_http_request_does_not_block_events_and_wakes_on_completion() {
     assert_eq!(next_event(&mut events).name, "pong");
     respond.send(()).unwrap();
     assert_eq!(next_event(&mut events).name, "image-error");
+}
+
+#[test]
+fn input_observes_pending_state_before_paint_and_reports_consumption() {
+    let (mut ui, mut events) = mount(
+        r#"
+      export default function App() {
+        const node = __sol_createElement('div');
+        __sol_setProperty(node,'style','display:block;width:64px;height:64px');
+        __sol_setProperty(node,'onPointerDown', e => {
+          e.consume();
+          sendEvent('seen', JSON.stringify(globalThis.state.pending));
+        });
+        return node;
+      }
+    "#,
+    );
+    ui.state().set("pending", json!(42));
+    let down = MouseEvent::Down {
+        x: 10.,
+        y: 10.,
+        button: solite::MouseButton::Left,
+    };
+    let result = ui.dispatch_mouse(10., 10., down).unwrap();
+    assert!(result.consumed);
+    assert_eq!(events.try_recv().unwrap().payload, json!(42));
+}
+
+#[test]
+#[ignore = "reports timing on the host GPU"]
+fn measure_synchronous_input_latency() {
+    let (mut instance, _) = mount(
+        r#"
+        export default function App() {
+            const node = __sol_createElement("div");
+            __sol_setProperty(node, "style", "display:block;width:64px;height:64px");
+            return node;
+        }"#,
+    );
+    let mut samples = Vec::new();
+    for i in 0..210 {
+        let x = (i % 64) as f32;
+        let start = Instant::now();
+        let result = instance
+            .dispatch_mouse(x, 16., MouseEvent::Move { x, y: 16. })
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert!(!result.consumed);
+        if i >= 10 {
+            samples.push(elapsed);
+        }
+    }
+    samples.sort_unstable();
+    eprintln!(
+        "200 pointer moves over a static 64×64 surface, median {:?}, p95 {:?}",
+        samples[99], samples[189]
+    );
+}
+
+#[test]
+fn synchronous_requests_from_redraw_callbacks_do_not_deadlock() {
+    let (instance, _) = mount(
+        r#"
+        export default function App() {
+            const node = __sol_createElement("div");
+            __sol_setProperty(node, "style", "display:block;width:64px;height:64px");
+            return node;
+        }"#,
+    );
+    let instance = Arc::new(instance);
+    let weak = Arc::downgrade(&instance);
+    let (tx, rx) = mpsc::channel();
+    instance.set_redraw_callback(move || {
+        if let Some(ui) = weak.upgrade() {
+            let _ = tx.send(ui.hit_test(10., 10.));
+        }
+    });
+    instance.state().set("changed", json!(true));
+    instance.hit_test(10., 10.).unwrap();
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Err(solite::InputError::Reentrant)
+    );
 }

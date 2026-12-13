@@ -6,7 +6,10 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 
-use crate::events::{Event, KeyboardEvent, MouseEvent, TouchEvent};
+use crate::events::{
+    ElementHandle, Event, InputError, InputResult, KeyboardEvent, MouseEvent, PointerEvent,
+    PointerId, TouchEvent,
+};
 use crate::js::TickResult;
 use crate::state::StateHandle;
 use crate::viewport::{FullscreenViewport, ViewportEnvironment};
@@ -25,12 +28,14 @@ struct CoreTask {
 /// A Solite instance whose QuickJS runtime, DOM, layout, and offscreen painter
 /// are owned by a dedicated worker thread.
 ///
-/// Calls that schedule JavaScript work (`tick`, event dispatch, resize, and
-/// state writes) enqueue work without waiting for JavaScript. `render` returns
+/// Input dispatch waits for handlers and default actions on the worker.
+/// Ticks, runtime events and painting stay asynchronous. `render` returns
 /// the most recently completed UI texture; a newer view appears after the
 /// worker finishes its next update. Hosts with event-driven render loops can
 /// await [`wake_handle`](Self::wake_handle) to learn when a new view is ready.
 pub struct Instance {
+    worker_id: thread::ThreadId,
+    worker: Option<thread::JoinHandle<()>>,
     tasks: Arc<Mutex<Option<Sender<CoreTask>>>>,
     output: Arc<RwLock<Option<RenderOutput>>>,
     state: StateHandle,
@@ -88,7 +93,7 @@ impl Instance {
         let redraw_callback = Arc::new(Mutex::new(None::<Arc<dyn Fn() + Send + Sync>>));
         let worker_redraw_callback = Arc::clone(&redraw_callback);
 
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("solite-quickjs-instance".into())
             .spawn(move || {
                 let (mut core, events) = match factory() {
@@ -133,7 +138,7 @@ impl Instance {
                         .paused
                         .lock()
                         .unwrap_or_else(|p| p.into_inner());
-                    while *paused {
+                    while *paused && !worker_gate_for_thread.stopping.load(Ordering::Acquire) {
                         paused = worker_gate_for_thread
                             .resumed
                             .wait(paused)
@@ -238,6 +243,8 @@ impl Instance {
             .expect("Solite QuickJS worker exited before initialization")?;
         Ok((
             Self {
+                worker_id: worker.thread().id(),
+                worker: Some(worker),
                 tasks,
                 output,
                 state: ready.state,
@@ -472,44 +479,88 @@ impl Instance {
         self.viewport
     }
 
-    pub fn dispatch_mouse(&mut self, x: f32, y: f32, event: MouseEvent) -> TickResult {
-        let task = move |core: &mut InstanceCore| {
-            let _ = core.dispatch_mouse(x, y, event);
-        };
-        if matches!(event, MouseEvent::Move { .. }) {
-            self.enqueue(task);
-        } else {
-            self.enqueue_barrier(task);
+    // Input observes earlier tasks in FIFO order. Unlike a GPU barrier it
+    // can resolve layout without waiting for a pending paint to be submitted.
+    fn input_call<R: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut InstanceCore) -> Result<R, InputError> + Send + 'static,
+    ) -> Result<R, InputError> {
+        if thread::current().id() == self.worker_id {
+            return Err(InputError::Reentrant);
         }
-        Self::pending_result()
-    }
-
-    pub fn dispatch_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) -> TickResult {
-        self.enqueue_barrier(move |core| {
-            let _ = core.dispatch_wheel(x, y, delta_x, delta_y);
-        });
-        Self::pending_result()
-    }
-
-    pub fn dispatch_touch(&mut self, event: TouchEvent) -> TickResult {
-        self.enqueue_barrier(move |core| {
-            let _ = core.dispatch_touch(event);
-        });
-        Self::pending_result()
-    }
-
-    pub fn dispatch_key_down(&mut self, event: KeyboardEvent) -> TickResult {
+        if self.worker_gate.stopping.load(Ordering::Acquire) {
+            return Err(InputError::Stopped);
+        }
+        if *self
+            .worker_gate
+            .paused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+        {
+            return Err(InputError::Paused);
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
         self.enqueue(move |core| {
-            let _ = core.dispatch_key_down(event);
+            let _ = tx.send(op(core));
         });
-        Self::pending_result()
+        rx.recv().map_err(|_| InputError::Stopped)?
     }
 
-    pub fn dispatch_key_up(&mut self, event: KeyboardEvent) -> TickResult {
-        self.enqueue(move |core| {
-            let _ = core.dispatch_key_up(event);
-        });
-        Self::pending_result()
+    pub fn dispatch_mouse(
+        &mut self,
+        x: f32,
+        y: f32,
+        event: MouseEvent,
+    ) -> Result<InputResult, InputError> {
+        self.input_call(move |core| core.dispatch_mouse(x, y, event))
+    }
+
+    pub fn dispatch_wheel(
+        &mut self,
+        x: f32,
+        y: f32,
+        delta_x: f32,
+        delta_y: f32,
+    ) -> Result<InputResult, InputError> {
+        self.input_call(move |core| core.dispatch_wheel(x, y, delta_x, delta_y))
+    }
+
+    pub fn dispatch_touch(&mut self, event: TouchEvent) -> Result<InputResult, InputError> {
+        self.input_call(move |core| core.dispatch_touch(event))
+    }
+
+    pub fn dispatch_pointer(&mut self, event: PointerEvent) -> Result<InputResult, InputError> {
+        self.input_call(move |core| core.dispatch_pointer(event))
+    }
+
+    pub fn blur(&mut self) -> Result<InputResult, InputError> {
+        self.input_call(InstanceCore::blur)
+    }
+
+    pub fn cancel_pointers(&mut self) -> Result<InputResult, InputError> {
+        self.input_call(|core| core.cancel_pointers())
+    }
+
+    pub fn has_pointer_capture(&self, id: PointerId) -> bool {
+        self.input_call(move |core| Ok(core.has_pointer_capture(id)))
+            .unwrap_or(false)
+    }
+
+    pub fn hit_test(&self, x: f32, y: f32) -> Result<Option<ElementHandle>, InputError> {
+        self.input_call(move |core| core.hit_test(x, y))
+    }
+
+    pub fn is_element_valid(&self, element: ElementHandle) -> bool {
+        self.input_call(move |core| Ok(core.is_element_valid(element)))
+            .unwrap_or(false)
+    }
+
+    pub fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
+        self.input_call(move |core| core.dispatch_key_down(event))
+    }
+
+    pub fn dispatch_key_up(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
+        self.input_call(move |core| core.dispatch_key_up(event))
     }
 
     pub fn state(&self) -> StateHandle {
@@ -737,5 +788,13 @@ impl Drop for Instance {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = false;
         self.worker_gate.resumed.notify_all();
+        // Finish cancellation and GPU teardown before the caller can unload
+        // the graphics driver. A redraw callback can drop the last handle on
+        // this very worker, in which case joining would deadlock.
+        if thread::current().id() != self.worker_id
+            && let Some(worker) = self.worker.take()
+        {
+            let _ = worker.join();
+        }
     }
 }

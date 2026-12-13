@@ -63,10 +63,11 @@ The demo stylesheet uses the root variables Solite now exposes, including
 `--solite-safe-area-inset-*`, `--solite-keyboard-inset-bottom`, and
 `--solite-usable-height`.
 
-The mobile HUD shows speed, heading, and position over the driving scene. Touch
-controls steer, brake, and accelerate; arrow keys work when a keyboard is
-connected. The HUD and touch regions respond to the live viewport dimensions,
-safe areas, and portrait or landscape orientation. Solite renders its
+The mobile HUD shows speed, heading, and position over the driving scene. Solite
+pointer controls steer, brake, and accelerate, including independent
+simultaneous touches; arrow keys work when a keyboard is connected. The HUD and
+controls respond to the live viewport dimensions, safe areas, and portrait or
+landscape orientation. Solite renders its
 transparent HUD over the game's 3D scene, which is drawn first into the same
 host-owned surface. Android renders the ray-traced scene at up to 480 pixels on
 its longest edge and scales it to the display; the HUD remains at full display

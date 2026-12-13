@@ -299,7 +299,7 @@ impl ApplicationHandler<()> for App {
                             ElementState::Pressed => solite::MouseEvent::Down { x, y, button },
                             ElementState::Released => solite::MouseEvent::Up { x, y, button },
                         };
-                        instance.dispatch_mouse(x, y, event);
+                        let _ = instance.dispatch_mouse(x, y, event);
                     }
                 }
             }
@@ -337,7 +337,7 @@ impl ApplicationHandler<()> for App {
                         meta_key: self.modifiers.super_key(),
                     };
                     let event_key = event.key.clone();
-                    instance.dispatch_key_down(event);
+                    let _ = instance.dispatch_key_down(event);
                     println!("text_input: keyboard down key={event_key} repeat={repeat}");
                 }
             }
@@ -371,7 +371,7 @@ impl ApplicationHandler<()> for App {
                         meta_key: self.modifiers.super_key(),
                     };
                     let event_key = event.key.clone();
-                    instance.dispatch_key_up(event);
+                    let _ = instance.dispatch_key_up(event);
                     println!("text_input: keyboard up key={event_key} repeat={repeat}");
                 }
             }

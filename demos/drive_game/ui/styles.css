@@ -148,10 +148,9 @@ strong {
 
 /* ---- Max-speed slider ------------------------------------------------ */
 
-/* NOTE: top/height here pin the track geometry the drag handler reads in
-   index.tsx (TRACK_TOP = card top + track top = 24 + 74 = 98, TRACK_HEIGHT =
-   170). Keep the two in sync. Border is drawn with an inset shadow so it does
-   not shift the absolute-positioning origin of the children. */
+/* The track is positioned for the card's visual layout; pointer math uses the
+   resolved hit-element bounds. The border is an inset shadow so it does not
+   shift child positioning. */
 .speed-card {
     position: absolute;
     top: 24px;
@@ -208,16 +207,16 @@ strong {
     background: rgba(4, 14, 16, 0.92);
 }
 
-/* Rectangular drag handle. Rendered behind the transparent hit layer so it
-   shows through without stealing pointer events. Only `top` is set inline. */
 .slider-handle {
     position: absolute;
-    left: 24px;
+    left: -9px;
     width: 48px;
     height: 14px;
+    margin-top: -7px;
     border-radius: 5px;
     background: linear-gradient(180deg, #eafff8, #6fe6bc);
     border: 1px solid rgba(255, 255, 255, 0.55);
+    pointer-events: none;
 }
 
 /* Transparent, slightly wider hit layer sitting on top of the track so drags
@@ -229,19 +228,6 @@ strong {
     left: 22px;
     width: 52px;
     height: 170px;
-    background: transparent;
-}
-
-/* Full-screen, transparent capture layer mounted only while dragging the
-   slider. Because it covers the viewport and sits on top, pointer moves and the
-   release are tracked anywhere — the drag no longer drops when the cursor
-   leaves the thin track. */
-.drag-capture {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100vw;
-    height: 100vh;
     background: transparent;
 }
 

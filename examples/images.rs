@@ -292,7 +292,7 @@ impl ApplicationHandler<()> for AppState {
                             button: btn,
                         },
                     };
-                    instance.dispatch_mouse(220.0, 130.0, ev);
+                    let _ = instance.dispatch_mouse(220.0, 130.0, ev);
                     if let Some(w) = &self.window {
                         w.request_redraw();
                     }

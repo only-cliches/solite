@@ -1,6 +1,8 @@
 mod bridge;
 mod console;
 mod outbox;
+#[cfg(test)]
+mod pointer_tests;
 mod state;
 
 pub(crate) use bridge::{DomBridge, HandlerMap};
@@ -20,7 +22,7 @@ use url::Url;
 
 use std::{fmt, io};
 
-use crate::events::{Event, KeyboardEvent};
+use crate::events::{Event, KeyboardEvent, PointerEvent, PointerKind, PointerPhase};
 use crate::state::StateHandle;
 #[cfg(feature = "jsx-compiler")]
 use solite_build as compiler;
@@ -218,6 +220,14 @@ pub struct TickResult {
     pub jobs_pending: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PointerResponse {
+    pub result: TickResult,
+    pub consumed: bool,
+    pub default_prevented: bool,
+    pub capture: Option<Option<usize>>,
+}
+
 pub(crate) struct JsContext {
     // Field order matters for drop order (first declared ⟹ first dropped).
     // Persistent<Function> values must be freed while the Runtime is alive.
@@ -246,6 +256,7 @@ pub(crate) struct JsContext {
     pub(crate) imported_stylesheets: Rc<RefCell<HashMap<String, String>>>,
     /// Most recent boundary error from host-facing JS bridges.
     pub(crate) last_send_event_error: Arc<Mutex<Option<String>>>,
+    node_generations: Rc<RefCell<HashMap<usize, u64>>>,
 }
 
 impl Drop for JsContext {
@@ -259,6 +270,171 @@ impl Drop for JsContext {
 }
 
 impl JsContext {
+    pub(crate) fn node_generation(&self, id: usize) -> u64 {
+        *self.node_generations.borrow().get(&id).unwrap_or(&0)
+    }
+
+    pub(crate) fn dispatch_pointer_event(
+        &self,
+        target: usize,
+        name: &str,
+        event: PointerEvent,
+        captured: Option<usize>,
+    ) -> PointerResponse {
+        let capture_name = format!("{name}:capture");
+        // Snapshot the route and callbacks. A handler can synchronously detach
+        // its own subtree or register new callbacks without borrowing conflicts.
+        let calls = {
+            let doc = self.doc.borrow();
+            let handlers = self.handlers.borrow();
+            let mut path = Vec::new();
+            let mut current = Some(target);
+            while let Some(id) = current {
+                path.push(id);
+                current = doc.get_node(id).and_then(|n| n.parent);
+            }
+            let bubbles = !matches!(name, "pointerenter" | "pointerleave");
+            let mut calls = Vec::new();
+            for (&id, key) in path
+                .iter()
+                .rev()
+                .map(|id| (id, capture_name.as_str()))
+                .chain(
+                    path.iter()
+                        .take(if bubbles { path.len() } else { 1 })
+                        .map(|id| (id, name)),
+                )
+            {
+                if let Some(handler) = handlers.get(&(id, key.to_owned())) {
+                    let phase = if id == target {
+                        2
+                    } else if key == name {
+                        3
+                    } else {
+                        1
+                    };
+                    calls.push((id, phase, handler.clone()));
+                }
+            }
+            calls
+        };
+        let mut response = PointerResponse {
+            consumed: captured.is_some(),
+            ..Default::default()
+        };
+        if calls.is_empty() {
+            return response;
+        }
+        response.result.needs_paint = true;
+        self.context.with(|ctx| {
+            let dispatch = || -> rquickjs::Result<(bool, bool, Option<Option<usize>>)> {
+                let ev = make_mouse_event(&ctx, name, event.x, event.y, target, target, None)?;
+                enrich_with_input(&ev, &self.inputs, target)?;
+                ev.set("clientX", event.x)?;
+                ev.set("clientY", event.y)?;
+                ev.set(
+                    "pointerId",
+                    if event.id == PointerEvent::MOUSE_ID {
+                        -1.
+                    } else {
+                        event.id as f64
+                    },
+                )?;
+                ev.set(
+                    "pointerType",
+                    match event.kind {
+                        PointerKind::Mouse => "mouse",
+                        PointerKind::Pen => "pen",
+                        PointerKind::Touch => "touch",
+                    },
+                )?;
+                ev.set(
+                    "phase",
+                    match event.phase {
+                        PointerPhase::Down => "down",
+                        PointerPhase::Move => "move",
+                        PointerPhase::Up => "up",
+                        PointerPhase::Cancel => "cancel",
+                    },
+                )?;
+                ev.set("buttons", event.buttons.0)?;
+                ev.set(
+                    "button",
+                    match event.button {
+                        Some(crate::MouseButton::Left) => 0,
+                        Some(crate::MouseButton::Middle) => 1,
+                        Some(crate::MouseButton::Right) => 2,
+                        None => -1,
+                    },
+                )?;
+                ev.set("pressure", event.pressure.unwrap_or(0.0))?;
+                ev.set("isCaptured", captured.is_some())?;
+                let make_target: Function = ctx.globals().get("__sol_pointerEvent")?;
+                let set_target: Function = make_target.call((ev.clone(),))?;
+                for (id, phase, handler) in calls {
+                    ev.set("eventPhase", phase)?;
+                    let (x, y, w, h) = {
+                        let doc = self.doc.borrow();
+                        let scroll = doc.viewport_scroll();
+                        let Some(node) = doc.get_node(id) else {
+                            continue;
+                        };
+                        let pos = node.absolute_position(
+                            node.scroll_offset.x as f32,
+                            node.scroll_offset.y as f32,
+                        );
+                        let size = node.final_layout.size;
+                        (
+                            pos.x - scroll.x as f32,
+                            pos.y - scroll.y as f32,
+                            size.width,
+                            size.height,
+                        )
+                    };
+                    set_target.call::<_, ()>((id, x, y, w, h))?;
+                    let func = handler.restore(&ctx)?;
+                    if let Err(err) = func.call::<_, ()>((ev.clone(),)) {
+                        if err.is_exception() {
+                            let caught = ctx.catch();
+                            eprintln!("Solite {name} handler failed: {caught:?}");
+                        } else {
+                            eprintln!("Solite {name} handler failed: {err}");
+                        }
+                    }
+                    if ev.get::<_, bool>("__stopped")? {
+                        break;
+                    }
+                }
+                let capture = if ev.contains_key("__capture")? {
+                    Some(ev.get::<_, Option<usize>>("__capture")?)
+                } else {
+                    None
+                };
+                Ok((ev.get("__consumed")?, ev.get("defaultPrevented")?, capture))
+            };
+            match dispatch() {
+                Ok((consumed, prevented, capture)) => {
+                    response.consumed |= consumed;
+                    response.default_prevented = prevented;
+                    response.capture = capture;
+                }
+                Err(err) => {
+                    if err.is_exception() {
+                        ctx.catch();
+                    }
+                    eprintln!("Solite could not dispatch {name}: {err}");
+                }
+            }
+            for _ in 0..DEFAULT_JOB_BUDGET {
+                if !ctx.execute_pending_job() {
+                    break;
+                }
+            }
+        });
+        response.result.jobs_pending = self.runtime.is_job_pending();
+        response
+    }
+
     pub fn new(
         doc: Rc<RefCell<BaseDocument>>,
         base_url: Rc<RefCell<Url>>,
@@ -300,6 +476,7 @@ impl JsContext {
             base_url,
             imported_stylesheets,
             last_send_event_error,
+            node_generations: Rc::new(RefCell::new(HashMap::new())),
         })
     }
 
@@ -334,6 +511,7 @@ impl JsContext {
             base_url,
             imported_stylesheets,
             last_send_event_error,
+            node_generations: Rc::new(RefCell::new(HashMap::new())),
         })
     }
 
@@ -410,6 +588,7 @@ impl JsContext {
             Rc::clone(&self.img_watcher),
             Rc::clone(&self.base_url),
             Rc::clone(&self.imported_stylesheets),
+            Rc::clone(&self.node_generations),
         );
 
         self.context.with(|ctx| {

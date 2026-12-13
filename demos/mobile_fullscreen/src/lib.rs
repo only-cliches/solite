@@ -6,10 +6,7 @@
 //! be applied with `Instance::sync_fullscreen_viewport`.
 
 use serde_json::json;
-use solite::{
-    FullscreenViewport, Insets, StateHandle, ViewportColorScheme, ViewportEnvironment,
-    ViewportOrientation,
-};
+use solite::{FullscreenViewport, Insets, StateHandle, ViewportColorScheme, ViewportEnvironment};
 use std::sync::{Mutex, OnceLock};
 
 #[path = "../../drive_game/src/renderer.rs"]
@@ -103,21 +100,40 @@ function App() {
   ];
   __sol_insertNode(pads[0], el("div", "control-label", "STEER"), null);
   __sol_insertNode(pads[2], el("div", "control-label", "DRIVE"), null);
-  for (const pad of pads) __sol_insertNode(root, pad, null);
-
-  createEffect(() => globalThis.state.pads, bounds => {
-    if (!bounds) return;
-    pads.forEach((pad, i) => {
-      const rect = bounds[i];
-      __sol_setProperty(pad, "style", `left:${rect.x}px;top:${rect.y}px;width:${rect.width}px;height:${rect.height}px`);
+  const controls = el("div", "pads");
+  for (const pad of pads) __sol_insertNode(controls, pad, null);
+  __sol_insertNode(root, controls, null);
+  const activePointers = new Map();
+  const counts = [0, 0, 0, 0];
+  const publish = () => { globalThis.state.padPressed = counts.map(count => count > 0); };
+  pads.forEach((pad, index) => {
+    __sol_setProperty(pad, "onPointerDown", event => {
+      event.consume();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      if (!activePointers.has(event.pointerId)) {
+        activePointers.set(event.pointerId, index);
+        counts[index]++;
+        publish();
+      }
     });
+    const release = event => {
+      event.consume();
+      const pressed = activePointers.get(event.pointerId);
+      if (pressed !== undefined) {
+        activePointers.delete(event.pointerId);
+        counts[pressed] = Math.max(0, counts[pressed] - 1);
+        publish();
+      }
+    };
+    __sol_setProperty(pad, "onPointerUp", release);
+    __sol_setProperty(pad, "onPointerCancel", release);
+    __sol_setProperty(pad, "onPointerEnter", () => __sol_setProperty(pad, "class:hovered", true));
+    __sol_setProperty(pad, "onPointerLeave", () => __sol_setProperty(pad, "class:hovered", false));
   });
   createEffect(() => ({
-    hover: globalThis.state.padHover,
     pressed: globalThis.state.padPressed,
-  }), ({ hover, pressed }) => {
+  }), ({ pressed }) => {
     pads.forEach((pad, i) => {
-      __sol_setProperty(pad, "class:hovered", hover === i);
       __sol_setProperty(pad, "class:pressed", Boolean(pressed?.[i]));
     });
   });
@@ -163,8 +179,10 @@ pub const STYLE_SOURCE: &str = r#"
 .screen {
     position: fixed;
     inset: 0;
+    width: 100vw;
+    height: 100vh;
     box-sizing: border-box;
-    padding: calc(14px + var(--solite-safe-area-inset-top)) calc(16px + var(--solite-safe-area-inset-right)) calc(var(--solite-safe-area-inset-bottom) + var(--solite-keyboard-inset-bottom) + var(--pad-space, 106px)) calc(16px + var(--solite-safe-area-inset-left));
+    padding: calc(14px + var(--solite-safe-area-inset-top)) calc(16px + var(--solite-safe-area-inset-right)) calc(var(--solite-safe-area-inset-bottom) + var(--solite-keyboard-inset-bottom) + 26px) calc(16px + var(--solite-safe-area-inset-left));
     display: flex;
     flex-direction: column;
     color: #f5faf7;
@@ -196,7 +214,8 @@ pub const STYLE_SOURCE: &str = r#"
 .meter-center { position: absolute; top: 0; bottom: 0; left: calc(50% - 1px); width: 2px; background: rgba(245,250,247,.6); }
 .meter-fill.brake-fill { background: #ff986e; }
 .meter-fill.throttle-fill { background: #42d8aa; }
-.pad { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid rgba(221,246,243,.38); border-radius: 14px; background: rgba(5,20,26,.64); color: white; font-size: 19px; font-weight: 700; user-select: none; }
+.pads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: auto; }
+.pad { position: relative; height: 58px; display: flex; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid rgba(221,246,243,.38); border-radius: 14px; background: rgba(5,20,26,.64); color: white; font-size: 19px; font-weight: 700; user-select: none; }
 .pad .control-label { position: absolute; left: 0; bottom: calc(100% + 4px); }
 .brake { color: #ffc3ab; font-size: 10px; letter-spacing: .8px; }
 .throttle { background: rgba(28,142,122,.78); border-color: rgba(145,255,229,.65); font-size: 12px; letter-spacing: 1px; }
@@ -206,7 +225,8 @@ pub const STYLE_SOURCE: &str = r#"
 .pad.pressed, .pad.throttle.pressed { background: #a0f5e3; border-color: #d5fff6; color: #092b26; }
 .pad.brake.pressed { background: #ffc3ab; border-color: #ffe8df; color: #442017; }
 .hint { align-self: center; margin-top: 8px; font-size: 8px; letter-spacing: 1px; text-align: center; }
-.screen.landscape { --pad-space: 96px; padding-top: calc(8px + var(--solite-safe-area-inset-top)); }
+.screen.landscape { padding-top: calc(8px + var(--solite-safe-area-inset-top)); }
+.landscape .pad { height: 48px; }
 .landscape .header { min-height: 24px; }
 .landscape .dashboard { margin-top: 4px; padding: 7px 13px; }
 .landscape .speed { font-size: 29px; }
@@ -215,7 +235,8 @@ pub const STYLE_SOURCE: &str = r#"
 .landscape .meter-track { height: 6px; }
 .landscape .hint { margin-top: 5px; }
 @media (max-height: 430px) {
-    .screen, .screen.landscape { --pad-space: 74px; padding-left: calc(10px + var(--solite-safe-area-inset-left)); padding-right: calc(10px + var(--solite-safe-area-inset-right)); }
+    .screen, .screen.landscape { padding-bottom: calc(var(--solite-safe-area-inset-bottom) + var(--solite-keyboard-inset-bottom) + 10px); padding-left: calc(10px + var(--solite-safe-area-inset-left)); padding-right: calc(10px + var(--solite-safe-area-inset-right)); }
+    .pad { height: 42px; }
     .dashboard { margin-top: 2px; }
     .meters { margin-bottom: 6px; }
     .meter { padding: 5px 6px; }
@@ -269,12 +290,6 @@ pub fn write_viewport_state(
 ) {
     state.set("car", car.telemetry_json("mobile"));
     state.set(
-        "pads",
-        json!(pad_bounds(environment).map(|[x, y, width, height]| {
-            json!({ "x": x, "y": y, "width": width, "height": height })
-        })),
-    );
-    state.set(
         "viewport",
         json!({
             "width": environment.logical_width,
@@ -298,57 +313,6 @@ pub fn write_viewport_state(
             },
         }),
     );
-}
-
-// The HUD and pointer input share these rectangles in logical pixels.
-pub(crate) fn pad_bounds(environment: ViewportEnvironment) -> [[f32; 4]; 4] {
-    let width = environment.logical_width as f32;
-    let height = environment.logical_height as f32;
-    let compact = height <= 430.0;
-    let landscape = environment.orientation == ViewportOrientation::Landscape;
-    let margin = if compact { 10.0 } else { 16.0 };
-    let left = (environment.safe_area.left + margin).min(width);
-    let right = (width - environment.safe_area.right - margin).max(left);
-    let available = right - left;
-    let group_gap = (if compact { 6.0_f32 } else { 12.0 }).min(available);
-    let button_gap = 8.0_f32.min((available - group_gap) / 2.0);
-    let group_width = if landscape {
-        (available * 0.34).min((available - group_gap) / 2.0)
-    } else {
-        (available - group_gap) / 2.0
-    };
-    let button_width = ((group_width - button_gap) / 2.0).max(0.0);
-    let bottom = (height
-        - environment.safe_area.bottom
-        - environment.keyboard_inset
-        - if compact { 10.0 } else { 26.0 })
-    .max(0.0);
-    let button_height = if compact {
-        42.0_f32
-    } else if landscape {
-        48.0
-    } else {
-        58.0
-    }
-    .min(bottom);
-    let y = bottom - button_height;
-    let pedals = right - group_width;
-    [
-        [left, y, button_width, button_height],
-        [
-            left + button_width + button_gap,
-            y,
-            button_width,
-            button_height,
-        ],
-        [pedals, y, button_width, button_height],
-        [
-            pedals + button_width + button_gap,
-            y,
-            button_width,
-            button_height,
-        ],
-    ]
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -520,6 +484,8 @@ mod android_jni {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use solite::gpu::GpuContext;
+    use solite::{Instance, InstanceConfig, TouchEvent, TouchPhase};
 
     #[test]
     fn pending_values_feed_fullscreen_viewport() {
@@ -539,5 +505,80 @@ mod tests {
         assert_eq!(env.keyboard_inset, 301.0);
         assert_eq!(env.color_scheme, ViewportColorScheme::Dark);
         assert_eq!(env.text_scale_factor, 1.25);
+    }
+
+    #[test]
+    fn two_fingers_hold_independent_solite_controls() {
+        let gpu = pollster::block_on(GpuContext::headless()).expect("headless GPU");
+        let mut demo = MobileDemoState::from_physical_size(390, 844, 1.0);
+        let env = demo.viewport().environment();
+        let (mut instance, _) = Instance::new(
+            InstanceConfig {
+                width: env.logical_width,
+                height: env.logical_height,
+                scale_factor: env.scale_factor,
+                device: gpu.device.clone(),
+                queue: gpu.queue.clone(),
+                stylesheets: vec![STYLE_SOURCE.to_string()],
+                document_scroll: false,
+                base_url: None,
+                initial_state: None,
+                registered_resources: vec![],
+            },
+            COMPONENT_SOURCE,
+        )
+        .expect("create mobile demo UI");
+        write_viewport_state(&instance.state(), env, demo.car());
+        instance.sync_fullscreen_viewport(demo.viewport_mut());
+        instance.tick();
+        let _ = instance.render();
+        // These centers match the first and last controls in the 390px
+        // portrait layout; the CSS root explicitly fills the viewport.
+        let (x0, y0) = (58.0, 789.0);
+        let (x1, y1) = (332.0, 789.0);
+        assert!(instance.hit_test(x0, y0).unwrap().is_some());
+        assert!(instance.hit_test(x1, y1).unwrap().is_some());
+        instance
+            .dispatch_touch(TouchEvent {
+                id: 11,
+                phase: TouchPhase::Started,
+                x: x0,
+                y: y0,
+            })
+            .unwrap();
+        instance
+            .dispatch_touch(TouchEvent {
+                id: 12,
+                phase: TouchPhase::Started,
+                x: x1,
+                y: y1,
+            })
+            .unwrap();
+        let pressed = instance.state().get("padPressed").unwrap();
+        assert_eq!(pressed, json!([true, false, false, true]));
+        instance
+            .dispatch_touch(TouchEvent {
+                id: 11,
+                phase: TouchPhase::Ended,
+                x: x0,
+                y: y0,
+            })
+            .unwrap();
+        assert_eq!(
+            instance.state().get("padPressed").unwrap(),
+            json!([false, false, false, true])
+        );
+        instance
+            .dispatch_touch(TouchEvent {
+                id: 12,
+                phase: TouchPhase::Ended,
+                x: x1,
+                y: y1,
+            })
+            .unwrap();
+        assert_eq!(
+            instance.state().get("padPressed").unwrap(),
+            json!([false, false, false, false])
+        );
     }
 }

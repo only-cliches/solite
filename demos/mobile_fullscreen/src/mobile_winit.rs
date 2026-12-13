@@ -1,14 +1,11 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 use solite::gpu::{BlitContext, BlitDraw};
-use solite::winit::WinitPrimaryButton;
 use solite::{Instance, InstanceConfig};
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalPosition;
-use winit::event::{ElementState, MouseButton, StartCause, Touch, TouchPhase, WindowEvent};
+use winit::event::{ElementState, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 #[cfg(feature = "desktop")]
 use winit::keyboard::KeyCode;
@@ -20,14 +17,13 @@ use winit::window::{Window, WindowId};
 use crate::car_renderer::GameRenderer;
 use crate::game::{CarState, InputState};
 use crate::{
-    COMPONENT_SOURCE, MobileDemoState, STYLE_SOURCE, apply_pending_platform_values, pad_bounds,
+    COMPONENT_SOURCE, MobileDemoState, STYLE_SOURCE, apply_pending_platform_values,
     write_viewport_state,
 };
 
 const MAX_SPEED_MPS: f32 = 22.0;
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const HUD_REFRESH_INTERVAL: Duration = Duration::from_millis(33);
-const MIN_PRESS_FEEDBACK: Duration = Duration::from_millis(80);
 #[cfg(target_os = "android")]
 const MAX_SCENE_DIMENSION: u32 = 480;
 #[cfg(not(target_os = "android"))]
@@ -50,26 +46,10 @@ struct MobileApp {
     bridge: solite::winit::WinitBridge,
     demo: Option<MobileDemoState>,
     keyboard: InputState,
-    touches: HashMap<u64, DriveControl>,
-    mouse_control: Option<DriveControl>,
-    mouse_pressed: bool,
-    primary_button: WinitPrimaryButton,
-    pending_mouse_press: Option<DriveControl>,
-    mouse_press_feedback: Option<(DriveControl, Instant)>,
-    last_feedback: Option<(Option<DriveControl>, [bool; 4])>,
-    cursor_position: Option<PhysicalPosition<f64>>,
     #[cfg(feature = "desktop")]
     display_handle: Option<winit::event_loop::OwnedDisplayHandle>,
     last_frame: Option<Instant>,
     last_hud_update: Option<Instant>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DriveControl {
-    Left,
-    Right,
-    Brake,
-    Throttle,
 }
 
 struct Gpu {
@@ -148,7 +128,6 @@ impl MobileApp {
         write_viewport_state(&instance.state(), environment, demo.car());
         self.gpu = Some(gpu);
         self.instance = Some(instance);
-        self.last_feedback = None;
         self.demo = Some(demo);
         self.last_frame = Some(Instant::now());
         self.last_hud_update = None;
@@ -192,100 +171,28 @@ impl MobileApp {
 
     fn held_input(&self) -> InputState {
         let mut input = self.keyboard;
-        for control in self.touches.values() {
-            control.apply(&mut input);
-        }
-        if let Some(control) = self.mouse_control {
-            control.apply(&mut input);
+        if let Some(instance) = self.instance.as_ref() {
+            if let Some(pressed) = instance
+                .state()
+                .get("padPressed")
+                .and_then(|v| v.as_array().cloned())
+            {
+                input.steer_left |= pressed.first().and_then(|v| v.as_bool()).unwrap_or(false);
+                input.steer_right |= pressed.get(1).and_then(|v| v.as_bool()).unwrap_or(false);
+                input.brake |= pressed.get(2).and_then(|v| v.as_bool()).unwrap_or(false);
+                input.throttle |= pressed.get(3).and_then(|v| v.as_bool()).unwrap_or(false);
+            }
         }
         input
     }
 
-    fn update_touch(&mut self, touch: Touch) {
-        if touch.phase == TouchPhase::Ended || touch.phase == TouchPhase::Cancelled {
-            self.touches.remove(&touch.id);
-            return;
-        }
-        if let Some(control) = self.control_at(touch.location) {
-            self.touches.insert(touch.id, control);
-        } else {
-            self.touches.remove(&touch.id);
-        }
-    }
-
-    fn control_at(&self, position: PhysicalPosition<f64>) -> Option<DriveControl> {
-        let gpu = self.gpu.as_ref()?;
-        let environment = self.demo.as_ref()?.viewport().environment();
-        // The HUD is composited to the entire surface, even when DPI rounding
-        // makes the texture a different size from the swapchain.
-        let x = position.x as f32 * environment.logical_width as f32 / gpu.config.width as f32;
-        let y = position.y as f32 * environment.logical_height as f32 / gpu.config.height as f32;
-        pad_bounds(environment)
-            .into_iter()
-            .zip([
-                DriveControl::Left,
-                DriveControl::Right,
-                DriveControl::Brake,
-                DriveControl::Throttle,
-            ])
-            .find(|([left, top, width, height], _)| {
-                x >= *left && x < left + width && y >= *top && y < top + height
-            })
-            .map(|(_, control)| control)
-    }
-
-    fn update_mouse_control(&mut self) {
-        self.mouse_control = self
-            .cursor_position
-            .and_then(|position| self.control_at(position));
-        if self
-            .mouse_press_feedback
-            .is_some_and(|(pressed, _)| Some(pressed) != self.mouse_control)
-        {
-            self.mouse_press_feedback = None;
-        }
-    }
-
-    fn set_mouse_pressed(&mut self, pressed: bool) {
-        if self.mouse_pressed == pressed {
-            return;
-        }
-        self.mouse_pressed = pressed;
-        if pressed {
-            self.update_mouse_control();
-            self.pending_mouse_press = self.mouse_control;
-            self.mouse_press_feedback = self
-                .mouse_control
-                .map(|control| (control, Instant::now() + MIN_PRESS_FEEDBACK));
-        } else {
-            self.mouse_control = None;
-        }
-        self.update_pad_feedback();
-    }
-
-    #[cfg(target_os = "macos")]
-    fn sample_mouse_button(&mut self) {
-        let focused = self
-            .window
-            .as_ref()
-            .is_some_and(|window| window.has_focus());
-        let accepts_press = focused
-            && self
-                .cursor_position
-                .is_some_and(|position| self.control_at(position).is_some());
-        if let Some(state) = self.primary_button.poll(accepts_press) {
-            self.set_mouse_pressed(state == ElementState::Pressed);
-        }
-    }
-
     fn clear_controls(&mut self) {
         self.keyboard = InputState::default();
-        self.touches.clear();
-        self.mouse_control = None;
-        self.mouse_pressed = false;
-        self.pending_mouse_press = None;
-        self.mouse_press_feedback = None;
-        self.primary_button.reset();
+        if let Some(instance) = self.instance.as_ref() {
+            instance
+                .state()
+                .set("padPressed", json!([false, false, false, false]));
+        }
     }
 
     fn update_keyboard(&mut self, event: &winit::event::KeyEvent) -> bool {
@@ -296,42 +203,8 @@ impl MobileApp {
         }
     }
 
-    fn update_pad_feedback(&mut self) {
-        let mut input = self.held_input();
-        if let Some((pressed, _)) = self.mouse_press_feedback {
-            pressed.apply(&mut input);
-        }
-        let hovered = self
-            .cursor_position
-            .and_then(|position| self.control_at(position));
-        let pressed = [
-            input.steer_left,
-            input.steer_right,
-            input.brake,
-            input.throttle,
-        ];
-        if self.last_feedback == Some((hovered, pressed)) {
-            return;
-        }
-        if let Some(instance) = self.instance.as_mut() {
-            self.last_feedback = Some((hovered, pressed));
-            let state = instance.state();
-            state.set("padHover", json!(hovered.map(|pad| pad as usize)));
-            state.set("padPressed", json!(pressed));
-            instance.tick();
-        }
-    }
-
     fn redraw(&mut self) {
-        #[cfg(target_os = "macos")]
-        self.sample_mouse_button();
-        self.update_pad_feedback();
-        let mut input = self.held_input();
-        if let Some(pressed) = self.pending_mouse_press.take()
-            && self.mouse_control.is_none()
-        {
-            pressed.apply(&mut input);
-        }
+        let input = self.held_input();
         let (Some(instance), Some(gpu), Some(demo)) = (
             self.instance.as_mut(),
             self.gpu.as_ref(),
@@ -356,27 +229,7 @@ impl MobileApp {
             self.last_hud_update = Some(now);
         }
         instance.tick();
-        let retry = present_frame(gpu, demo.car(), instance);
-        if !retry
-            && self
-                .mouse_press_feedback
-                .is_some_and(|(_, until)| Instant::now() >= until)
-        {
-            // Give a short press a chance to show even if acquiring a frame stalls.
-            self.mouse_press_feedback = None;
-            self.update_pad_feedback();
-        }
-    }
-}
-
-impl DriveControl {
-    fn apply(self, input: &mut InputState) {
-        match self {
-            Self::Left => input.steer_left = true,
-            Self::Right => input.steer_right = true,
-            Self::Brake => input.brake = true,
-            Self::Throttle => input.throttle = true,
-        }
+        let _retry = present_frame(gpu, demo.car(), instance);
     }
 }
 
@@ -420,6 +273,7 @@ impl ApplicationHandler for MobileApp {
         {
             return;
         }
+        let bridge_event = event.clone();
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -434,35 +288,6 @@ impl ApplicationHandler for MobileApp {
                 }
                 self.request_redraw();
             }
-            WindowEvent::Touch(touch) => {
-                self.update_touch(touch);
-                self.update_pad_feedback();
-                self.request_redraw();
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.cursor_position = Some(position);
-                if self.mouse_pressed {
-                    self.update_mouse_control();
-                }
-                self.update_pad_feedback();
-                self.request_redraw();
-            }
-            WindowEvent::CursorLeft { .. } => {
-                self.cursor_position = None;
-                self.update_mouse_control();
-                self.update_pad_feedback();
-                self.request_redraw();
-            }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => {
-                if let Some(state) = self.primary_button.handle(state) {
-                    self.set_mouse_pressed(state == ElementState::Pressed);
-                }
-                self.request_redraw();
-            }
             WindowEvent::KeyboardInput { event, .. } => {
                 #[cfg(feature = "desktop")]
                 if event.physical_key == PhysicalKey::Code(KeyCode::Escape)
@@ -472,20 +297,29 @@ impl ApplicationHandler for MobileApp {
                     return;
                 }
                 if self.update_keyboard(&event) {
-                    self.update_pad_feedback();
                     self.request_redraw();
+                }
+                if let Some(instance) = self.instance.as_mut() {
+                    let forwarded = self.bridge.handle(instance, &bridge_event);
+                    if forwarded.needs_redraw || forwarded.jobs_pending {
+                        self.request_redraw();
+                    }
                 }
             }
             WindowEvent::Focused(false) => {
                 self.clear_controls();
-                self.cursor_position = None;
-                self.update_pad_feedback();
+                if let Some(instance) = self.instance.as_mut() {
+                    let forwarded = self.bridge.handle(instance, &bridge_event);
+                    if forwarded.needs_redraw || forwarded.jobs_pending {
+                        self.request_redraw();
+                    }
+                }
                 self.request_redraw();
             }
             WindowEvent::RedrawRequested => self.redraw(),
             _ => {
                 if let Some(instance) = self.instance.as_mut() {
-                    let forwarded = self.bridge.handle(instance, &event);
+                    let forwarded = self.bridge.handle(instance, &bridge_event);
                     if forwarded.close_requested {
                         event_loop.exit();
                     }

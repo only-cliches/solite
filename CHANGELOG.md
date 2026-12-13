@@ -5,7 +5,18 @@ history before this changelog was introduced; the repository has no release tags
 
 ## Unreleased
 
+### Changed
+
+- **Breaking** — Pointer, mouse, touch, wheel and keyboard dispatch return
+  `Result<InputResult, InputError>` synchronously. Native painting stays asynchronous.
+- **Breaking** — Pointer clicks activate on release over the original control.
+  Use `onPointerDown` for immediate actions. See the [migration guide](MIGRATION.md).
+
 ### Added
+
+- Route independent mouse, touch and pen input with per-pointer capture,
+  cancellation, local coordinates, event propagation and consumption.
+- Query the resolved UI with `hit_test` and validate element handles across updates.
 
 - Support `wasm32-unknown-unknown` with WebGPU. Solite paints into a host-composited
   texture on the calling thread, with bundled UI modules, a Fira Mono fallback,

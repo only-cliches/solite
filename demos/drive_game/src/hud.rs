@@ -7,7 +7,9 @@ use solite::gpu::BlitDraw;
 use solite::winit::WinitEventTarget;
 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 use solite::workflow::{ReloadAction, SourceProject, SourceProjectWatch};
-use solite::{Event, Instance, InstanceConfig, KeyboardEvent, MouseEvent, TickResult};
+use solite::{
+    Event, InputError, InputResult, Instance, InstanceConfig, KeyboardEvent, MouseEvent, TouchEvent,
+};
 // Only the debug build compiles `compile_ui_modules`, which produces these.
 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 use solite::VirtualSourceFile;
@@ -198,16 +200,29 @@ impl Hud {
 }
 
 impl WinitEventTarget for Hud {
-    fn dispatch_mouse(&mut self, x: f32, y: f32, event: MouseEvent) -> TickResult {
+    fn dispatch_mouse(
+        &mut self,
+        x: f32,
+        y: f32,
+        event: MouseEvent,
+    ) -> Result<InputResult, InputError> {
         self.instance.dispatch_mouse(x, y, event)
     }
 
-    fn dispatch_key_down(&mut self, event: KeyboardEvent) -> TickResult {
+    fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         self.instance.dispatch_key_down(event)
     }
 
-    fn dispatch_key_up(&mut self, event: KeyboardEvent) -> TickResult {
+    fn dispatch_key_up(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         self.instance.dispatch_key_up(event)
+    }
+
+    fn dispatch_touch(&mut self, event: TouchEvent) -> Result<InputResult, InputError> {
+        self.instance.dispatch_touch(event)
+    }
+
+    fn cancel_pointers(&mut self) -> Result<InputResult, InputError> {
+        self.instance.cancel_pointers()
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -345,7 +360,8 @@ mod tests {
                 y,
                 button: MouseButton::Left,
             },
-        );
+        )
+        .unwrap();
         wait_for_hud(&mut hud);
         hud.poll_events();
 
@@ -387,18 +403,13 @@ mod tests {
                 y: 108.0,
                 button: MouseButton::Left,
             },
-        );
+        )
+        .unwrap();
         wait_for_hud(&mut hud);
         hud.poll_events();
-        // Let the full-screen capture overlay mount.
-        hud.update_state(CarState::default(), 60.0, 16.67);
-        hud.tick();
-        let _ = hud.draw();
-
-        // Move the pointer far from the slider — below and to the left. Without
-        // the capture overlay this would miss the track and drop the drag; with
-        // it, the value follows to the bottom of the range (20 mph).
-        hud.dispatch_mouse(220.0, 600.0, MouseEvent::Move { x: 220.0, y: 600.0 });
+        // Pointer capture keeps the slider active after leaving its bounds.
+        hud.dispatch_mouse(220.0, 600.0, MouseEvent::Move { x: 220.0, y: 600.0 })
+            .unwrap();
         wait_for_hud(&mut hud);
         hud.poll_events();
         assert!(
@@ -416,13 +427,15 @@ mod tests {
                 y: 600.0,
                 button: MouseButton::Left,
             },
-        );
+        )
+        .unwrap();
         wait_for_hud(&mut hud);
         hud.poll_events();
         hud.update_state(CarState::default(), 60.0, 16.67);
         hud.tick();
         let _ = hud.draw();
-        hud.dispatch_mouse(sx, 108.0, MouseEvent::Move { x: sx, y: 108.0 });
+        hud.dispatch_mouse(sx, 108.0, MouseEvent::Move { x: sx, y: 108.0 })
+            .unwrap();
         wait_for_hud(&mut hud);
         hud.poll_events();
         assert!(
@@ -624,7 +637,8 @@ mod tests {
                     y,
                     button: MouseButton::Left,
                 },
-            );
+            )
+            .unwrap();
             wait_for_hud(&mut hud);
             hud.poll_events();
         }

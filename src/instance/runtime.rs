@@ -6,7 +6,8 @@ use parley::{Affinity, Cursor, Selection};
 use style_dom::ElementState;
 
 use super::StylesheetId;
-use crate::events::{KeyboardEvent, MouseButton, MouseEvent, TouchEvent, TouchPhase};
+use crate::events::*;
+mod pointer;
 use crate::img::ImgEvent;
 use crate::js::TickResult;
 use crate::renderer::{InputCaret, InputSelection};
@@ -18,6 +19,8 @@ use crate::touch::{ActiveTouch, GestureMode, Momentum, TOUCH_HIT_SLOP};
 use crate::viewport::{FullscreenViewport, ViewportEnvironment};
 #[cfg(feature = "a11y")]
 use accesskit::{Action, ActionData, ActionRequest, Node as A11yNode, Role, Toggled, TreeUpdate};
+pub(super) use pointer::PointerRegistry;
+use pointer::PointerState;
 
 #[allow(dead_code)] // Host-facing methods are implemented by the worker-backed handle.
 impl super::InstanceCore {
@@ -91,6 +94,7 @@ impl super::InstanceCore {
             }
         }
 
+        self.prune_detached_pointers();
         let needs_paint = result.needs_paint || self.needs_paint;
         if result.needs_paint {
             self.needs_paint = true;
@@ -114,10 +118,7 @@ impl super::InstanceCore {
             .is_some_and(|state| state.tick_blink(web_time::Instant::now()))
     }
 
-    /// Resolve layout and paint the document into the output texture.
-    ///
-    /// Returns an owned GPU [`wgpu::TextureView`] backing the paint.
-    pub fn render(&mut self) -> wgpu::TextureView {
+    fn resolve_layout(&mut self) {
         // Resolve CSS + layout.
         self.sync_input_render_text_before_layout();
         self.doc
@@ -129,6 +130,7 @@ impl super::InstanceCore {
         // and scroll_offset are now current. Reused by `dispatch_mouse` for
         // scrollbar hit-testing this frame.
         self.scrollbars = collect_scrollbar_regions(&self.doc.borrow());
+        self.pointers.modal = crate::focus::active_modal(&self.doc.borrow());
         let number_input_ids: Vec<usize> = {
             let inputs = self.js.inputs.borrow();
             inputs
@@ -139,6 +141,13 @@ impl super::InstanceCore {
         };
         self.spinners =
             crate::spinner::collect_number_spinners(&self.doc.borrow(), &number_input_ids);
+    }
+
+    /// Resolve layout and paint the document into the output texture.
+    ///
+    /// Returns an owned GPU [`wgpu::TextureView`] backing the paint.
+    pub fn render(&mut self) -> wgpu::TextureView {
+        self.resolve_layout();
         let input_selections = self.collect_input_selections();
         let input_carets = self.collect_input_carets();
 
@@ -369,7 +378,16 @@ impl super::InstanceCore {
         }
         let doc = self.doc.borrow();
         let root_id = doc.root_element().id;
-        hit_visible_node_id(&doc, root_id, document_x, document_y)
+        let hit = hit_visible_node_id(&doc, root_id, document_x, document_y);
+        // Blitz hoists fixed-position content out of the normal paint tree.
+        // A fullscreen HUD can therefore have a zero-height layout root.
+        if hit.is_none_or(|id| id == root_id || id == self.container_id) {
+            return doc
+                .hit(document_x, document_y)
+                .map(|hit| hit.node_id)
+                .or(hit);
+        }
+        hit
     }
 
     /// Look for a hit against any open `<select>` popup overlay, using each
@@ -491,26 +509,18 @@ impl super::InstanceCore {
 
     // ── Mouse input ──────────────────────────────────────────────────────────
 
-    /// Forward a mouse event to the document.
-    ///
-    /// Hit-tests the resolved layout to find the deepest node under `(x, y)`,
-    /// walks up the ancestor chain to find a registered event handler, and
-    /// calls it. `MouseEvent::Move` updates hover state and dispatches
-    /// transition events (`mouseover`, `mouseout`, `mouseenter`, `mouseleave`,
-    /// `hover`, `hoverenter`, `hoverleave`). Only `MouseEvent::Down { button:
-    /// Left }` triggers `"click"`
-    /// handlers; other events are accepted for future extension.
-    ///
-    /// **Requires layout to be current** — call `render()` before dispatching.
-    ///
-    /// Returns a [`TickResult`] so the host knows whether to call `render()`
-    /// and whether to tick again.
-    pub fn dispatch_mouse(&mut self, x: f32, y: f32, event: MouseEvent) -> TickResult {
+    fn mouse_default(
+        &mut self,
+        x: f32,
+        y: f32,
+        event: MouseEvent,
+        pointer: &mut PointerState,
+    ) -> TickResult {
         // ── Scrollbar interaction takes priority over document hit-testing.
         //
         // While the user is dragging a scrollbar thumb, every Move event
         // updates that node's scroll_offset directly. Up ends the drag.
-        if let Some(drag) = self.scrollbar_drag {
+        if let Some(drag) = pointer.scrollbar_drag {
             match event {
                 MouseEvent::Move { x, y } => {
                     let pointer = match drag.axis {
@@ -526,7 +536,7 @@ impl super::InstanceCore {
                     };
                 }
                 MouseEvent::Up { .. } => {
-                    self.scrollbar_drag = None;
+                    pointer.scrollbar_drag = None;
                     return TickResult::default();
                 }
                 _ => {}
@@ -534,7 +544,7 @@ impl super::InstanceCore {
         }
 
         // Range drag takes priority: every Move updates the value, Up ends the drag.
-        if let Some(drag_id) = self.range_drag_id {
+        if let Some(drag_id) = pointer.range_drag_id {
             match event {
                 MouseEvent::Move { x, y } => {
                     let (doc_x, _) = self.document_coords_for_client(x, y);
@@ -545,7 +555,7 @@ impl super::InstanceCore {
                     return TickResult::default();
                 }
                 MouseEvent::Up { .. } => {
-                    self.range_drag_id = None;
+                    pointer.range_drag_id = None;
                     return TickResult::default();
                 }
                 _ => {}
@@ -584,7 +594,8 @@ impl super::InstanceCore {
             let (doc_x, doc_y) = self.document_coords_for_client(x, y);
             match scrollbar::hit_scrollbar(&self.scrollbars, doc_x, doc_y) {
                 Some(ScrollbarHit::Thumb(region)) => {
-                    self.scrollbar_drag = Some(ScrollbarDrag::from_thumb_hit(region, doc_x, doc_y));
+                    pointer.scrollbar_drag =
+                        Some(ScrollbarDrag::from_thumb_hit(region, doc_x, doc_y));
                     return TickResult::default();
                 }
                 Some(ScrollbarHit::Track(region)) => {
@@ -648,7 +659,6 @@ impl super::InstanceCore {
                     self.needs_paint = true;
                 }
 
-                let move_target = new_hover_id;
                 let mut result = TickResult::default();
 
                 if old_hover_id != new_hover_id {
@@ -736,230 +746,149 @@ impl super::InstanceCore {
                     }
                 }
 
-                if let Some(target_id) = move_target {
-                    result = combine_tick_result(
-                        result,
-                        self.js.dispatch_event_at(target_id, "mousemove", x, y),
-                    );
-                }
-
                 if hover_changed || result.needs_paint {
                     self.needs_paint = true;
                     result.needs_paint = true;
                 }
                 return result;
             }
-            MouseEvent::Wheel {
-                x,
-                y,
-                delta_x,
-                delta_y,
-            } => return self.dispatch_wheel(x, y, delta_x, delta_y),
-            MouseEvent::Down { .. } | MouseEvent::Up { .. } => {}
-        };
-
-        let event_name =
-            match event {
-                MouseEvent::Down {
-                    button: MouseButton::Left,
-                    ..
-                } => {
-                    let hit_id = self.hit_node_id(x, y);
-
-                    // Click landed on a popup option: commit the selection and close.
-                    if let Some(hit_id) = hit_id {
-                        if let Some((sel_id, opt_idx)) = self.popup_option_for_hit(hit_id) {
-                            let disabled = self
-                                .js
-                                .selects
-                                .borrow()
-                                .get(&sel_id)
-                                .and_then(|s| {
-                                    s.options.get(opt_idx).map(|o| s.disabled() || o.disabled)
-                                })
-                                .unwrap_or(true);
-                            if !disabled {
-                                if let Some(state) = self.js.selects.borrow_mut().get_mut(&sel_id) {
-                                    state.set_selected_index(Some(opt_idx));
-                                }
-                                self.set_select_open(sel_id, false);
-                                self.refresh_select_text(sel_id);
-                                let select_snapshot =
-                                    self.js.selects.borrow().get(&sel_id).map(|s| {
-                                        (s.value().unwrap_or_default(), s.selected_index())
-                                    });
-                                if let Some((value, selected_index)) = select_snapshot {
-                                    return self.js.dispatch_select_change_event(
-                                        sel_id,
-                                        &value,
-                                        selected_index,
-                                    );
-                                }
-                                return TickResult::default();
-                            }
-                            // Disabled option click: swallow and keep open.
-                            return TickResult {
-                                needs_paint: false,
-                                jobs_pending: false,
-                            };
-                        }
-                    }
-
-                    // Click landed somewhere outside any open select+popup: close
-                    // those popups (a click on the select itself is dispatched via
-                    // handle_select_click below).
-                    let owning_select = hit_id.and_then(|id| self.select_owning_hit(id));
-                    let open_selects: Vec<usize> = self
-                        .js
-                        .selects
-                        .borrow()
-                        .iter()
-                        .filter(|(_, s)| s.is_open())
-                        .map(|(id, _)| *id)
-                        .collect();
-                    for select_id in open_selects {
-                        if Some(select_id) != owning_select {
-                            self.set_select_open(select_id, false);
-                        }
-                    }
-
-                    let old_focus = self.focused_node_id;
-                    let hit_id = self.hit_node_id(x, y);
-                    if hit_id.is_some_and(|id| disabled_control_at(&self.doc.borrow(), id)) {
-                        return TickResult::default();
-                    }
-                    let focus_id = hit_id.map(|hit_id| {
-                        let doc = self.doc.borrow();
-                        self.js
-                            .find_handler_up(&doc, hit_id, "focus")
-                            .or_else(|| self.js.find_handler_up(&doc, hit_id, "keydown"))
-                            .unwrap_or(hit_id)
-                    });
-
-                    // :active pseudo-class flips on while the mouse button is held
-                    // over `hit_id`. Repaint is needed so any matching CSS rule
-                    // re-evaluates.
-                    if self.set_active_to_node(hit_id) {
-                        self.needs_paint = true;
-                    }
-
-                    let mut result = TickResult::default();
-
-                    match focus_id {
-                        Some(focus_id) => {
-                            if old_focus != Some(focus_id) {
-                                result = combine_tick_result(
-                                    result,
-                                    self.set_focused_node(Some(focus_id), x, y),
-                                );
-                            }
-                        }
-                        None => {
-                            result = combine_tick_result(result, self.set_focused_node(None, x, y));
-                            if result.needs_paint {
-                                self.needs_paint = true;
-                            }
-                            return result;
-                        }
-                    }
-
-                    let Some(hit_id) = hit_id else {
-                        return result;
-                    };
-
-                    // Native inputs: handle before JS click dispatch.
-                    let input_kind = self
-                        .js
-                        .inputs
-                        .borrow()
-                        .get(&hit_id)
-                        .map(|s| (s.is_checked_like(), s.is_range()));
-
-                    match input_kind {
-                        Some((true, _)) => {
-                            // Checkbox / radio: toggle on click (mirrors Space/Enter).
-                            return combine_tick_result(
-                                result,
-                                self.handle_checked_input_click(hit_id),
-                            );
-                        }
-                        Some((_, true)) => {
-                            // Range slider: set value from click x, begin drag.
-                            let (doc_x, _) = self.document_coords_for_client(x, y);
-                            if let Some(r) = self.update_range_from_x(hit_id, doc_x) {
-                                result = combine_tick_result(result, r);
-                            }
-                            self.range_drag_id = Some(hit_id);
-                            self.needs_paint = true;
-                            result.needs_paint = true;
-                            return result;
-                        }
-                        _ => {}
-                    }
-
-                    // Native selects: toggle open state on click.
-                    if self.js.selects.borrow().contains_key(&hit_id) {
-                        result = combine_tick_result(result, self.handle_select_click(hit_id));
-                        return result;
-                    }
-
-                    let handler_node = {
-                        let doc = self.doc.borrow();
-                        self.js.find_handler_up(&doc, hit_id, "click")
-                    };
-
-                    if let Some(handler_node) = handler_node {
-                        return combine_tick_result(
-                            result,
-                            self.js.dispatch_event(handler_node, "click", x, y),
-                        );
-                    }
-
-                    if result.needs_paint {
-                        self.needs_paint = true;
-                    }
-                    return result;
-                }
-                MouseEvent::Down {
-                    button: MouseButton::Right,
-                    ..
-                } => "contextmenu",
-                MouseEvent::Down {
-                    button: MouseButton::Middle,
-                    ..
-                } => "auxclick",
-                MouseEvent::Up { .. } => "mouseup",
-                MouseEvent::Move { .. } | MouseEvent::Wheel { .. } => unreachable!(),
-            };
-
-        // Any mouse-up clears :active. We do this regardless of which button
-        // released — browser :active is cleared on any release that ends the
-        // press, and tracking which button started it isn't worth the bytes
-        // for the rare multi-button case.
-        if matches!(event, MouseEvent::Up { .. }) && self.set_active_to_node(None) {
-            self.needs_paint = true;
+            MouseEvent::Up { .. } => {
+                self.needs_paint |= self.set_active_to_node(None);
+                return TickResult::default();
+            }
+            MouseEvent::Down {
+                button: MouseButton::Left,
+                ..
+            } => {}
+            _ => return TickResult::default(),
         }
-
-        // Hit-test: find the deepest node at (x, y).
         let hit_id = self.hit_node_id(x, y);
-        let Some(hit_id) = hit_id else {
-            return TickResult::default();
-        };
 
-        // Walk ancestors for a registered handler.
-        let handler_node = {
+        if hit_id.is_some_and(|id| self.popup_option_for_hit(id).is_some()) {
+            return TickResult::default();
+        }
+        // Click landed somewhere outside any open select+popup: close
+        // those popups (a click on the select itself is dispatched via
+        // handle_select_click below).
+        let owning_select = hit_id.and_then(|id| self.select_owning_hit(id));
+        let open_selects: Vec<usize> = self
+            .js
+            .selects
+            .borrow()
+            .iter()
+            .filter(|(_, s)| s.is_open())
+            .map(|(id, _)| *id)
+            .collect();
+        for select_id in open_selects {
+            if Some(select_id) != owning_select {
+                self.set_select_open(select_id, false);
+            }
+        }
+
+        let old_focus = self.focused_node_id;
+        let hit_id = self.hit_node_id(x, y);
+        if hit_id.is_some_and(|id| disabled_control_at(&self.doc.borrow(), id)) {
+            return TickResult::default();
+        }
+        let focus_id = hit_id.map(|hit_id| {
             let doc = self.doc.borrow();
-            self.js.find_handler_up(&doc, hit_id, event_name)
-        };
-        let Some(handler_node) = handler_node else {
-            return TickResult::default();
-        };
+            self.js
+                .find_handler_up(&doc, hit_id, "focus")
+                .or_else(|| self.js.find_handler_up(&doc, hit_id, "keydown"))
+                .unwrap_or(hit_id)
+        });
 
-        let result = self.js.dispatch_event(handler_node, event_name, x, y);
-        if result.needs_paint {
+        // :active pseudo-class flips on while the mouse button is held
+        // over `hit_id`. Repaint is needed so any matching CSS rule
+        // re-evaluates.
+        if self.set_active_to_node(hit_id) {
             self.needs_paint = true;
         }
+
+        let mut result = TickResult::default();
+
+        match focus_id {
+            Some(focus_id) => {
+                if old_focus != Some(focus_id) {
+                    result =
+                        combine_tick_result(result, self.set_focused_node(Some(focus_id), x, y));
+                }
+            }
+            None => {
+                result = combine_tick_result(result, self.set_focused_node(None, x, y));
+                if result.needs_paint {
+                    self.needs_paint = true;
+                }
+                return result;
+            }
+        }
+
+        let Some(hit_id) = hit_id else {
+            return result;
+        };
+
+        if self
+            .js
+            .inputs
+            .borrow()
+            .get(&hit_id)
+            .is_some_and(|s| s.is_range())
+        {
+            let (doc_x, _) = self.document_coords_for_client(x, y);
+            if let Some(r) = self.update_range_from_x(hit_id, doc_x) {
+                result = combine_tick_result(result, r);
+            }
+            pointer.range_drag_id = Some(hit_id);
+            result.needs_paint = true;
+        }
+        self.needs_paint |= result.needs_paint;
         result
+    }
+
+    fn activate_control(&mut self, id: usize) -> TickResult {
+        if let Some((sel_id, opt_idx)) = self.popup_option_for_hit(id) {
+            let disabled = self
+                .js
+                .selects
+                .borrow()
+                .get(&sel_id)
+                .and_then(|s| s.options.get(opt_idx).map(|o| s.disabled() || o.disabled))
+                .unwrap_or(true);
+            if !disabled {
+                if let Some(state) = self.js.selects.borrow_mut().get_mut(&sel_id) {
+                    state.set_selected_index(Some(opt_idx));
+                }
+                self.set_select_open(sel_id, false);
+                self.refresh_select_text(sel_id);
+                let select_snapshot = self
+                    .js
+                    .selects
+                    .borrow()
+                    .get(&sel_id)
+                    .map(|s| (s.value().unwrap_or_default(), s.selected_index()));
+                if let Some((value, selected_index)) = select_snapshot {
+                    return self
+                        .js
+                        .dispatch_select_change_event(sel_id, &value, selected_index);
+                }
+                return TickResult::default();
+            }
+            return TickResult::default();
+        }
+
+        if self
+            .js
+            .inputs
+            .borrow()
+            .get(&id)
+            .is_some_and(|s| s.is_checked_like())
+        {
+            return self.handle_checked_input_click(id);
+        }
+        if self.js.selects.borrow().contains_key(&id) {
+            return self.handle_select_click(id);
+        }
+        TickResult::default()
     }
 
     /// Forward a wheel event to the document.
@@ -968,12 +897,36 @@ impl super::InstanceCore {
     /// If node scrolling bubbles to an ancestor or the viewport, those scroll
     /// offsets are updated as needed and `scroll` events are dispatched for the
     /// node where the offset changed.
-    pub fn dispatch_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) -> TickResult {
-        let start_id = self.hit_node_id(x, y);
-        let Some(start_id) = start_id else {
-            return TickResult::default();
+    pub fn dispatch_wheel(
+        &mut self,
+        x: f32,
+        y: f32,
+        delta_x: f32,
+        delta_y: f32,
+    ) -> Result<InputResult, InputError> {
+        let mut result = self.prepare_input();
+        if self.pointers.modal.is_some() && self.pointer_hit(x, y).is_none() {
+            result.consumed = true;
+            return Ok(result);
+        }
+        let mut scrolled = false;
+        let Some(start_id) = self.hit_node_id(x, y) else {
+            return Ok(result);
         };
+        let tick = self.scroll_from(start_id, (x, y), (delta_x, delta_y), &mut scrolled, true);
+        result = result.merge(tick.into());
+        result.consumed = scrolled || self.pointers.modal.is_some();
+        Ok(result)
+    }
 
+    fn scroll_from(
+        &mut self,
+        start_id: usize,
+        (x, y): (f32, f32),
+        (delta_x, delta_y): (f32, f32),
+        consumed: &mut bool,
+        wheel: bool,
+    ) -> TickResult {
         let mut before_offsets = Vec::new();
         let before_viewport = {
             let doc = self.doc.borrow();
@@ -1034,9 +987,13 @@ impl super::InstanceCore {
         // `doc.borrow()` is dropped *before* we re-enter JS — otherwise a
         // reactive effect triggered from the wheel handler that needs
         // `doc.borrow_mut()` (e.g. `__sol_setText`) would panic.
-        let wheel_handler_id = self
-            .js
-            .find_handler_up(&self.doc.borrow(), start_id, "wheel");
+        let wheel_handler_id = if wheel {
+            self.js
+                .find_handler_up(&self.doc.borrow(), start_id, "wheel")
+        } else {
+            None
+        };
+        *consumed = has_scrolled || wheel_handler_id.is_some();
         if let Some(wheel_handler_id) = wheel_handler_id {
             result = combine_tick_result(
                 result,
@@ -1085,165 +1042,6 @@ impl super::InstanceCore {
 
     // ── Touch input ────────────────────────────────────────────────────────
 
-    /// Forward a single-finger touch event. See [`crate::touch`] for the
-    /// pan/tap/control model. solite tracks one finger at a time; events for a
-    /// second simultaneous finger are ignored.
-    pub fn dispatch_touch(&mut self, ev: TouchEvent) -> TickResult {
-        match ev.phase {
-            TouchPhase::Started => self.touch_started(ev),
-            TouchPhase::Moved => self.touch_moved(ev),
-            TouchPhase::Ended => self.touch_ended(ev),
-            TouchPhase::Cancelled => self.touch_cancelled(ev),
-        }
-    }
-
-    fn touch_started(&mut self, ev: TouchEvent) -> TickResult {
-        // A new finger pre-empts any coasting fling and any stuck gesture.
-        self.touch.momentum = None;
-        if self.touch.active.is_some() {
-            // Already tracking a finger — ignore additional touch points.
-            return TickResult::default();
-        }
-
-        let now = web_time::Instant::now();
-        let mode = self.classify_touch_start(ev.x, ev.y);
-        let result = match mode {
-            // A draggable control or tappable element: run the real mouse-down
-            // now so the slider/scrollbar engages and click/focus fire (solite
-            // dispatches `click` on press, not release).
-            GestureMode::Control => self.dispatch_mouse(
-                ev.x,
-                ev.y,
-                MouseEvent::Down {
-                    x: ev.x,
-                    y: ev.y,
-                    button: MouseButton::Left,
-                },
-            ),
-            // Plain/scrollable content: do nothing yet. We only know whether
-            // this is a tap or a scroll once the finger moves or lifts.
-            GestureMode::Pan { .. } => TickResult::default(),
-        };
-        self.touch.active = Some(ActiveTouch::new(ev.id, mode, ev.x, ev.y, now));
-        result
-    }
-
-    fn touch_moved(&mut self, ev: TouchEvent) -> TickResult {
-        let Some(mut active) = self.touch.active else {
-            return TickResult::default();
-        };
-        if active.id != ev.id {
-            return TickResult::default();
-        }
-        let now = web_time::Instant::now();
-        let (dx, dy) = active.record_move(ev.x, ev.y, now);
-        let result = match active.mode {
-            GestureMode::Control => {
-                self.dispatch_mouse(ev.x, ev.y, MouseEvent::Move { x: ev.x, y: ev.y })
-            }
-            GestureMode::Pan { node_id } => {
-                // Pan once past the slop threshold. Finger delta maps directly
-                // to scroll offset (drag down ⇒ content follows the finger).
-                if active.panned() && (dx != 0.0 || dy != 0.0) {
-                    self.doc
-                        .borrow_mut()
-                        .scroll_node_by(node_id, dx as f64, dy as f64, |_| {});
-                    self.needs_paint = true;
-                    TickResult {
-                        needs_paint: true,
-                        jobs_pending: false,
-                    }
-                } else {
-                    TickResult::default()
-                }
-            }
-        };
-        self.touch.active = Some(active);
-        result
-    }
-
-    fn touch_ended(&mut self, ev: TouchEvent) -> TickResult {
-        let Some(active) = self.touch.active else {
-            return TickResult::default();
-        };
-        if active.id != ev.id {
-            return TickResult::default();
-        }
-        self.touch.active = None;
-        let now = web_time::Instant::now();
-
-        match active.mode {
-            GestureMode::Control => self.dispatch_mouse(
-                ev.x,
-                ev.y,
-                MouseEvent::Up {
-                    x: ev.x,
-                    y: ev.y,
-                    button: MouseButton::Left,
-                },
-            ),
-            GestureMode::Pan { node_id } => {
-                if active.panned() {
-                    // A flick: hand the residual velocity to momentum scrolling.
-                    self.touch.momentum = Momentum::from_velocity(node_id, active.velocity(), now);
-                    if self.touch.momentum.is_some() {
-                        self.needs_paint = true;
-                        return TickResult {
-                            needs_paint: true,
-                            jobs_pending: false,
-                        };
-                    }
-                    TickResult::default()
-                } else {
-                    // No movement: it was a tap. Replay it as a real click
-                    // (down fires click/focus, up fires mouseup / clears :active).
-                    let down = self.dispatch_mouse(
-                        ev.x,
-                        ev.y,
-                        MouseEvent::Down {
-                            x: ev.x,
-                            y: ev.y,
-                            button: MouseButton::Left,
-                        },
-                    );
-                    let up = self.dispatch_mouse(
-                        ev.x,
-                        ev.y,
-                        MouseEvent::Up {
-                            x: ev.x,
-                            y: ev.y,
-                            button: MouseButton::Left,
-                        },
-                    );
-                    combine_tick_result(down, up)
-                }
-            }
-        }
-    }
-
-    fn touch_cancelled(&mut self, ev: TouchEvent) -> TickResult {
-        let Some(active) = self.touch.active else {
-            return TickResult::default();
-        };
-        if active.id != ev.id {
-            return TickResult::default();
-        }
-        self.touch.active = None;
-        // Release any control drag cleanly; drop pan gestures without a fling.
-        if matches!(active.mode, GestureMode::Control) {
-            return self.dispatch_mouse(
-                ev.x,
-                ev.y,
-                MouseEvent::Up {
-                    x: ev.x,
-                    y: ev.y,
-                    button: MouseButton::Left,
-                },
-            );
-        }
-        TickResult::default()
-    }
-
     /// Classify a touch-down without mutating anything. Decides whether the
     /// press should engage a control immediately ([`GestureMode::Control`]) or
     /// be treated as the possible start of a scroll ([`GestureMode::Pan`]).
@@ -1273,6 +1071,15 @@ impl super::InstanceCore {
             return GestureMode::Control;
         }
 
+        // Explicit capture takes precedence over panning in the dispatcher.
+        // Allow scrolling by dragging a clickable row inside a scroll region.
+        if self
+            .scrollbars
+            .iter()
+            .any(|bar| crate::focus::is_within(&self.doc.borrow(), hit_id, bar.node_id))
+        {
+            return GestureMode::Pan { node_id: hit_id };
+        }
         // Anything with an interactive handler in its ancestor chain.
         let interactive = {
             let doc = self.doc.borrow();
@@ -1291,7 +1098,7 @@ impl super::InstanceCore {
     /// scrolled (so `tick` can mark a repaint). Drops the momentum once it
     /// decays below the stop threshold.
     fn advance_touch_momentum(&mut self) -> bool {
-        let Some(mut momentum) = self.touch.momentum.take() else {
+        let Some(mut momentum) = self.momentum.take() else {
             return false;
         };
         let now = web_time::Instant::now();
@@ -1303,21 +1110,47 @@ impl super::InstanceCore {
                 .scroll_node_by(momentum.node_id, dx as f64, dy as f64, |_| {});
         }
         if momentum.is_alive() {
-            self.touch.momentum = Some(momentum);
+            self.momentum = Some(momentum);
         }
         scrolled
     }
 
     // ── Keyboard input ─────────────────────────────────────────────────────
 
-    /// Forward a key-down event to the focused node.
-    pub fn dispatch_key_down(&mut self, event: KeyboardEvent) -> TickResult {
-        self.dispatch_key("keydown", event)
+    pub fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
+        self.key_input("keydown", event)
     }
 
-    /// Forward a key-up event to the focused node.
-    pub fn dispatch_key_up(&mut self, event: KeyboardEvent) -> TickResult {
-        self.dispatch_key("keyup", event)
+    pub fn dispatch_key_up(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
+        self.key_input("keyup", event)
+    }
+
+    fn key_input(&mut self, name: &str, event: KeyboardEvent) -> Result<InputResult, InputError> {
+        let mut result = self.prepare_input();
+        let focused = self.focused_node_id;
+        let handled = focused.is_some_and(|id| {
+            let doc = self.doc.borrow();
+            !disabled_control_at(&doc, id)
+                && !crate::focus::is_hidden_in_document(&doc, id)
+                && (self.js.inputs.borrow().contains_key(&id)
+                    || self.js.selects.borrow().contains_key(&id)
+                    || (is_button_node(&doc, id)
+                        && matches!(event.key.as_str(), " " | "Space" | "Enter"))
+                    || self.js.find_handler_up(&doc, id, name).is_some())
+        });
+        let tab = event.key == "Tab";
+        let tick = self.dispatch_key(name, event);
+        result = result.merge(tick.into());
+        result.consumed =
+            self.pointers.modal.is_some() || handled || (tab && self.focused_node_id.is_some());
+        Ok(result)
+    }
+
+    /// Release keyboard focus without simulating a pointer press.
+    pub fn blur(&mut self) -> Result<InputResult, InputError> {
+        let mut result = self.prepare_input();
+        result.consumed = self.focused_node_id.is_some();
+        Ok(result.merge(self.set_focused_node(None, 0., 0.).into()))
     }
 
     fn set_focused_node(&mut self, next_focus: Option<usize>, x: f32, y: f32) -> TickResult {
@@ -1326,7 +1159,11 @@ impl super::InstanceCore {
             return TickResult::default();
         }
 
-        let mut result = TickResult::default();
+        self.needs_paint = true;
+        let mut result = TickResult {
+            needs_paint: true,
+            ..Default::default()
+        };
 
         if let Some(previous) = old_focus {
             if self
@@ -1926,7 +1763,7 @@ impl super::InstanceCore {
     /// [`next_blink_deadline`](Self::next_blink_deadline) in the event loop.
     pub fn next_wake_deadline(&self) -> Option<web_time::Instant> {
         let blink = self.next_blink_deadline();
-        if self.touch.momentum.is_some() {
+        if self.momentum.is_some() {
             let now = web_time::Instant::now();
             return Some(blink.map_or(now, |b| b.min(now)));
         }
@@ -2400,6 +2237,17 @@ fn disabled_control_at(doc: &BaseDocument, mut node_id: usize) -> bool {
 
 fn hit_visible_node_id(doc: &BaseDocument, node_id: usize, x: f32, y: f32) -> Option<usize> {
     let node = doc.get_node(node_id)?;
+    use style::computed_values::pointer_events::T as PointerEvents;
+    use style::computed_values::visibility::T as Visibility;
+    if node.primary_styles().is_some_and(|s| {
+        s.clone_display().is_none()
+            || matches!(
+                s.clone_visibility(),
+                Visibility::Hidden | Visibility::Collapse
+            )
+    }) {
+        return None;
+    }
     let local_x = x - node.final_layout.location.x;
     let local_y = y - node.final_layout.location.y;
     let size = node.final_layout.size;
@@ -2445,7 +2293,11 @@ fn hit_visible_node_id(doc: &BaseDocument, node_id: usize, x: f32, y: f32) -> Op
         }
     }
 
-    matches_self.then_some(node.id)
+    (matches_self
+        && !node
+            .primary_styles()
+            .is_some_and(|s| s.clone_pointer_events() == PointerEvents::None))
+    .then_some(node.id)
 }
 
 fn existing_node_layout_ancestors(doc: &BaseDocument, node_id: Option<usize>) -> Vec<usize> {

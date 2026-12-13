@@ -162,3 +162,31 @@ fn is_special_invisible(node: &blitz_dom::Node) -> bool {
     }
     matches!(elem.special_data, SpecialElementData::Stylesheet(_))
 }
+
+/// Last visible modal wins, including nested dialogs.
+pub(crate) fn active_modal(doc: &BaseDocument) -> Option<usize> {
+    let mut top = None;
+    doc.visit(|id, node| {
+        if node.element_data().is_some_and(|elem| {
+            elem.attr(LocalName::from("modal"))
+                .is_some_and(|v| v != "false")
+                || elem.attr(LocalName::from("aria-modal")) == Some("true")
+        }) && !is_hidden_in_document(doc, id)
+        {
+            top = Some(id);
+        }
+    });
+    top
+}
+
+pub(crate) fn is_within(doc: &BaseDocument, mut id: usize, ancestor: usize) -> bool {
+    loop {
+        if id == ancestor {
+            return true;
+        }
+        let Some(parent) = doc.get_node(id).and_then(|node| node.parent) else {
+            return false;
+        };
+        id = parent;
+    }
+}
