@@ -1,10 +1,13 @@
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use blitz_dom::{BaseDocument, DocumentConfig, LocalName, QualName, ns};
 use blitz_traits::shell::{ShellProvider, Viewport};
+#[cfg(not(target_arch = "wasm32"))]
 use notify::{self, RecursiveMode, Watcher};
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -16,10 +19,9 @@ use crate::net::{self, SoliteNetProvider};
 use crate::renderer::Painter;
 use crate::viewport::ViewportEnvironment;
 
-use super::{
-    Event, FileWatch, InstanceConfig, InstanceError, RegisterFontError, RegisterImageError,
-    StylesheetId,
-};
+use super::{Event, InstanceConfig, InstanceError, StylesheetId};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{FileWatch, RegisterFontError, RegisterImageError};
 #[cfg(feature = "jsx-compiler")]
 use solite_build as compiler;
 
@@ -35,6 +37,24 @@ fn parse_base_url(base_url: &str) -> Result<Url, InstanceError> {
         value: base_url.to_string(),
         error: err.to_string(),
     })
+}
+
+fn create_document(environment: ViewportEnvironment) -> Rc<RefCell<BaseDocument>> {
+    Rc::new(RefCell::new(BaseDocument::new(DocumentConfig {
+        viewport: Some(Viewport {
+            window_size: environment.physical_size(),
+            hidpi_scale: environment.scale_factor as f32,
+            zoom: 1.0,
+            color_scheme: environment.color_scheme.to_blitz(),
+        }),
+        // WebAssembly has no system font discovery. Seed the generic CSS
+        // families before layout, including when the host supplies no fonts.
+        #[cfg(target_arch = "wasm32")]
+        font_ctx: Some(blitz_dom::build_single_font_ctx(include_bytes!(
+            "../../assets/FiraMono-Medium.ttf"
+        ))),
+        ..Default::default()
+    })))
 }
 
 struct RenderTargets {
@@ -118,16 +138,7 @@ impl super::InstanceCore {
         let (phys_w, phys_h) = viewport_environment.physical_size();
 
         // --- Document ---
-        let viewport = Viewport {
-            window_size: (phys_w, phys_h),
-            hidpi_scale: viewport_environment.scale_factor as f32,
-            zoom: 1.0,
-            color_scheme: viewport_environment.color_scheme.to_blitz(),
-        };
-        let doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig {
-            viewport: Some(viewport),
-            ..Default::default()
-        })));
+        let doc = create_document(viewport_environment);
 
         // --- Resource provider (images, fonts) ---
         let net_provider = Arc::new(SoliteNetProvider::new());
@@ -204,7 +215,7 @@ impl super::InstanceCore {
             active_node_id: None,
             focused_node_id: None,
             needs_paint: true, // first frame always paints
-            animation_origin: std::time::Instant::now(),
+            animation_origin: web_time::Instant::now(),
             wake,
             stylesheets,
             next_stylesheet_id,
@@ -258,6 +269,7 @@ impl super::InstanceCore {
     /// and mounts the first match.
     ///
     /// Returns the instance and a channel receiver for JS-emitted events.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn new_from_file_inner(
         config: InstanceConfig,
         component_path: &Path,
@@ -293,16 +305,7 @@ impl super::InstanceCore {
         let (phys_w, phys_h) = viewport_environment.physical_size();
 
         // --- Document ---
-        let viewport = Viewport {
-            window_size: (phys_w, phys_h),
-            hidpi_scale: viewport_environment.scale_factor as f32,
-            zoom: 1.0,
-            color_scheme: viewport_environment.color_scheme.to_blitz(),
-        };
-        let doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig {
-            viewport: Some(viewport),
-            ..Default::default()
-        })));
+        let doc = create_document(viewport_environment);
 
         // --- Resource provider (images, fonts) ---
         let net_provider = Arc::new(SoliteNetProvider::new());
@@ -393,7 +396,7 @@ impl super::InstanceCore {
             active_node_id: None,
             focused_node_id: None,
             needs_paint: true, // first frame always paints
-            animation_origin: std::time::Instant::now(),
+            animation_origin: web_time::Instant::now(),
             wake,
             stylesheets,
             next_stylesheet_id,
@@ -417,7 +420,7 @@ impl super::InstanceCore {
     /// and mounts the first match.
     ///
     /// Returns the instance and a channel receiver for JS-emitted events.
-    #[cfg(not(test))]
+    #[cfg(not(any(test, target_arch = "wasm32")))]
     pub fn new_from_file(
         config: InstanceConfig,
         component_path: &Path,
@@ -433,7 +436,7 @@ impl super::InstanceCore {
     /// and mounts the first match.
     ///
     /// Returns the instance and a channel receiver for JS-emitted events.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub fn new_from_file(
         config: InstanceConfig,
         component_path: &Path,
@@ -442,7 +445,7 @@ impl super::InstanceCore {
     }
 
     /// Create a new instance from a source root directory.
-    #[cfg(not(test))]
+    #[cfg(not(any(test, target_arch = "wasm32")))]
     pub fn new_from_dir(
         config: InstanceConfig,
         source_dir: &Path,
@@ -451,7 +454,7 @@ impl super::InstanceCore {
     }
 
     /// Create a new instance from a source root directory.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub fn new_from_dir(
         config: InstanceConfig,
         source_dir: &Path,
@@ -510,16 +513,7 @@ impl super::InstanceCore {
         let (phys_w, phys_h) = viewport_environment.physical_size();
 
         // --- Document ---
-        let viewport = Viewport {
-            window_size: (phys_w, phys_h),
-            hidpi_scale: viewport_environment.scale_factor as f32,
-            zoom: 1.0,
-            color_scheme: viewport_environment.color_scheme.to_blitz(),
-        };
-        let doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig {
-            viewport: Some(viewport),
-            ..Default::default()
-        })));
+        let doc = create_document(viewport_environment);
 
         // --- Resource provider (images, fonts) ---
         let net_provider = Arc::new(SoliteNetProvider::new());
@@ -597,7 +591,7 @@ impl super::InstanceCore {
             active_node_id: None,
             focused_node_id: None,
             needs_paint: true, // first frame always paints
-            animation_origin: std::time::Instant::now(),
+            animation_origin: web_time::Instant::now(),
             wake,
             stylesheets,
             next_stylesheet_id,
@@ -713,6 +707,7 @@ impl super::InstanceCore {
     /// The font format is inferred from the file extension (`.ttf`, `.otf`,
     /// `.woff`, `.woff2`); pass [`Self::register_font_bytes`] explicitly if
     /// you need to override.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn register_font_from_path(
         &mut self,
         family: &str,
@@ -739,6 +734,7 @@ impl super::InstanceCore {
     ///
     /// Reads the file once and hands the bytes to [`Self::register_image_bytes`].
     /// After this call succeeds the file is no longer required at runtime.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn register_image_from_path(
         &self,
         url: impl Into<String>,
@@ -751,6 +747,7 @@ impl super::InstanceCore {
 
     /// Start watching a component path and receive changed file paths.
     /// Keep the returned [`FileWatch`] alive; dropping it stops the watch.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn watch_files(component_path: &Path) -> notify::Result<FileWatch> {
         let component_path = component_path
             .canonicalize()

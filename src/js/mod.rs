@@ -7,7 +7,7 @@ pub(crate) use bridge::{DomBridge, HandlerMap};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -73,6 +73,25 @@ impl fmt::Display for JsContextError {
 
 impl std::error::Error for JsContextError {}
 
+// Resolve rquickjs-sys's host clock symbol at link time, so wasm-bindgen
+// hosts don't need a separate "env" module.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+extern "C" fn __rquickjs_host_now_us() -> f64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as f64
+}
+
+fn new_runtime() -> Result<Runtime, JsContextError> {
+    let runtime = Runtime::new().map_err(|err| JsContextError::RuntimeInit(err.to_string()))?;
+    // QuickJS's default 1 MiB limit would wrap on the Wasm shadow stack.
+    #[cfg(target_arch = "wasm32")]
+    runtime.set_max_stack_size(256 * 1024);
+    Ok(runtime)
+}
+
 fn configure_file_module_loader<R, L>(runtime: &Runtime, resolver: R, loader: L)
 where
     R: rquickjs::loader::Resolver + 'static,
@@ -116,7 +135,8 @@ where
     );
 }
 
-pub(crate) fn resolve_component_entrypoint(component_path: &Path) -> PathBuf {
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn resolve_component_entrypoint(component_path: &Path) -> std::path::PathBuf {
     let component_path = component_path
         .canonicalize()
         .unwrap_or_else(|_| component_path.to_path_buf());
@@ -251,7 +271,7 @@ impl JsContext {
         module_base: Option<&Path>,
         base_url: Rc<RefCell<Url>>,
     ) -> Result<Self, JsContextError> {
-        let runtime = Runtime::new().map_err(|err| JsContextError::RuntimeInit(err.to_string()))?;
+        let runtime = new_runtime()?;
         let mut file_resolver = FileResolver::default();
         for pattern in MODULE_PATTERNS {
             file_resolver = file_resolver.with_pattern(pattern);
@@ -288,7 +308,7 @@ impl JsContext {
         files: Vec<VirtualSourceFile>,
         base_url: Rc<RefCell<Url>>,
     ) -> Result<Self, JsContextError> {
-        let runtime = Runtime::new().map_err(|err| JsContextError::RuntimeInit(err.to_string()))?;
+        let runtime = new_runtime()?;
         let modules = Rc::new(VirtualModules::new(files));
         configure_virtual_module_loader(
             &runtime,

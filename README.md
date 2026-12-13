@@ -4,7 +4,7 @@ Solite is a lightweight alternative to embedding Chromium for game UI. Write a H
 
 Solite includes its own Rust-based JSX/TSX compiler, transpiler, and bundler, so you don't need a Node.js toolchain to build your UI.
 
-Supports **iOS, iPadOS, Android, Windows, macOS, and Linux**.
+Supports **iOS, iPadOS, Android, Windows, macOS, Linux, and [WebAssembly with WebGPU](#webassembly-with-webgpu)**.
 
 Accessiblity friendly HTML5-style inputs along with mouse, keyboard and touch support make interactive controls and drag-and-drop UI feel at home in your game.
 
@@ -21,6 +21,17 @@ cargo run -p solite-drive-game
 ```
 
 Drive with the arrow keys. The speedometer reads from the Rust simulation, and dragging the speed-limit slider sends a new cap back to the car. You can edit the HUD’s TSX and CSS while the debug build is running. [Driving demo](demos/drive_game)
+
+### WebAssembly with WebGPU
+
+[Run the driving demo in a browser](demos/drive_game#run-in-a-browser) to see the same Rust simulation, shaders, and TSX HUD share one canvas.
+
+For your own game, target `wasm32-unknown-unknown` and use the build script and `Instance::new_from_virtual_files` from the quickstart below. Initialize your WebGPU device asynchronously. Solite runs QuickJS, Blitz, and Vello inside the Wasm application. The browser DOM plays no part in UI layout, input hit testing, or rendering.
+
+- **Composition.** Call `ui.tick()` and `ui.render()` on the host thread. The returned `wgpu::TextureView` can be sampled on 3D geometry or composited in any pass. For the overlay helper, call `ui.render_draw(...)` in place of `ui.render()`. Web rendering is synchronous, so cache the result between updates.
+- **Input.** Forward events in logical pixels as on desktop. The optional `winit` bridge works on the web.
+- **Fonts and assets.** The web build includes [Fira Mono](assets/FiraMono-LICENSE) for generic CSS font families. Register custom fonts and images from bytes. Set `InstanceConfig::base_url` to an absolute HTTP(S) URL to resolve relative remote resources. Browser Fetch permissions apply.
+- **Native-only workflows.** Filesystem mounting, watching, and blocking GPU readback are unavailable in the browser. Use precompiled bundles and keep calling `tick()` for pending jobs, animation, and asynchronous resources.
 
 ## Quickstart: Add a HUD to your game
 

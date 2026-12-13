@@ -110,7 +110,7 @@ impl Instance {
                         });
                     }
                 }));
-                let view = Arc::new(core.render().clone());
+                let view = Arc::new(core.render());
                 let ready = Ready {
                     state: core.state(),
                     wake: core.wake_handle(),
@@ -212,7 +212,7 @@ impl Instance {
                         jobs_pending = core.tick().jobs_pending;
                     }
                     if !paused && core.needs_paint {
-                        let view = Arc::new(core.render().clone());
+                        let view = Arc::new(core.render());
                         *worker_output.write().unwrap_or_else(|p| p.into_inner()) =
                             Some(RenderOutput {
                                 texture: Arc::clone(&core.texture),

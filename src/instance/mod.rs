@@ -3,11 +3,13 @@ mod controls;
 mod runtime;
 
 use std::cell::RefCell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use blitz_dom::BaseDocument;
+#[cfg(not(target_arch = "wasm32"))]
 use notify::RecommendedWatcher;
 use std::collections::HashMap;
 use url::Url;
@@ -113,6 +115,7 @@ impl InstanceConfig {
 pub struct StylesheetId(u64);
 
 /// Error returned by [`Instance::register_font_from_path`].
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub enum RegisterFontError {
     /// The file extension is not one of `.ttf`, `.otf`, `.woff`, `.woff2`.
@@ -122,6 +125,7 @@ pub enum RegisterFontError {
 }
 
 /// Error returned by [`Instance::register_image_from_path`].
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub enum RegisterImageError {
     /// Reading the image file failed.
@@ -200,6 +204,7 @@ impl From<solite_build::CompileError> for InstanceError {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Display for RegisterFontError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -211,6 +216,7 @@ impl std::fmt::Display for RegisterFontError {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::error::Error for RegisterFontError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -220,11 +226,11 @@ impl std::error::Error for RegisterFontError {
     }
 }
 
-/// Worker-local state for the public, worker-backed [`Instance`].
+/// A Solite document, QuickJS/Solid runtime, and GPU renderer.
 ///
-/// This core owns the blitz-dom document, QuickJS/Solid runtime, and renderer.
-/// It is created, used, and dropped on the same worker thread.
-#[doc(hidden)]
+/// On WebAssembly the host drives this directly on the calling thread.
+/// Native builds wrap it in a dedicated worker.
+#[cfg_attr(not(target_arch = "wasm32"), doc(hidden))]
 pub struct InstanceCore {
     width: u32,
     height: u32,
@@ -247,7 +253,7 @@ pub struct InstanceCore {
     active_node_id: Option<usize>,
     focused_node_id: Option<usize>,
     needs_paint: bool,
-    animation_origin: std::time::Instant,
+    animation_origin: web_time::Instant,
     wake: Arc<tokio::sync::Notify>,
     stylesheets: HashMap<StylesheetId, String>,
     next_stylesheet_id: u64,
@@ -276,16 +282,17 @@ pub struct InstanceCore {
     base_url: Rc<RefCell<Url>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub use InstanceCore as Instance;
 
-#[cfg(not(test))]
+#[cfg(not(any(test, target_arch = "wasm32")))]
 mod threaded;
-#[cfg(not(test))]
+#[cfg(not(any(test, target_arch = "wasm32")))]
 pub use threaded::Instance;
 
 /// Watches a component source tree for filesystem changes.
 #[derive(Debug)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct FileWatch {
     pub root: PathBuf,
     changed: std::sync::mpsc::Receiver<PathBuf>,
@@ -300,12 +307,14 @@ pub struct FileWatch {
 /// - `css_reload`: true when a stylesheet changed and can potentially be updated
 ///   without remounting the instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct SourceChangeSummary {
     pub bundle_rebuild: bool,
     pub css_reload: bool,
     pub css_paths: Vec<PathBuf>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FileWatch {
     /// Non-blocking check for the next changed file path.
     pub fn poll(&self) -> Option<PathBuf> {
@@ -341,6 +350,22 @@ impl FileWatch {
             }
         }
         summary
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl InstanceCore {
+    /// Painting is synchronous on the web, so the host already has exclusive
+    /// access between calls to `render`.
+    pub fn pause_painting(&mut self) {}
+
+    /// The next `render` call paints on the host thread.
+    pub fn resume_painting(&mut self) {}
+
+    /// Request a host tick when an asynchronous resource becomes available.
+    pub fn set_redraw_callback(&self, callback: impl Fn() + Send + Sync + 'static) {
+        self.net_provider
+            .set_completion_callback(Arc::new(callback));
     }
 }
 

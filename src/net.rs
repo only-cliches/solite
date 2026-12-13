@@ -3,24 +3,28 @@
 //!
 //! Blitz's `BaseDocument` defers all resource fetching to a `NetProvider`. By
 //! default solite installs [`SoliteNetProvider`], which serves local resources
-//! synchronously and fetches HTTP requests on a bounded background worker:
+//! synchronously and fetches HTTP requests on a native worker or via browser Fetch.
 //!
 //! 1. **In-memory registered URLs** — `register(url, bytes)` keeps a byte blob
 //!    under any URL the provider should answer for. Used by
 //!    [`Instance::register_font_bytes`](crate::Instance::register_font_bytes)
 //!    to expose a `.ttf`/`.otf` file under `solite-font://...` so the engine's
 //!    own `@font-face` fetch path picks it up.
-//! 2. **`file://` URLs** — the file is read off disk in the calling thread.
+//! 2. **`file://` URLs** — read on the calling thread (native only).
 //! 3. **`data:` URLs** — decoded inline.
-//! 4. **`http` / `https` URLs** — fetched asynchronously with a short timeout.
+//! 4. **`http` / `https` URLs** — fetched asynchronously.
 //!
 //! After every fetch the provider records a [`FetchEvent`] in its outbox so
 //! the [`Instance`](crate::Instance) can dispatch `load`/`error` events to JS
 //! `<img>` handlers without poking at blitz's private pending-images map.
 
 use std::collections::{HashMap, VecDeque};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{OnceLock, mpsc};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
@@ -118,6 +122,21 @@ impl SoliteNetProvider {
         self.record_with_error(resolved_url, false, Some(error.to_string()));
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn fetch_http(&self, resolved_url: &str, handler: Box<dyn NetHandler>) {
+        let provider = self.clone();
+        let url = resolved_url.to_owned();
+        wasm_bindgen_futures::spawn_local(async move {
+            let result =
+                async { reqwest::get(&url).await?.error_for_status()?.bytes().await }.await;
+            match result {
+                Ok(bytes) => provider.report_success(url, bytes, handler),
+                Err(error) => provider.report_failure(url, handler, error),
+            }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn fetch_http(&self, resolved_url: &str, handler: Box<dyn NetHandler>) {
         let job = HttpJob {
             provider: self.clone(),
@@ -142,12 +161,14 @@ impl SoliteNetProvider {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct HttpJob {
     provider: SoliteNetProvider,
     url: String,
     handler: Box<dyn NetHandler>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn http_queue() -> &'static mpsc::SyncSender<HttpJob> {
     static QUEUE: OnceLock<mpsc::SyncSender<HttpJob>> = OnceLock::new();
     QUEUE.get_or_init(|| {
@@ -199,6 +220,7 @@ impl NetProvider for SoliteNetProvider {
 
         // 2. Scheme-specific synchronous fetch.
         match request.url.scheme() {
+            #[cfg(not(target_arch = "wasm32"))]
             "file" => match request.url.to_file_path() {
                 Ok(path) => match read_file(&path) {
                     Ok(bytes) => {
@@ -235,12 +257,19 @@ impl NetProvider for SoliteNetProvider {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_file(path: &PathBuf) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn default_base_url() -> String {
+    "solite:///".to_string()
+}
+
 /// Compute a sensible default base URL for resolving relative `<img src>` /
 /// `url(...)` paths. Falls back to `file:///` if the current dir is unknown.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn default_base_url() -> String {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     url::Url::from_directory_path(&cwd)

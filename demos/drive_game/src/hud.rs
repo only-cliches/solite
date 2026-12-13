@@ -1,13 +1,15 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::json;
 use solite::gpu::BlitDraw;
 use solite::winit::WinitEventTarget;
+#[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 use solite::workflow::{ReloadAction, SourceProject, SourceProjectWatch};
 use solite::{Event, Instance, InstanceConfig, KeyboardEvent, MouseEvent, TickResult};
 // Only the debug build compiles `compile_ui_modules`, which produces these.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 use solite::VirtualSourceFile;
 use tokio::sync::mpsc;
 
@@ -17,18 +19,20 @@ use crate::game::CarState;
 pub const DEFAULT_MAX_SPEED_MPH: f32 = 50.0;
 const MPH_PER_MPS: f32 = 2.236_936;
 
-#[cfg(not(debug_assertions))]
+#[cfg(any(not(debug_assertions), target_arch = "wasm32"))]
 #[allow(dead_code)]
 mod ui_bundle {
     include!(concat!(env!("OUT_DIR"), "/drive_game_bundle.rs"));
 }
 
 pub struct Hud {
-    project: SourceProject,
-    watch: Option<SourceProjectWatch>,
+    #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+    watch: SourceProjectWatch,
     instance: Instance,
     events: mpsc::UnboundedReceiver<Event>,
+    #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
     device: Arc<wgpu::Device>,
+    #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
     queue: Arc<wgpu::Queue>,
     width: u32,
     height: u32,
@@ -45,7 +49,6 @@ impl Hud {
         scale_factor: f64,
         car: CarState,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let project = SourceProject::new(ui_dir());
         let max_speed_mph = DEFAULT_MAX_SPEED_MPH;
         let config = Self::config(
             device.clone(),
@@ -56,19 +59,16 @@ impl Hud {
             car,
             max_speed_mph,
         );
-        let (instance, events) = mount_project(&project, config)?;
-
-        #[cfg(debug_assertions)]
-        let watch = Some(project.watch()?);
-        #[cfg(not(debug_assertions))]
-        let watch = None;
+        let (instance, events) = mount_project(config)?;
 
         Ok(Self {
-            project,
-            watch,
+            #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+            watch: SourceProject::new(ui_dir()).watch()?,
             instance,
             events,
+            #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
             device,
+            #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
             queue,
             width,
             height,
@@ -128,12 +128,9 @@ impl Hud {
         state.set("maxSpeed", json!(self.max_speed_mph));
     }
 
+    #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
     pub fn maybe_reload(&mut self, car: CarState) -> bool {
-        let Some(watch) = self.watch.as_ref() else {
-            return false;
-        };
-
-        match watch.poll() {
+        match self.watch.poll() {
             ReloadAction::None => false,
             ReloadAction::CssChanged(_) | ReloadAction::Remount => {
                 let config = Self::config(
@@ -145,7 +142,7 @@ impl Hud {
                     car,
                     self.max_speed_mph,
                 );
-                match mount_project(&self.project, config) {
+                match mount_project(config) {
                     Ok((instance, events)) => {
                         self.instance = instance;
                         self.events = events;
@@ -192,7 +189,10 @@ impl Hud {
             .with_scale_factor(scale_factor)
             .with_initial_state(initial_state);
         config.stylesheets = ui_stylesheets();
-        config.base_url = Some(format!("file://{}/", ui_dir().display()));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            config.base_url = Some(format!("file://{}/", ui_dir().display()));
+        }
         config
     }
 }
@@ -216,21 +216,16 @@ impl WinitEventTarget for Hud {
 }
 
 fn mount_project(
-    project: &SourceProject,
     config: InstanceConfig,
 ) -> Result<(Instance, mpsc::UnboundedReceiver<Event>), Box<dyn std::error::Error>> {
-    #[cfg(debug_assertions)]
-    {
-        Ok(project.mount_bundle(config, compile_ui_modules()?)?)
-    }
-
-    #[cfg(not(debug_assertions))]
-    {
-        Ok(project.mount_bundle(config, ui_bundle::modules())?)
-    }
+    #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+    let files = compile_ui_modules()?;
+    #[cfg(any(not(debug_assertions), target_arch = "wasm32"))]
+    let files = ui_bundle::modules();
+    Ok(Instance::new_from_virtual_files(config, files)?)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 fn compile_ui_modules() -> Result<Vec<VirtualSourceFile>, solite::bundle::BundleError> {
     let generated = solite::bundle::generate(&ui_dir())?;
     Ok(generated
@@ -244,23 +239,24 @@ fn compile_ui_modules() -> Result<Vec<VirtualSourceFile>, solite::bundle::Bundle
 }
 
 fn mode_label() -> &'static str {
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
     {
         "live reload"
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(any(not(debug_assertions), target_arch = "wasm32"))]
     {
         "bundled"
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn ui_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui")
 }
 
 fn ui_stylesheets() -> Vec<String> {
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
     {
         ["styles.css", "Bar.css"]
             .into_iter()
@@ -273,7 +269,7 @@ fn ui_stylesheets() -> Vec<String> {
             .collect()
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(any(not(debug_assertions), target_arch = "wasm32"))]
     {
         vec![
             include_str!("../ui/styles.css").to_string(),
@@ -286,6 +282,13 @@ fn ui_stylesheets() -> Vec<String> {
 mod tests {
     use super::*;
     use solite::gpu::GpuContext;
+
+    // Native input and ticks run on a worker. Wait for its queued work
+    // and paint before inspecting events or sampling the texture.
+    fn wait_for_hud(hud: &mut Hud) {
+        hud.pause_painting();
+        hud.resume_painting();
+    }
 
     #[test]
     fn mounts_live_ui_headlessly() {
@@ -343,6 +346,7 @@ mod tests {
                 button: MouseButton::Left,
             },
         );
+        wait_for_hud(&mut hud);
         hud.poll_events();
 
         assert!(
@@ -384,6 +388,7 @@ mod tests {
                 button: MouseButton::Left,
             },
         );
+        wait_for_hud(&mut hud);
         hud.poll_events();
         // Let the full-screen capture overlay mount.
         hud.update_state(CarState::default(), 60.0, 16.67);
@@ -394,6 +399,7 @@ mod tests {
         // the capture overlay this would miss the track and drop the drag; with
         // it, the value follows to the bottom of the range (20 mph).
         hud.dispatch_mouse(220.0, 600.0, MouseEvent::Move { x: 220.0, y: 600.0 });
+        wait_for_hud(&mut hud);
         hud.poll_events();
         assert!(
             (hud.max_speed_mph - 20.0).abs() <= 1.0,
@@ -411,11 +417,13 @@ mod tests {
                 button: MouseButton::Left,
             },
         );
+        wait_for_hud(&mut hud);
         hud.poll_events();
         hud.update_state(CarState::default(), 60.0, 16.67);
         hud.tick();
         let _ = hud.draw();
         hud.dispatch_mouse(sx, 108.0, MouseEvent::Move { x: sx, y: 108.0 });
+        wait_for_hud(&mut hud);
         hud.poll_events();
         assert!(
             (hud.max_speed_mph - 20.0).abs() <= 1.0,
@@ -437,6 +445,7 @@ mod tests {
     ) -> Vec<u8> {
         hud.update_state(car, 60.0, 16.67);
         hud.tick();
+        wait_for_hud(hud);
         let draw = hud.draw();
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -616,6 +625,7 @@ mod tests {
                     button: MouseButton::Left,
                 },
             );
+            wait_for_hud(&mut hud);
             hud.poll_events();
         }
         hud.update_state(car, 60.0, 16.67);

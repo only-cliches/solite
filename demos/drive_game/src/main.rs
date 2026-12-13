@@ -3,20 +3,26 @@ mod hud;
 mod renderer;
 
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use game::{CarState, InputState};
 use hud::Hud;
 use renderer::GameRenderer;
-use solite::gpu::{BlitContext, BlitDraw, WindowGpu};
+use solite::gpu::{BlitContext, BlitDraw, GpuError, WindowGpu};
 use solite::winit::WinitBridge;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+#[cfg(target_arch = "wasm32")]
+use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
+
+type GpuReady = Result<WindowGpu, GpuError>;
+
 struct App {
+    gpu_ready: EventLoopProxy<GpuReady>,
     window: Option<Arc<Window>>,
     gpu: Option<WindowGpu>,
     blit: Option<BlitContext>,
@@ -38,9 +44,10 @@ struct App {
     hud_draw_cache: Option<BlitDraw>,
 }
 
-impl Default for App {
-    fn default() -> Self {
+impl App {
+    fn new(gpu_ready: EventLoopProxy<GpuReady>) -> Self {
         Self {
+            gpu_ready,
             window: None,
             gpu: None,
             blit: None,
@@ -65,11 +72,10 @@ impl Default for App {
             hud_draw_cache: None,
         }
     }
-}
 
-impl App {
     fn request_redraw(&self) {
-        if !self.occluded
+        if self.gpu.is_some()
+            && !self.occluded
             && let Some(window) = &self.window
         {
             window.request_redraw();
@@ -93,8 +99,16 @@ impl App {
     }
 
     fn handle_keyboard(&mut self, event_loop: &ActiveEventLoop, event: &winit::event::KeyEvent) {
-        let PhysicalKey::Code(code) = event.physical_key else {
-            return;
+        // Some browser keyboards supply a named key without a physical code.
+        let code = match event.physical_key {
+            PhysicalKey::Code(code) => code,
+            PhysicalKey::Unidentified(_) => match event.logical_key {
+                Key::Named(NamedKey::ArrowUp) => KeyCode::ArrowUp,
+                Key::Named(NamedKey::ArrowDown) => KeyCode::ArrowDown,
+                Key::Named(NamedKey::ArrowLeft) => KeyCode::ArrowLeft,
+                Key::Named(NamedKey::ArrowRight) => KeyCode::ArrowRight,
+                _ => return,
+            },
         };
         if code == KeyCode::Escape && event.state == ElementState::Pressed {
             event_loop.exit();
@@ -139,6 +153,7 @@ impl App {
         let work_start = Instant::now();
 
         // Slider input + hot-reload are cheap and stay responsive every frame.
+        #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
         let _ = hud.maybe_reload(self.car);
         hud.poll_events();
         self.car.update(self.input, dt, hud.max_speed_mps());
@@ -154,11 +169,12 @@ impl App {
             hud.update_state(self.car, self.fps, self.frame_ms);
             hud.tick();
         }
-        // The worker paints asynchronously. Refresh the lightweight texture
-        // view every frame so a completed HUD update is picked up immediately,
-        // even between the throttled state/tick updates above.
-        let hud_draw = hud.draw();
-        self.hud_draw_cache = Some(hud_draw.clone());
+        // Native draws collect the latest worker output. On the web a draw
+        // paints synchronously, so reuse the texture between HUD updates.
+        if refresh_hud || cfg!(not(target_arch = "wasm32")) {
+            self.hud_draw_cache = Some(hud.draw());
+        }
+        let hud_draw = self.hud_draw_cache.as_ref().unwrap();
         let cpu_pre = work_start.elapsed();
 
         let frame = match gpu.surface.get_current_texture() {
@@ -184,9 +200,10 @@ impl App {
         };
 
         let render_start = Instant::now();
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(frame_format(gpu)),
+            ..Default::default()
+        });
         let mut encoder =
             gpu.context
                 .device
@@ -208,7 +225,7 @@ impl App {
             &view,
             gpu.config.width,
             gpu.config.height,
-            &[hud_draw],
+            std::slice::from_ref(hud_draw),
             wgpu::LoadOp::Load,
         );
 
@@ -229,19 +246,63 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let attrs = Window::default_attributes()
-            .with_title("Solite Drive Game")
-            .with_inner_size(winit::dpi::LogicalSize::new(1280u32, 720u32));
-        let window = Arc::new(event_loop.create_window(attrs).expect("window"));
-        self.bridge.set_scale_factor(window.scale_factor());
+// The scene shader outputs linear RGB. WebGPU canvas formats are UNORM,
+// so use the corresponding sRGB view for the same conversion as on desktop.
+fn frame_format(gpu: &WindowGpu) -> wgpu::TextureFormat {
+    #[cfg(target_arch = "wasm32")]
+    return gpu.config.format.add_srgb_suffix();
+    #[cfg(not(target_arch = "wasm32"))]
+    gpu.config.format
+}
 
+impl ApplicationHandler<GpuReady> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes().with_title("Solite Drive Game");
+        #[cfg(not(target_arch = "wasm32"))]
+        let attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(1280u32, 720u32));
+        #[cfg(target_arch = "wasm32")]
+        let attrs = attrs.with_append(true);
+        let window = Arc::new(event_loop.create_window(attrs).expect("window"));
+        #[cfg(target_arch = "wasm32")]
+        window.focus_window();
+        self.window = Some(window.clone());
+
+        let ready = self.gpu_ready.clone();
+        let init = async move {
+            let size = window.inner_size();
+            let gpu = WindowGpu::new(window, size.width, size.height).await;
+            let _ = ready.send_event(gpu);
+        };
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(init);
+        #[cfg(not(target_arch = "wasm32"))]
+        pollster::block_on(init);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, ready: GpuReady) {
+        let mut gpu = match ready {
+            Ok(gpu) => gpu,
+            Err(err) => {
+                report_error(&err.to_string());
+                event_loop.exit();
+                return;
+            }
+        };
+        let window = self.window.as_ref().unwrap();
+        self.bridge.set_scale_factor(window.scale_factor());
         let size = window.inner_size();
-        let gpu = pollster::block_on(WindowGpu::new(window.clone(), size.width, size.height))
-            .expect("window gpu");
-        let blit = BlitContext::new(&gpu.context.device, gpu.config.format);
-        let renderer = GameRenderer::new(&gpu.context.device, gpu.config.format);
+        #[cfg(target_arch = "wasm32")]
+        gpu.config.view_formats.push(frame_format(&gpu));
+        if cfg!(target_arch = "wasm32")
+            || (gpu.config.width, gpu.config.height) != (size.width, size.height)
+        {
+            gpu.resize(size.width, size.height);
+        }
+        let blit = BlitContext::new(&gpu.context.device, frame_format(&gpu));
+        let renderer = GameRenderer::new(&gpu.context.device, frame_format(&gpu));
         let (logical_width, logical_height) = self.bridge.to_logical_size(size.width, size.height);
         let hud = match Hud::new(
             gpu.context.device.clone(),
@@ -253,12 +314,12 @@ impl ApplicationHandler for App {
         ) {
             Ok(hud) => hud,
             Err(err) => {
-                eprintln!("[drive-game] failed to mount HUD: {err}");
+                report_error(&format!("failed to mount HUD: {err}"));
+                event_loop.exit();
                 return;
             }
         };
 
-        self.window = Some(window);
         self.gpu = Some(gpu);
         self.blit = Some(blit);
         self.renderer = Some(renderer);
@@ -293,6 +354,8 @@ impl ApplicationHandler for App {
                 if *focused {
                     self.occluded = false;
                     self.request_redraw();
+                } else {
+                    self.input = InputState::default();
                 }
             }
             WindowEvent::Resized(size) => {
@@ -322,8 +385,25 @@ impl ApplicationHandler for App {
     }
 }
 
+fn report_error(message: &str) {
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::error_1(&message.into());
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("[drive-game] {message}");
+}
+
 fn main() {
-    let event_loop = EventLoop::new().expect("event loop");
-    let mut app = App::default();
-    event_loop.run_app(&mut app).expect("run app");
+    #[cfg(target_arch = "wasm32")]
+    console_error_panic_hook::set_once();
+    let event_loop = EventLoop::<GpuReady>::with_user_event()
+        .build()
+        .expect("event loop");
+    let app = App::new(event_loop.create_proxy());
+    #[cfg(target_arch = "wasm32")]
+    event_loop.spawn_app(app);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut app = app;
+        event_loop.run_app(&mut app).expect("run app");
+    }
 }

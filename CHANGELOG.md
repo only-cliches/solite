@@ -3,6 +3,16 @@
 User-facing changes are recorded here. Version 0.1.0 summarizes the repository
 history before this changelog was introduced; the repository has no release tags.
 
+## Unreleased
+
+### Added
+
+- Support `wasm32-unknown-unknown` with WebGPU. Solite paints into a host-composited
+  texture on the calling thread, with bundled UI modules, a Fira Mono fallback,
+  and asynchronous HTTP resources.
+- Run the driving demo in a browser with the same Rust simulation, 3D scene,
+  and interactive HUD as the desktop version.
+
 ## 0.3.1 Dec 11, 2016
 
 ### Changed

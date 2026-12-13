@@ -57,7 +57,7 @@ use crate::instance::Instance;
 use crate::js::TickResult;
 use crate::scene::Scene;
 use crate::viewport::ViewportEnvironment;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 /// Anything that can absorb mouse + keyboard events from the bridge. Both
 /// [`Instance`] (single render target) and [`Scene`] (multi-surface

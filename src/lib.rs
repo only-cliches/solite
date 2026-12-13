@@ -1,6 +1,6 @@
 #[cfg(feature = "bevy")]
 pub mod bevy;
-#[cfg(feature = "capture")]
+#[cfg(all(feature = "capture", not(target_arch = "wasm32")))]
 pub mod capture;
 mod events;
 mod focus;
@@ -24,6 +24,7 @@ mod vello_scene;
 mod viewport;
 #[cfg(feature = "winit")]
 mod winit_integration;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod workflow;
 
 // The JSX/TS compiler and AOT bundler live in the lightweight `solite-build`
@@ -31,10 +32,9 @@ pub mod workflow;
 // public API is re-exported here, unchanged, for application code.
 pub use events::{Event, KeyboardEvent, MouseButton, MouseEvent, TouchEvent, TouchPhase};
 pub use fonts::FontFormat;
-pub use instance::{
-    FileWatch, Instance, InstanceConfig, InstanceError, RegisterFontError, RegisterImageError,
-    SourceChangeSummary, StylesheetId,
-};
+#[cfg(not(target_arch = "wasm32"))]
+pub use instance::{FileWatch, RegisterFontError, RegisterImageError, SourceChangeSummary};
+pub use instance::{Instance, InstanceConfig, InstanceError, StylesheetId};
 pub use js::TickResult;
 pub use js::VirtualSourceFile;
 pub use scene::{Scene, SceneSurface, SurfaceId, SurfaceRect};

@@ -111,13 +111,13 @@ impl super::InstanceCore {
             .inputs
             .borrow_mut()
             .get_mut(&focused)
-            .is_some_and(|state| state.tick_blink(std::time::Instant::now()))
+            .is_some_and(|state| state.tick_blink(web_time::Instant::now()))
     }
 
     /// Resolve layout and paint the document into the output texture.
     ///
-    /// Returns a reference to the GPU [`wgpu::TextureView`] backing the paint.
-    pub fn render(&mut self) -> &wgpu::TextureView {
+    /// Returns an owned GPU [`wgpu::TextureView`] backing the paint.
+    pub fn render(&mut self) -> wgpu::TextureView {
         // Resolve CSS + layout.
         self.sync_input_render_text_before_layout();
         self.doc
@@ -160,13 +160,13 @@ impl super::InstanceCore {
         }
         self.needs_paint = false;
 
-        &self.texture_view
+        self.texture_view.clone()
     }
 
     /// Paint and prepare a texture draw at the given physical pixel rectangle.
     pub fn render_draw(&mut self, x: u32, y: u32, width: u32, height: u32) -> crate::gpu::BlitDraw {
         crate::gpu::BlitDraw {
-            view: self.render().clone(),
+            view: self.render(),
             x,
             y,
             width,
@@ -175,13 +175,14 @@ impl super::InstanceCore {
     }
 
     /// Access the instance output texture backing the last paint.
-    pub fn texture(&self) -> &wgpu::Texture {
-        &self.texture
+    pub fn texture(&self) -> Arc<wgpu::Texture> {
+        Arc::clone(&self.texture)
     }
 
     /// Render and read the output texture back into tightly-packed RGBA8 bytes
     /// at the texture's physical dimensions. This pays a GPU→CPU readback, so
     /// it is meant for capture / headless use, not the per-frame hot path.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_pixels(&mut self) -> Vec<u8> {
         let _ = self.render();
 
@@ -1104,7 +1105,7 @@ impl super::InstanceCore {
             return TickResult::default();
         }
 
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let mode = self.classify_touch_start(ev.x, ev.y);
         let result = match mode {
             // A draggable control or tappable element: run the real mouse-down
@@ -1134,7 +1135,7 @@ impl super::InstanceCore {
         if active.id != ev.id {
             return TickResult::default();
         }
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let (dx, dy) = active.record_move(ev.x, ev.y, now);
         let result = match active.mode {
             GestureMode::Control => {
@@ -1169,7 +1170,7 @@ impl super::InstanceCore {
             return TickResult::default();
         }
         self.touch.active = None;
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
 
         match active.mode {
             GestureMode::Control => self.dispatch_mouse(
@@ -1293,7 +1294,7 @@ impl super::InstanceCore {
         let Some(mut momentum) = self.touch.momentum.take() else {
             return false;
         };
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let (dx, dy) = momentum.step(now);
         let scrolled = dx != 0.0 || dy != 0.0;
         if scrolled {
@@ -1911,7 +1912,7 @@ impl super::InstanceCore {
     /// which the host should wake up to advance the blink (so it can set
     /// `ControlFlow::WaitUntil(deadline)` and call `tick()`). `None` means
     /// nothing is blinking right now and the host can idle indefinitely.
-    pub fn next_blink_deadline(&self) -> Option<std::time::Instant> {
+    pub fn next_blink_deadline(&self) -> Option<web_time::Instant> {
         let focused = self.focused_node_id?;
         let map = self.js.inputs.borrow();
         let state = map.get(&focused)?;
@@ -1923,10 +1924,10 @@ impl super::InstanceCore {
     /// `tick()` keeps integrating momentum every frame). `None` means the host
     /// can idle until the next input event. Prefer this over
     /// [`next_blink_deadline`](Self::next_blink_deadline) in the event loop.
-    pub fn next_wake_deadline(&self) -> Option<std::time::Instant> {
+    pub fn next_wake_deadline(&self) -> Option<web_time::Instant> {
         let blink = self.next_blink_deadline();
         if self.touch.momentum.is_some() {
-            let now = std::time::Instant::now();
+            let now = web_time::Instant::now();
             return Some(blink.map_or(now, |b| b.min(now)));
         }
         blink

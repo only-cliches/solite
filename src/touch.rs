@@ -20,7 +20,7 @@
 //! `Instance::advance_touch_momentum` integrates the fling each `tick()` until
 //! friction brings it below [`MOMENTUM_MIN_SPEED`].
 
-use std::time::Instant;
+use web_time::Instant;
 
 /// Distance (CSS px) a finger must travel before a press becomes a pan rather
 /// than a tap.

@@ -12,7 +12,7 @@ struct GameUniform {
     steering: f32,
     throttle: f32,
     brake: f32,
-    time: f32,
+    pad3: f32,
     aspect: f32,
     pad0: f32,
     pad1: f32,
@@ -44,8 +44,8 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
     return VsOut(vec4<f32>(p, 0.0, 1.0), p * 0.5 + vec2<f32>(0.5, 0.5));
 }
 
-fn line_grid(v: vec2<f32>, scale: f32, width: f32) -> f32 {
-    let g = abs(fract(v / scale - 0.5) - 0.5) / fwidth(v / scale);
+fn line_grid(v: vec2<f32>, pixel_width: vec2<f32>, scale: f32, width: f32) -> f32 {
+    let g = abs(fract(v / scale - 0.5) - 0.5) / (pixel_width / scale);
     return 1.0 - min(min(g.x, g.y), 1.0 / width);
 }
 
@@ -308,14 +308,15 @@ fn sky_color(rd: vec3<f32>, light_dir: vec3<f32>) -> vec3<f32> {
 
 fn ground_color(
     world: vec3<f32>,
+    pixel_width: vec2<f32>,
     dist: f32,
     car_origin: vec3<f32>,
     forward: vec3<f32>,
     right: vec3<f32>,
 ) -> vec3<f32> {
     let g = vec2<f32>(world.x, world.z);
-    let major = line_grid(g, 10.0, 1.3);
-    let minor = line_grid(g, 2.0, 0.75) * 0.4;
+    let major = line_grid(g, pixel_width, 10.0, 1.3);
+    let minor = line_grid(g, pixel_width, 2.0, 0.75) * 0.4;
     let fade = clamp(26.0 / dist, 0.0, 1.0);
     var col = mix(vec3<f32>(0.006, 0.011, 0.014), vec3<f32>(0.018, 0.040, 0.044), fade);
     col += major * vec3<f32>(0.10, 0.52, 0.46) * (0.55 + 0.6 * fade);
@@ -377,13 +378,16 @@ fn render_scene(
         ground_t = -cam_pos.y / ray.y;
     }
 
+    // WebGPU requires derivatives to run before any fragment returns.
+    let world = cam_pos + ray * ground_t;
+    let pixel_width = fwidth(world.xz);
+
     if (hit.t < ground_t) {
         return shade_car(hit, right, up, forward, light_dir, -ray);
     }
 
     if (ground_t < 1.0e8) {
-        let world = cam_pos + ray * ground_t;
-        var col = ground_color(world, ground_t, car_origin, forward, right);
+        var col = ground_color(world, pixel_width, ground_t, car_origin, forward, right);
 
         // Fade distant ground into the sky.
         let fog = 1.0 - clamp(26.0 / ground_t, 0.0, 1.0);
@@ -433,7 +437,7 @@ struct GameUniform {
     steering: f32,
     throttle: f32,
     brake: f32,
-    time: f32,
+    pad3: f32,
     aspect: f32,
     pad0: f32,
     pad1: f32,
@@ -444,7 +448,6 @@ pub struct GameRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     uniform_buffer: wgpu::Buffer,
-    start: std::time::Instant,
 }
 
 impl GameRenderer {
@@ -514,7 +517,6 @@ impl GameRenderer {
             pipeline,
             bind_group,
             uniform_buffer,
-            start: std::time::Instant::now(),
         }
     }
 
@@ -535,7 +537,7 @@ impl GameRenderer {
             steering: car.steering,
             throttle: car.throttle,
             brake: car.brake,
-            time: self.start.elapsed().as_secs_f32(),
+            pad3: 0.0,
             aspect: width as f32 / height.max(1) as f32,
             pad0: 0.0,
             pad1: 0.0,

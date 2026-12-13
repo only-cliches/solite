@@ -89,6 +89,7 @@ impl Painter {
     }
 
     /// The host queue, so the instance can read the rendered texture back.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn queue(&self) -> &Arc<wgpu::Queue> {
         &self.queue
     }

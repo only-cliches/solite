@@ -11,6 +11,7 @@
 //! version of blitz that improves font-loading semantics will keep working
 //! without changes here.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -76,6 +77,7 @@ impl FontFormat {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn from_path(path: &Path) -> Option<Self> {
         match path
             .extension()

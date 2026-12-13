@@ -49,14 +49,13 @@ stylo = "0.18"
 style_dom = { version = "0.18", package = "stylo_dom" }
 relative-path = "1"
 wgpu = "30.0.1"
+web-time = "1"
 rquickjs = { version = "0.14", features = ["loader", "macro"] }
 tokio = { version = "1", features = ["sync"] }
 serde = "1"
 serde_json = "1"
-notify = "6"
 url = "2"
 data-url = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 bytes = "1"
 solite-build = { version = "0.3.0", path = "solite-build", default-features = false, optional = true }
 winit = { version = "0.30", optional = true }
@@ -67,6 +66,14 @@ image = { version = "0.25", optional = true }
 accesskit = { version = "=0.24", optional = true }
 accesskit_winit = { version = "0.33", optional = true }
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_render", "bevy_core_pipeline", "bevy_ui_render", "bevy_window"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+reqwest = { version = "0.12", default-features = false }
+wasm-bindgen-futures = "0.4"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+notify = "6"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 
 # iOS uses Skia's CPU image renderer because CoreSimulator does not provide the
 # indirect compute dispatch required by Vello. Keep this on the iOS target so

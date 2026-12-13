@@ -177,7 +177,7 @@ fn select_key_outcome(
             }
             _ => {
                 if let Some(ch) = type_ahead_char(event) {
-                    if state.type_ahead(ch, std::time::Instant::now()).is_some() {
+                    if state.type_ahead(ch, web_time::Instant::now()).is_some() {
                         out.edited = true;
                         out.emits_change = true;
                     }
@@ -281,7 +281,7 @@ fn select_key_outcome(
             }
             _ => {
                 if let Some(ch) = type_ahead_char(event) {
-                    if let Some(idx) = state.type_ahead(ch, std::time::Instant::now()) {
+                    if let Some(idx) = state.type_ahead(ch, web_time::Instant::now()) {
                         // Type-ahead in an open popup highlights but does not
                         // commit — committing happens on Enter or click.
                         state.set_active_index(Some(idx));

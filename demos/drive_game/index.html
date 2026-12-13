@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Solite Drive Game</title>
+  <style>
+    body { margin: 0; background: #081013; }
+    canvas { display: block; width: 100vw; height: 100dvh; touch-action: none; }
+  </style>
+</head>
+<body>
+  <script type="module">
+    import init from "./drive.js";
+
+    if (!navigator.gpu) {
+      alert("This demo needs WebGPU. Open it in a WebGPU browser on localhost or HTTPS.");
+    } else {
+      await init();
+    }
+  </script>
+</body>
+</html>

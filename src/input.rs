@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 /// 500 ms gives the usual cursor blink cadence.
 pub(crate) const BLINK_INTERVAL: Duration = Duration::from_millis(500);
@@ -1100,7 +1100,7 @@ impl InputState {
     /// Mutates internal blink state so the next `tick_blink()` call flips in
     /// deterministic tests.
     pub fn force_blink_for_test(&mut self, elapsed: std::time::Duration) {
-        self.last_blink = std::time::Instant::now() - elapsed;
+        self.last_blink = web_time::Instant::now() - elapsed;
     }
 }
 

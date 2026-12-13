@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 /// Maximum gap between type-ahead keystrokes before the buffer resets. Matches
 /// common browser behavior (~500ms).

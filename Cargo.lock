@@ -7341,6 +7341,8 @@ dependencies = [
  "tokio",
  "url",
  "vello",
+ "wasm-bindgen-futures",
+ "web-time",
  "wgpu",
  "winit",
 ]
@@ -7388,12 +7390,16 @@ name = "solite-drive-game"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "console_error_panic_hook",
  "image",
  "pollster",
  "serde_json",
  "solite",
  "solite-build",
  "tokio",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "wgpu",
  "winit",
 ]
