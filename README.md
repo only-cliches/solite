@@ -161,6 +161,8 @@ Input dispatch returns `Result<InputResult, InputError>`. Check `consumed` befor
 - **Game events.** The HUD above reads `speedMph` from the reactive state store. Clicking Pause calls `sendEvent`. Drain the receiver returned at mount with `events.try_recv()` and handle the event named `"pause"` in your game. [HUD state and event handling](demos/drive_game/src/hud.rs)
 - **Shared settings.** Register a Serde value with `ui.register_synced(name, value, mode)?`. Choose `SyncMode::Rust`, `SyncMode::Js`, or `SyncMode::Shared` to control who can write after initialization. Each tick publishes queued Rust values first, then validates and commits JS replacements for Rust to read before the next tick. Use the Rust handle’s `get`, `set`, and `on_change` methods or import `synced` from `solite-runtime` for reactive `get`, `set`, and `onChange` in JS.
 
+See [Virtualized collections](COLLECTIONS.md) for large lists, grids, measurement and scrolling.
+
 See [Editing text](EDITING.md) for single-line and multiline fields, host clipboard services and IME adapters.
 
 See [Controller and keyboard navigation](NAVIGATION.md) for the settings demo, directional focus, dialogs and optional gamepad polling.

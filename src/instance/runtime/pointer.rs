@@ -44,6 +44,20 @@ impl PointerState {
 }
 
 impl InstanceCore {
+    pub(super) fn publish_interactions(&self) {
+        let ids: Vec<_> = self
+            .focused_node_id
+            .into_iter()
+            .chain(self.pointers.contacts.values().filter_map(|p| {
+                p.capture
+                    .map(|h| h.node)
+                    .or(p.range_drag_id)
+                    .or_else(|| p.pressed.map(|h| h.node))
+            }))
+            .collect();
+        self.js.set_interaction_nodes(&ids);
+    }
+
     pub(super) fn prepare_input(&mut self) -> InputResult {
         let result = self.tick();
         if self.needs_paint {

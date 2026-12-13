@@ -161,6 +161,10 @@ declare global {
     __sol_getFirstChild: (node: NodeHandle | number) => number | null;
     __sol_getNextSibling: (node: NodeHandle | number) => number | null;
     __sol_getParentNode: (node: NodeHandle | number) => number | null;
+    __sol_measure: (node: number) => readonly number[];
+    __sol_scroll_to: (node: number, x: number, y: number) => boolean;
+    __sol_scroll_into_view: (node: number) => boolean;
+    __sol_forgetHandles: (nodes: number[]) => void;
     __sol_state_set: (path: string, valueJson: string) => void;
     __sol_state: { __init: (snapshot: unknown) => void };
     __sol_apply_state_patch?: (path: string, valueJson: string) => void;
@@ -181,6 +185,65 @@ interface NodeHandle {
   readonly __solId: number;
   focus(): void;
   blur(): void;
+  readonly clientWidth: number;
+  readonly clientHeight: number;
+  readonly scrollWidth: number;
+  readonly scrollHeight: number;
+  readonly scrollTop: number;
+  readonly scrollLeft: number;
+  getBoundingClientRect(): SoliteBounds;
+  scrollTo(x: number, y: number): void;
+  scrollIntoView(): void;
+  observeLayout(callback: () => void): () => void;
+  hasInteraction(): boolean;
+  contains(nodeId: number): boolean;
+}
+
+export interface VirtualCollectionHandle {
+  scrollToIndex(index: number, align?: "start" | "center" | "end" | "nearest"): void;
+  focusIndex(index: number, align?: "start" | "center" | "end" | "nearest"): void;
+  scrollToKey(key: string | number, align?: "start" | "center" | "end" | "nearest"): void;
+  focusKey(key: string | number, align?: "start" | "center" | "end" | "nearest"): void;
+  getItemNode(index: number): NodeHandle | undefined;
+  getRenderedRange(): { start: number; end: number };
+}
+
+export interface VirtualListProps<T> {
+  items: readonly T[] | (() => readonly T[]);
+  itemHeight?: number | ((item: T, index: number) => number);
+  estimatedItemHeight?: number;
+  overscan?: number;
+  key?: (item: T, index: number) => string | number;
+  children: (item: T, index: number) => unknown;
+  class?: string;
+  style?: string | Record<string, string | number | undefined>;
+  id?: string;
+  role?: string;
+  tabIndex?: number;
+  onVirtualHandle?: (handle: VirtualCollectionHandle) => void;
+  onScroll?: (metrics: { scrollLeft: number; scrollTop: number }) => void;
+  onKeyDown?: (event: unknown) => void;
+  itemProps?: (item: T, index: number) => Record<string, unknown>;
+}
+
+export interface VirtualGridProps<T> {
+  items: readonly T[] | (() => readonly T[]);
+  cellWidth: number;
+  cellHeight: number;
+  gap?: number;
+  columns?: number;
+  overscan?: number;
+  key?: (item: T, index: number) => string | number;
+  children: (item: T, index: number) => unknown;
+  class?: string;
+  style?: string | Record<string, string | number | undefined>;
+  id?: string;
+  role?: string;
+  tabIndex?: number;
+  onVirtualHandle?: (handle: VirtualCollectionHandle) => void;
+  onScroll?: (metrics: { scrollLeft: number; scrollTop: number }) => void;
+  onKeyDown?: (event: unknown) => void;
+  itemProps?: (item: T, index: number) => Record<string, unknown>;
 }
 
 declare module "solite-runtime" {
@@ -201,6 +264,9 @@ declare module "solite-runtime" {
   export const Reveal: (props: any) => JSX.Element;
   export const Show: (props: any) => JSX.Element;
   export const Switch: (props: any) => JSX.Element;
+  export type { VirtualCollectionHandle, VirtualListProps, VirtualGridProps };
+  export function VirtualList<T>(props: VirtualListProps<T>): JSX.Element;
+  export function VirtualGrid<T>(props: VirtualGridProps<T>): JSX.Element;
 
   export type Node = NodeHandle;
 
@@ -267,6 +333,11 @@ type PointerHandlerName =
   | "PointerEnter" | "PointerLeave" | "PointerOver" | "PointerOut"
   | "GotPointerCapture" | "LostPointerCapture";
 type EditorHandlers = {
+  onNavigate?: (event: {
+    readonly target: number;
+    readonly action: "up" | "down" | "left" | "right" | "next" | "previous" | "submit" | "cancel";
+    consume(): void;
+  }) => void;
   onInput?: (event: SoliteInputEvent) => void;
   onSubmit?: (event: { target: number; currentTarget: number }) => void;
   defaultValue?: string | number;
@@ -286,6 +357,7 @@ declare global {
     interface Element {
       __elementType?: unknown;
     }
+    interface ElementChildrenAttribute { children: {}; }
     interface IntrinsicElements {
       [tag: string]: PointerHandlers & EditorHandlers & Record<string, unknown>;
     }

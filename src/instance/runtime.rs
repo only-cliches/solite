@@ -123,7 +123,21 @@ impl super::InstanceCore {
     }
 
     pub(super) fn resolve_layout(&mut self) {
-        // Resolve CSS + layout.
+        // Resolve subscribers in the same frame as scrolling. Bound feedback
+        // when a callback continually changes its own measured size.
+        for pass in 0..5 {
+            self.resolve_layout_pass();
+            self.prune_detached_pointers();
+            self.publish_interactions();
+            self.js.release_detached_rows();
+            if pass == 4 || !self.js.notify_layout() {
+                break;
+            }
+        }
+        self.collect_controls();
+    }
+
+    fn resolve_layout_pass(&mut self) {
         self.sync_input_render_text_before_layout();
         self.doc
             .borrow_mut()
@@ -155,6 +169,9 @@ impl super::InstanceCore {
                 self.viewport.keyboard_inset,
             );
         }
+    }
+
+    fn collect_controls(&mut self) {
         self.scrollbars = collect_scrollbar_regions(&self.doc.borrow());
         let number_input_ids: Vec<usize> = {
             let inputs = self.js.inputs.borrow();
@@ -1177,6 +1194,30 @@ impl super::InstanceCore {
                     || self.js.find_handler_up(&doc, id, name).is_some())
         });
         let tab = event.key == "Tab";
+        if name == "keydown"
+            && !event.ctrl_key
+            && !event.alt_key
+            && !event.meta_key
+            && let Some(id) = focused
+        {
+            let action = match event.key.as_str() {
+                "Tab" if event.shift_key => Some(NavigationAction::Previous),
+                "Tab" => Some(NavigationAction::Next),
+                "ArrowUp" => Some(NavigationAction::Up),
+                "ArrowDown" => Some(NavigationAction::Down),
+                "ArrowLeft" => Some(NavigationAction::Left),
+                "ArrowRight" => Some(NavigationAction::Right),
+                _ => None,
+            };
+            let native = self.js.inputs.borrow().contains_key(&id)
+                || self.js.selects.borrow().contains_key(&id);
+            if let Some(action) = action
+                && (tab || !native)
+                && self.route_navigation_handler(id, action, &mut result)
+            {
+                return Ok(result);
+            }
+        }
         let tick = self.dispatch_key(name, event);
         result = result.merge(tick.into());
         result.consumed =

@@ -28,12 +28,25 @@ import {
 } from "solid-js";
 import { createRenderer } from "@solidjs/universal";
 import { createStore } from "solid-js";
+import { VirtualGrid, VirtualList } from "./collections";
 
 // Opaque wrapper for a Rust-side blitz-dom node ID.
 export interface NodeHandle {
   readonly __solId: number;
   focus(): void;
   blur(): void;
+  readonly clientWidth: number;
+  readonly clientHeight: number;
+  readonly scrollWidth: number;
+  readonly scrollHeight: number;
+  readonly scrollTop: number;
+  readonly scrollLeft: number;
+  getBoundingClientRect(): SoliteBounds;
+  scrollTo(x: number, y: number): void;
+  scrollIntoView(): void;
+  observeLayout(callback: () => void): () => void;
+  hasInteraction(): boolean;
+  contains(nodeId: number): boolean;
 }
 
 type PathPart = string | number;
@@ -43,20 +56,131 @@ type PathPart = string | number;
 // and reconcileArrays check `getParentNode(el) === parent` to decide what to
 // remove); fresh wrappers per call would silently break list reconciliation
 // when a reactive child swaps between an array of nodes and a single node.
-const handleCache = new Map<number, NodeHandle>();
-const wrap = (id: number): NodeHandle => {
-  let handle = handleCache.get(id);
-  if (!handle) {
-    handle = {
-      __solId: id,
-      focus: () => __sol_requestFocus(id, true),
-      blur: () => __sol_requestFocus(id, false),
-    };
-    handleCache.set(id, handle);
+type WeakHandleRef = { deref(): NodeHandle | undefined };
+type WeakHandleCtor = new (target: NodeHandle) => WeakHandleRef;
+const WeakHandle = (globalThis as any).WeakRef as WeakHandleCtor | undefined;
+const handleCache = new Map<number, WeakHandleRef | NodeHandle>();
+const handleFinalizer = typeof (globalThis as any).FinalizationRegistry === "function"
+  ? new (globalThis as any).FinalizationRegistry((id: number) => {
+      const entry = handleCache.get(id);
+      if (entry && typeof (entry as WeakHandleRef).deref === "function" && !(entry as WeakHandleRef).deref()) {
+        handleCache.delete(id);
+      }
+    })
+  : undefined;
+const handleCacheFallbackLimit = 4096;
+const layoutObservers = new Map<number, Map<() => void, readonly number[]>>();
+const interactionNodeIds = new Set<number>();
+let interactionRevision = 0;
+
+const readMeasurement = (id: number): readonly number[] =>
+  ((globalThis as any).__sol_measure?.(id) as readonly number[] | undefined) ?? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+const measurementSnapshot = (id: number): readonly number[] => [...readMeasurement(id), interactionRevision];
+
+const measurementChanged = (a: readonly number[], b: readonly number[]): boolean =>
+  a.length !== b.length || a.some((value, index) => Math.abs(value - b[index]) >= 0.01);
+
+const subscribeLayout = (id: number, callback: () => void): (() => void) => {
+  let callbacks = layoutObservers.get(id);
+  if (!callbacks) layoutObservers.set(id, callbacks = new Map());
+  callbacks.set(callback, measurementSnapshot(id));
+  return () => {
+    const current = layoutObservers.get(id);
+    current?.delete(callback);
+    if (current?.size === 0) layoutObservers.delete(id);
+  };
+};
+
+const notifyLayoutObservers = (): boolean => {
+  let notified = false;
+  for (const [id, callbacks] of layoutObservers) {
+    const next = measurementSnapshot(id);
+    for (const [callback, previous] of [...callbacks]) {
+      if (!measurementChanged(previous, next) || !callbacks.has(callback)) continue;
+      callbacks.set(callback, next);
+      notified = true;
+      try { callback(); } catch (error) { console.error("Solite layout observer failed:", error); }
+    }
   }
-  return handle;
+  if (notified) flush();
+  return notified;
+};
+
+const hasInteractionInSubtree = (id: number): boolean => {
+  for (const interactionId of interactionNodeIds) {
+    let current: number | null = interactionId;
+    while (current != null) {
+      if (current === id) return true;
+      current = __sol_getParentNode(current);
+    }
+  }
+  return false;
+};
+
+const createNodeHandle = (id: number): NodeHandle => ({
+  __solId: id,
+  focus: () => __sol_requestFocus(id, true),
+  blur: () => __sol_requestFocus(id, false),
+  get clientWidth() { return readMeasurement(id)[4] || 0; },
+  get clientHeight() { return readMeasurement(id)[5] || 0; },
+  get scrollWidth() { return readMeasurement(id)[6] || 0; },
+  get scrollHeight() { return readMeasurement(id)[7] || 0; },
+  get scrollTop() { return readMeasurement(id)[8] || 0; },
+  get scrollLeft() { return readMeasurement(id)[9] || 0; },
+  getBoundingClientRect() {
+    const [x, y, width, height] = readMeasurement(id);
+    return { x, y, left: x, top: y, right: x + width, bottom: y + height, width, height };
+  },
+  scrollTo(x: number, y: number) { (globalThis as any).__sol_scroll_to?.(id, x, y); },
+  scrollIntoView() { (globalThis as any).__sol_scroll_into_view?.(id); },
+  observeLayout(callback: () => void) { return subscribeLayout(id, callback); },
+  hasInteraction() { return hasInteractionInSubtree(id); },
+  contains(nodeId: number) {
+    let current: number | null = nodeId;
+    while (current != null) {
+      if (current === id) return true;
+      current = __sol_getParentNode(current);
+    }
+    return false;
+  },
+});
+
+const wrap = (id: number): NodeHandle => {
+  const cached = handleCache.get(id);
+  const existing = cached && typeof (cached as WeakHandleRef).deref === "function"
+    ? (cached as WeakHandleRef).deref()
+    : cached as NodeHandle | undefined;
+  if (existing) return existing;
+  const created = createNodeHandle(id);
+  handleCache.set(id, WeakHandle ? new WeakHandle(created) : created);
+  if (WeakHandle) handleFinalizer?.register(created, id);
+  else if (handleCache.size > handleCacheFallbackLimit) {
+    const removeCount = handleCache.size - handleCacheFallbackLimit;
+    let removed = 0;
+    for (const key of handleCache.keys()) {
+      if (removed++ >= removeCount) break;
+      handleCache.delete(key);
+    }
+  }
+  return created;
 };
 (globalThis as any).__sol_nodeHandle = wrap;
+(globalThis as any).__sol_notify_layout = notifyLayoutObservers;
+(globalThis as any).__sol_set_interaction_nodes = (ids: number[]) => {
+  const next = new Set(ids);
+  if (next.size === interactionNodeIds.size && [...next].every(id => interactionNodeIds.has(id))) return;
+  interactionNodeIds.clear();
+  for (const id of next) interactionNodeIds.add(id);
+  interactionRevision++;
+  flush();
+};
+(globalThis as any).__sol_forgetHandles = (ids: number[]) => {
+  for (const id of ids) {
+    handleCache.delete(id);
+    layoutObservers.delete(id);
+  }
+};
 const unwrap = (n: NodeHandle | number | null | undefined): number =>
   typeof n === "number" ? n : n?.__solId ?? 0;
 const unwrapOpt = (n: NodeHandle | number | null | undefined): number | null =>
@@ -72,6 +196,9 @@ const normalizeStateValue = (value: unknown) =>
 
 // Low-level bridge ops provided by Rust on the global scope.
 declare const __sol_requestFocus: (id: number, focused: boolean) => void;
+declare const __sol_measure: (id: number) => readonly number[];
+declare const __sol_scroll_to: (id: number, x: number, y: number) => boolean;
+declare const __sol_scroll_into_view: (id: number) => boolean;
 declare const __sol_createElement: (tag: string) => number;
 declare const __sol_createTextNode: (text: string) => number;
 declare const __sol_setProperty: (
@@ -630,6 +757,13 @@ const jsxCreateElement = (
     for (const key of Object.keys(props)) {
       if (key === "children") continue;
       const value = (props as Record<string, any>)[key];
+      // A ref callback receives the host node once when it is created; it is
+      // not a reactive getter. Treating it like one can execute it in an
+      // effect without an owner and gives Solid an invalid cleanup path.
+      if (key === "ref" && typeof value === "function") {
+        applyRuntimeProperty(node, key, value);
+        continue;
+      }
       // Functions whose names start with `on` are event handlers — pass
       // through verbatim. Other functions are reactive value getters.
       if (typeof value === "function" && !/^on[A-Z]/.test(key)) {
@@ -744,5 +878,6 @@ export const setProp = renderer.setProp;
 export const mergeProps = renderer.mergeProps;
 // The universal compiler always imports its renderer helpers from this module.
 export const use = renderer.use;
+export { VirtualGrid, VirtualList };
 export { Errored, For, Loading, Match, Repeat, Reveal, Show, Switch };
 export { createEffect, createMemo, createSignal, createStore, flush, onCleanup, untrack };

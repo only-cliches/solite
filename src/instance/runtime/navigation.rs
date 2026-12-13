@@ -161,6 +161,36 @@ impl InstanceCore {
         Ok(result)
     }
 
+    pub(super) fn route_navigation_handler(
+        &mut self,
+        id: usize,
+        action: NavigationAction,
+        result: &mut InputResult,
+    ) -> bool {
+        use NavigationAction::*;
+        let (tick, consumed) = self.js.dispatch_navigation_event(
+            id,
+            match action {
+                Up => "up",
+                Down => "down",
+                Left => "left",
+                Right => "right",
+                Next => "next",
+                Previous => "previous",
+                Submit => "submit",
+                Cancel => "cancel",
+            },
+        );
+        self.needs_paint |= tick.needs_paint || consumed;
+        *result = result.merge(tick.into());
+        if consumed {
+            result.consumed = true;
+            result.needs_paint = true;
+            self.resolve_layout();
+        }
+        consumed
+    }
+
     fn navigate(&mut self, action: NavigationAction) -> Result<InputResult, InputError> {
         use NavigationAction::*;
         let mut result = self.prepare_input();
@@ -219,6 +249,9 @@ impl InstanceCore {
                 result.consumed = true;
                 result.needs_paint |= self.needs_paint;
                 return Ok(result.merge(tick.into()));
+            }
+            if self.route_navigation_handler(id, action, &mut result) {
+                return Ok(result);
             }
         }
         if matches!(action, Submit | Cancel) {

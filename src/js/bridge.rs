@@ -852,6 +852,16 @@ impl DomBridge {
             let doc = Rc::clone(&self.doc);
             let selects = Rc::clone(&self.selects);
             let generations = Rc::clone(&self.node_generations);
+            // The public remove operation permits reinsertion. Only discard
+            // virtualized rows that are still detached after reconciliation.
+            let detached = Rc::new(RefCell::new(Vec::new()));
+            let discard = Rc::clone(&detached);
+            globals.set(
+                "__sol_takeDetachedRows",
+                Function::new(ctx.clone(), move || {
+                    std::mem::take(&mut *discard.borrow_mut())
+                }),
+            )?;
             globals.set(
                 "__sol_removeNode",
                 Function::new(
@@ -860,6 +870,18 @@ impl DomBridge {
                         let mut removed = Vec::new();
                         {
                             let borrow = doc.borrow();
+                            // Replacing a reactive cell can also detach just a
+                            // child of a retained row.
+                            let mut ancestor = borrow.get_node(node);
+                            while let Some(n) = ancestor {
+                                if n.attr(LocalName::from("data-solite-virtual-item"))
+                                    == Some("true")
+                                {
+                                    detached.borrow_mut().push(node);
+                                    break;
+                                }
+                                ancestor = n.parent.and_then(|id| borrow.get_node(id));
+                            }
                             let mut pending = vec![node];
                             while let Some(id) = pending.pop() {
                                 if let Some(n) = borrow.get_node(id) {
@@ -1348,5 +1370,56 @@ mod tests {
             );
         });
         // Map is already empty; no Persistents to free.
+    }
+}
+
+impl super::JsContext {
+    pub(crate) fn release_detached_rows(&self) {
+        self.context.with(|ctx| {
+            let Ok(take) = ctx.globals().get::<_, Function>("__sol_takeDetachedRows") else {
+                return;
+            };
+            let Ok(roots) = take.call::<_, Vec<usize>>(()) else {
+                return;
+            };
+            if roots.is_empty() {
+                return;
+            }
+            let mut released = std::collections::HashSet::new();
+            {
+                let mut doc = self.doc.borrow_mut();
+                for root in roots {
+                    if doc.get_node(root).is_none_or(|n| n.parent.is_some()) {
+                        continue;
+                    }
+                    let mut stack = vec![root];
+                    while let Some(id) = stack.pop() {
+                        if let Some(node) = doc.get_node(id) {
+                            released.insert(id);
+                            stack.extend_from_slice(&node.children);
+                        }
+                    }
+                    doc.mutate().remove_node_if_unparented(root);
+                }
+            }
+            if released.is_empty() {
+                return;
+            }
+            self.handlers
+                .borrow_mut()
+                .retain(|(id, _), _| !released.contains(id));
+            self.inputs
+                .borrow_mut()
+                .retain(|id, _| !released.contains(id));
+            self.selects
+                .borrow_mut()
+                .retain(|id, _| !released.contains(id));
+            for &id in &released {
+                self.img_watcher.borrow_mut().clear(id);
+            }
+            if let Ok(forget) = ctx.globals().get::<_, Function>("__sol_forgetHandles") {
+                let _ = forget.call::<_, ()>((released.into_iter().collect::<Vec<_>>(),));
+            }
+        });
     }
 }

@@ -6347,3 +6347,4 @@ fn removing_a_captured_element_invalidates_the_handle() {
 
 mod editor;
 mod navigation;
+mod collections;

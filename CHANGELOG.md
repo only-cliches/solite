@@ -14,6 +14,10 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Added
 
+- Render large collections with `VirtualList` and `VirtualGrid`, measured rows,
+  stable scroll anchors, controller navigation and node layout subscriptions.
+  See [Virtualized collections](COLLECTIONS.md).
+
 - Edit single-line and multiline text with grapheme-aware selection, wrapping,
   undo, clipboard services, IME composition and accessibility actions.
   See [Editing text](EDITING.md) for the demo and platform adapters.

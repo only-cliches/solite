@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use blitz_dom::BaseDocument;
 use relative_path::{RelativePath, RelativePathBuf};
 use rquickjs::loader::{BuiltinLoader, BuiltinResolver, FileResolver, Loader};
-use rquickjs::{Context, Ctx, Error, Function, Module, Object, Runtime, Value};
+use rquickjs::{Context, Ctx, Error, Function, Module, Object, Persistent, Runtime, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use url::Url;
 
@@ -28,7 +28,7 @@ use crate::state::StateHandle;
 use solite_build as compiler;
 
 const SOLID_RUNTIME: &str = include_str!("../../js/dist/runtime.js");
-const SOLID_JS_RUNTIME: &str = r#"export { createEffect, createMemo, createSignal, createStore, Errored, flush, For, Loading, Match, onCleanup, Repeat, Reveal, Show, Switch, untrack } from "solite-runtime";"#;
+const SOLID_JS_RUNTIME: &str = r#"export { createEffect, createMemo, createSignal, createStore, Errored, flush, For, Loading, Match, onCleanup, Repeat, Reveal, Show, Switch, VirtualGrid, VirtualList, untrack } from "solite-runtime";"#;
 
 const DEFAULT_JOB_BUDGET: u32 = 256;
 const MODULE_PATTERNS: [&str; 6] = ["{}.js", "{}.mjs", "{}.jsx", "{}.ts", "{}.tsx", "{}.css"];
@@ -49,6 +49,76 @@ const ENTRYPOINTS: [&str; 15] = [
     "app.mjs",
     "main.mjs",
 ];
+
+/// Install the small host hooks used by NodeHandle measurement and scrolling.
+/// These operate directly on Blitz's document and do not retain node wrappers.
+fn install_layout_bridges(ctx: Ctx<'_>, doc: Rc<RefCell<BaseDocument>>) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+    let measure_doc = Rc::clone(&doc);
+    globals.set(
+        "__sol_measure",
+        rquickjs::function::Func::from(move |node_id: usize| -> Vec<f64> {
+            node_measurement(&measure_doc.borrow(), node_id).to_vec()
+        }),
+    )?;
+
+    let scroll_doc = Rc::clone(&doc);
+    globals.set(
+        "__sol_scroll_to",
+        rquickjs::function::Func::from(move |node_id: usize, x: f64, y: f64| -> bool {
+            scroll_node_to(&mut scroll_doc.borrow_mut(), node_id, x, y)
+        }),
+    )?;
+
+    globals.set(
+        "__sol_scroll_into_view",
+        rquickjs::function::Func::from(move |node_id: usize| {
+            crate::navigation::reveal(&mut doc.borrow_mut(), node_id);
+        }),
+    )?;
+    Ok(())
+}
+
+/// NodeHandle measurement tuple: x, y, width, height, client width/height,
+/// scroll width/height, scroll top/left.
+fn node_measurement(doc: &BaseDocument, node_id: usize) -> [f64; 10] {
+    let Some(node) = doc.get_node(node_id) else {
+        return [0.0; 10];
+    };
+    let Some(rect) = doc.get_client_bounding_rect(node_id) else {
+        return [0.0; 10];
+    };
+    let layout = node.final_layout;
+    let client_width = layout.content_box_width() + layout.padding.left + layout.padding.right;
+    let client_height = layout.content_box_height() + layout.padding.top + layout.padding.bottom;
+    [
+        rect.x + node.scroll_offset.x,
+        rect.y + node.scroll_offset.y,
+        rect.width,
+        rect.height,
+        f64::from(client_width),
+        f64::from(client_height),
+        f64::from(layout.scroll_width() + client_width),
+        f64::from(layout.scroll_height() + client_height),
+        node.scroll_offset.y,
+        node.scroll_offset.x,
+    ]
+}
+
+fn scroll_node_to(doc: &mut BaseDocument, node_id: usize, x: f64, y: f64) -> bool {
+    if !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    let Some(node) = doc.get_node(node_id) else {
+        return false;
+    };
+    let dx = node.scroll_offset.x - x;
+    let dy = node.scroll_offset.y - y;
+    if dx == 0.0 && dy == 0.0 {
+        return false;
+    }
+    doc.scroll_node_by_has_changed(node_id, dx, dy, |_| {})
+}
 
 #[derive(Debug, Clone)]
 pub struct VirtualSourceFile {
@@ -599,6 +669,9 @@ impl JsContext {
                 .install(ctx.clone())
                 .map_err(|err| JsContextError::MountError(err.to_string()))?;
 
+            install_layout_bridges(ctx.clone(), Rc::clone(&self.doc))
+                .map_err(|err| JsContextError::MountError(err.to_string()))?;
+
             let focus_request = Rc::clone(&self.focus_request);
             ctx.globals().set("__sol_requestFocus", rquickjs::function::Func::from(move |id: usize, focused: bool| {
                 focus_request.set(Some((id, focused)));
@@ -724,6 +797,112 @@ impl JsContext {
             needs_paint: has_patches || jobs_ran > 0,
             jobs_pending: self.runtime.is_job_pending(),
         }
+    }
+
+    /// Refresh only live JavaScript layout subscriptions after the host has
+    /// resolved layout. Returns true when a subscriber observed changed
+    /// geometry or scroll offsets and may have dirtied UI state.
+    pub(crate) fn notify_layout(&self) -> bool {
+        self.context.with(|ctx| {
+            let Ok(function) = ctx.globals().get::<_, Function>("__sol_notify_layout") else {
+                return false;
+            };
+            function.call::<(), bool>(()).unwrap_or(false)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn heap_bytes(&self) -> i64 {
+        self.runtime.run_gc();
+        self.runtime.memory_usage().memory_used_size as i64
+    }
+
+    /// Replace the node IDs that currently own focus or pointer capture.
+    /// `NodeHandle.hasInteraction()` checks these IDs through its subtree.
+    pub(crate) fn set_interaction_nodes(&self, node_ids: &[usize]) {
+        self.context.with(|ctx| {
+            if let Ok(function) = ctx
+                .globals()
+                .get::<_, Function>("__sol_set_interaction_nodes")
+            {
+                let _ = function.call::<_, ()>((node_ids.to_vec(),));
+            }
+        });
+    }
+
+    /// Bubble a navigation action from the focused node to registered
+    /// `onNavigate` handlers. Returns the handler work result and whether a
+    /// handler consumed the action.
+    pub(crate) fn dispatch_navigation_event(
+        &self,
+        target_node_id: usize,
+        action: &str,
+    ) -> (TickResult, bool) {
+        let route: Vec<(usize, Persistent<Function<'static>>)> = {
+            let doc = self.doc.borrow();
+            let handlers = self.handlers.borrow();
+            let mut ids = Vec::new();
+            let mut current = Some(target_node_id);
+            while let Some(id) = current {
+                if handlers.contains_key(&(id, "navigate".to_owned())) {
+                    ids.push(id);
+                }
+                current = doc.get_node(id).and_then(|node| node.parent);
+            }
+            ids.into_iter()
+                .filter_map(|id| {
+                    handlers
+                        .get(&(id, "navigate".to_owned()))
+                        .cloned()
+                        .map(|handler| (id, handler))
+                })
+                .collect()
+        };
+        if route.is_empty() {
+            return (TickResult::default(), false);
+        }
+
+        let consumed = Rc::new(std::cell::Cell::new(false));
+        self.context.with(|ctx| {
+            for (node_id, persistent) in route {
+                if let Ok(handler) = persistent.restore(&ctx) {
+                    if let Ok(event) = Object::new(ctx.clone()) {
+                        let _ = event.set("type", "navigate");
+                        let _ = event.set("action", action);
+                        let _ = event.set("target", target_node_id);
+                        let consumed_by_handler = Rc::clone(&consumed);
+                        if let Ok(consume) = Function::new(ctx.clone(), move || {
+                            consumed_by_handler.set(true);
+                        }) {
+                            let _ = event.set("consume", consume);
+                        }
+                        if let Err(error) = handler.call::<(Value,), ()>((event.into_value(),)) {
+                            if error.is_exception() {
+                                ctx.catch();
+                            }
+                            eprintln!(
+                                "Solite onNavigate handler on node {node_id} failed: {error}"
+                            );
+                        }
+                    }
+                }
+                for _ in 0..DEFAULT_JOB_BUDGET {
+                    if !ctx.execute_pending_job() {
+                        break;
+                    }
+                }
+                if consumed.get() {
+                    break;
+                }
+            }
+        });
+        (
+            TickResult {
+                needs_paint: true,
+                jobs_pending: self.runtime.is_job_pending(),
+            },
+            consumed.get(),
+        )
     }
 
     pub(crate) fn publish_synced(
