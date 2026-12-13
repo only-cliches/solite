@@ -843,6 +843,21 @@ impl super::InstanceCore {
         }
         let focus_id = hit_id.map(|hit_id| {
             let doc = self.doc.borrow();
+            // A composite row's focus handler must not steal focus from
+            // an embedded editor, button, select, or other native control.
+            let mut current = Some(hit_id);
+            while let Some(id) = current {
+                let Some(node) = doc.get_node(id) else { break };
+                if node.element_data().is_some_and(|e| {
+                    matches!(
+                        e.name.local.as_ref(),
+                        "input" | "textarea" | "select" | "button"
+                    )
+                }) {
+                    return id;
+                }
+                current = node.parent;
+            }
             self.js
                 .find_handler_up(&doc, hit_id, "focus")
                 .or_else(|| self.js.find_handler_up(&doc, hit_id, "keydown"))
@@ -2113,6 +2128,23 @@ impl super::InstanceCore {
             Action::Click => self.activate_node_via_a11y(node_id, cx, cy),
             Action::Expand | Action::Collapse => {
                 let open = req.action == Action::Expand;
+                let tree_item = self.doc.borrow().get_node(node_id).is_some_and(|n| {
+                    n.attr(LocalName::from("role")) == Some("treeitem")
+                        && n.attr(LocalName::from("aria-expanded"))
+                            .is_some_and(|s| aria_truthy(s) != open)
+                });
+                if tree_item {
+                    let mut tick = self.set_focused_node(Some(node_id), cx, cy);
+                    if let Ok(result) = self.dispatch_navigation(if open {
+                        NavigationAction::Right
+                    } else {
+                        NavigationAction::Left
+                    }) {
+                        tick.needs_paint |= result.needs_paint;
+                        tick.jobs_pending |= result.jobs_pending;
+                    }
+                    return tick;
+                }
                 let changed = self
                     .js
                     .selects
@@ -2771,6 +2803,31 @@ fn enrich_a11y_node_from_attrs(node: &mut A11yNode, element: &blitz_dom::Element
             "aria-label" if !value.is_empty() => node.set_label(value),
             "aria-hidden" if aria_truthy(value) => node.set_hidden(),
             "aria-disabled" if aria_truthy(value) => node.set_disabled(),
+            "aria-selected" => node.set_selected(aria_truthy(value)),
+            "aria-expanded" => node.set_expanded(aria_truthy(value)),
+            "aria-busy" if aria_truthy(value) => node.set_busy(),
+            "aria-multiselectable" if aria_truthy(value) => node.set_multiselectable(),
+            "aria-sort" if value == "ascending" => {
+                node.set_sort_direction(accesskit::SortDirection::Ascending)
+            }
+            "aria-sort" if value == "descending" => {
+                node.set_sort_direction(accesskit::SortDirection::Descending)
+            }
+            "aria-level" | "aria-rowcount" | "aria-colcount" | "aria-rowindex"
+            | "aria-colindex" | "aria-posinset" | "aria-setsize" => {
+                if let Ok(n) = value.parse::<usize>() {
+                    match attr.name.local.as_ref() {
+                        "aria-level" => node.set_level(n),
+                        "aria-rowcount" => node.set_row_count(n),
+                        "aria-colcount" => node.set_column_count(n),
+                        "aria-rowindex" => node.set_row_index(n.saturating_sub(1)),
+                        "aria-colindex" => node.set_column_index(n.saturating_sub(1)),
+                        "aria-posinset" => node.set_position_in_set(n),
+                        "aria-setsize" => node.set_size_of_set(n),
+                        _ => {}
+                    }
+                }
+            }
             "aria-checked" => match value {
                 "true" => node.set_toggled(Toggled::True),
                 "mixed" => node.set_toggled(Toggled::Mixed),
@@ -2795,7 +2852,23 @@ fn enrich_a11y_node_from_attrs(node: &mut A11yNode, element: &blitz_dom::Element
         "label" => node.set_role(Role::Label),
         _ => {}
     }
-    if matches!(node.role(), Role::Button | Role::Link) {
+    if node.role() == Role::TreeItem
+        && let Some(expanded) = node.is_expanded()
+    {
+        node.add_action(if expanded {
+            Action::Collapse
+        } else {
+            Action::Expand
+        });
+    }
+    if matches!(
+        node.role(),
+        Role::TreeItem | Role::Grid | Role::Tree | Role::Splitter
+    ) || (node.role() == Role::Row && node.is_selected().is_some())
+    {
+        node.add_action(Action::Focus);
+    }
+    if matches!(node.role(), Role::Button | Role::Link | Role::ColumnHeader) {
         node.add_action(Action::Click);
         node.add_action(Action::Focus);
     }
@@ -2818,6 +2891,15 @@ fn aria_role(value: &str) -> Option<Role> {
         "radio" => Role::RadioButton,
         "slider" => Role::Slider,
         "heading" => Role::Heading,
+        "tree" => Role::Tree,
+        "treeitem" => Role::TreeItem,
+        "group" => Role::Group,
+        "grid" => Role::Grid,
+        "gridcell" => Role::GridCell,
+        "row" => Role::Row,
+        "rowgroup" => Role::RowGroup,
+        "columnheader" => Role::ColumnHeader,
+        "separator" => Role::Splitter,
         "listbox" => Role::ListBox,
         "option" => Role::ListBoxOption,
         "combobox" => Role::ComboBox,

@@ -205,6 +205,7 @@ export interface VirtualCollectionHandle {
   scrollToKey(key: string | number, align?: "start" | "center" | "end" | "nearest"): void;
   focusKey(key: string | number, align?: "start" | "center" | "end" | "nearest"): void;
   getItemNode(index: number): NodeHandle | undefined;
+  indexForNode(id: number): number | undefined;
   getRenderedRange(): { start: number; end: number };
 }
 
@@ -246,7 +247,87 @@ export interface VirtualGridProps<T> {
   itemProps?: (item: T, index: number) => Record<string, unknown>;
 }
 
+export type DataKey = string | number;
+type DataSource<T> = readonly T[] | (() => readonly T[]);
+type DataAccessor<T> = T | (() => T);
+type DataStyle = string | Record<string, string | number | undefined>;
+type KeyReader<T> = (item: T) => DataKey;
+export interface TreeViewProps<T> {
+  items: DataSource<T>;
+  getKey: KeyReader<T>;
+  getChildren?: (item: T) => readonly T[] | undefined;
+  hasChildren?: (item: T) => boolean;
+  /** Optional async loader, called once when a branch is first expanded. */
+  loadChildren?: (item: T) => Promise<readonly T[]>;
+  label?: (item: T) => unknown;
+  renderItem?: (item: T, context: { key: DataKey; depth: number; expanded: boolean; selected: boolean }) => unknown;
+  expandedKeys?: DataAccessor<readonly DataKey[]>;
+  defaultExpandedKeys?: readonly DataKey[];
+  onExpandedChange?: (keys: readonly DataKey[]) => void;
+  selectedKeys?: DataAccessor<readonly DataKey[]>;
+  defaultSelectedKeys?: readonly DataKey[];
+  multiple?: boolean;
+  onSelectionChange?: (keys: readonly DataKey[], item: T) => void;
+  rowHeight?: number;
+  overscan?: number;
+  class?: string;
+  style?: DataStyle;
+  id?: string;
+  "aria-label"?: string;
+  onLoadError?: (item: T, error: unknown) => void;
+}
+export interface DataGridColumn<T> {
+  key: string;
+  title: string;
+  width?: number;
+  minWidth?: number;
+  maxWidth?: number;
+  sortable?: boolean;
+  value?: (row: T) => unknown;
+  render?: (row: T, rowIndex: number) => unknown;
+  compare?: (a: T, b: T) => number;
+  filterable?: boolean;
+  /** Cell content owns interaction; clicks inside it do not select the row. */
+  interactive?: boolean;
+}
+export interface DataGridSort {
+  key: string;
+  direction: "asc" | "desc";
+}
+export interface DataGridProps<T> {
+  rows: DataSource<T>;
+  rowKey: (row: T, index: number) => DataKey;
+  columns: DataAccessor<readonly DataGridColumn<T>[]>;
+  rowHeight?: number;
+  headerHeight?: number;
+  overscan?: number;
+  sort?: DataAccessor<DataGridSort | null>;
+  defaultSort?: DataGridSort | null;
+  onSortChange?: (sort: DataGridSort | null) => void;
+  filterText?: DataAccessor<string>;
+  defaultFilterText?: string;
+  onFilterTextChange?: (text: string) => void;
+  filterable?: boolean;
+  filterPlaceholder?: string;
+  filterRow?: (row: T, query: string) => boolean;
+  selectedKeys?: DataAccessor<readonly DataKey[]>;
+  defaultSelectedKeys?: readonly DataKey[];
+  multiple?: boolean;
+  onSelectionChange?: (keys: readonly DataKey[], row: T) => void;
+  /** Replace a row's default cells while preserving virtual row semantics. */
+  renderRow?: (row: T, context: { index: number; selected: boolean; cells: readonly unknown[] }) => unknown;
+  onColumnResize?: (key: string, width: number) => void;
+  class?: string;
+  style?: DataStyle;
+  id?: string;
+  "aria-label"?: string;
+}
+
 declare module "solite-runtime" {
+  export type { DataKey, TreeViewProps, DataGridColumn, DataGridSort, DataGridProps };
+  export function TreeView<T>(props: TreeViewProps<T>): JSX.Element;
+  export function DataGrid<T>(props: DataGridProps<T>): JSX.Element;
+
   export const synced: SoliteSynced;
   export interface ForProps<T> {
     each?: readonly T[] | T[] | false | null;

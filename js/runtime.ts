@@ -881,3 +881,4 @@ export const use = renderer.use;
 export { VirtualGrid, VirtualList };
 export { Errored, For, Loading, Match, Repeat, Reveal, Show, Switch };
 export { createEffect, createMemo, createSignal, createStore, flush, onCleanup, untrack };
+export { TreeView, DataGrid } from "./data";

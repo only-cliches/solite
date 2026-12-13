@@ -163,3 +163,7 @@ required-features = ["gamepad", "winit", "jsx-compiler"]
 [[example]]
 name = "editor"
 required-features = ["winit", "jsx-compiler"]
+
+[[example]]
+name = "collections"
+required-features = ["winit", "jsx-compiler"]

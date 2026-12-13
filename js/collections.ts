@@ -32,6 +32,7 @@ export interface VirtualCollectionHandle {
   focusKey(key: CollectionKey, align?: "start" | "center" | "end" | "nearest"): void;
   /** Get the mounted wrapper for an item, if it is currently rendered. */
   getItemNode(index: number): NodeHandle | undefined;
+  indexForNode(id: number): number | undefined;
   /** Half-open item range currently rendered by the viewport. */
   getRenderedRange(): { start: number; end: number };
 }
@@ -393,21 +394,22 @@ export function VirtualList<T>(props: VirtualListProps<T>): NodeHandle {
     focusIndex,
     scrollToKey,
     focusKey(key, align = "nearest") { const index = indexByKey().get(key); if (index !== undefined) focusIndex(index, align); },
+    indexForNode(id) {
+      for (const [key,node] of rowHandles) if (node.contains(id)) return indexByKey().get(key);
+    },
     getItemNode: itemNodeAt,
     getRenderedRange: () => range(),
   };
   props.onVirtualHandle?.(handle);
 
   const onNavigate = (event: VirtualNavigateEvent): void => {
-    const currentKey = [...rowHandles].find(([, node]) => node.__solId === event.target || node.contains(event.target))?.[0];
-    if (currentKey === undefined) {
+    const current = handle.indexForNode(event.target);
+    if (current === undefined) {
       if (event.target === viewport?.__solId && items().length && (event.action === "down" || event.action === "next" || event.action === "submit")) {
         focusIndex(range().start); event.consume();
       }
       return;
     }
-    const current = indexByKey().get(currentKey);
-    if (current === undefined) return;
     const delta = event.action === "down" || event.action === "next" ? 1
       : event.action === "up" || event.action === "previous" ? -1 : 0;
     if (delta === 0) return;
@@ -584,20 +586,21 @@ export function VirtualGrid<T>(props: VirtualGridProps<T>): NodeHandle {
   const handle: VirtualCollectionHandle = {
     scrollToIndex, focusIndex, scrollToKey,
     focusKey(key, align = "nearest") { const index = indexByKey().get(key); if (index !== undefined) focusIndex(index, align); },
+    indexForNode(id) {
+      for (const [key,node] of cellHandles) if (node.contains(id)) return indexByKey().get(key);
+    },
     getItemNode: itemNodeAt,
     getRenderedRange: () => range(),
   };
   props.onVirtualHandle?.(handle);
   const onNavigate = (event: VirtualNavigateEvent): void => {
-    const currentKey = [...cellHandles].find(([, node]) => node.__solId === event.target || node.contains(event.target))?.[0];
-    if (currentKey === undefined) {
+    const current = handle.indexForNode(event.target);
+    if (current === undefined) {
       if (event.target === viewport?.__solId && items().length && (event.action === "down" || event.action === "next" || event.action === "submit")) {
         focusIndex(range().start); event.consume();
       }
       return;
     }
-    const current = indexByKey().get(currentKey);
-    if (current === undefined) return;
     const delta = event.action === "right" || event.action === "next" ? 1
       : event.action === "left" || event.action === "previous" ? -1
       : event.action === "down" ? columns()

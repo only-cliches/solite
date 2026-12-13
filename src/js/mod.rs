@@ -1055,7 +1055,7 @@ impl JsContext {
         let Some(id) = self.find_handler_up(&self.doc.borrow(), node_id, event_name) else {
             return TickResult::default();
         };
-        self.dispatch_key_event_at(id, event_name, event)
+        self.dispatch_key_event_at_with_target(id, event_name, event, node_id, None)
     }
 
     /// Like [`dispatch_event`], but with an explicit related target payload.
@@ -1086,15 +1086,6 @@ impl JsContext {
     }
 
     /// Dispatch keyboard event to a specific node without bubbling.
-    pub(crate) fn dispatch_key_event_at(
-        &self,
-        node_id: usize,
-        event_name: &str,
-        event: &KeyboardEvent,
-    ) -> TickResult {
-        self.dispatch_key_event_at_with_target(node_id, event_name, event, node_id, None)
-    }
-
     pub(crate) fn dispatch_event_at_with_target(
         &self,
         node_id: usize,

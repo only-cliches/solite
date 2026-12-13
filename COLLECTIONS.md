@@ -50,3 +50,42 @@ Provide `itemProps(item,index)` for wrapper roles, data, accessibility attribute
 and handlers. `onNavigate` bubbles from the focused element after built-in
 control actions. Call `event.consume()` to keep an action inside a component.
 The virtual collections handle navigation across viewport boundaries.
+
+## Trees and data grids
+
+Run `cargo run --example collections --features "winit jsx-compiler"` to
+explore a file hierarchy, inventory, multiplayer leaderboard and long list.
+
+```tsx
+<TreeView items={files()} getKey={file => file.path}
+  getChildren={file => file.children} label={file => file.name}
+  hasChildren={file => file.directory} loadChildren={file => load(file.path)}
+  style="height:360px" />
+
+<DataGrid rows={players()} rowKey={player => player.id} multiple
+  columns={[
+    { key: "name", title: "Player", width: 180, sortable: true },
+    { key: "score", title: "Score", sortable: true },
+    { key: "ping", title: "Ping", render: p => p.ping + " ms" },
+  ]} style="height:360px" />
+```
+
+The tree flattens expanded branches, caches lazy children by key and reports
+loading errors through `onLoadError`. Use Left/Right to collapse or expand
+and Up/Down to move. Supply `defaultExpandedKeys` for initial state, or
+`expandedKeys` and `onExpandedChange` for application-managed state.
+`renderItem` receives the item and its key, depth, expansion and selection.
+
+Both components support `selectedKeys`, `defaultSelectedKeys`, `multiple` and
+`onSelectionChange`. Set a fixed `rowHeight`. Rows use stable keys through
+filtering and sorting. The accessibility tree reports the logical positions
+of mounted rows, including rows beyond the original viewport.
+
+A grid keeps headers above the scrolling rows and synchronizes horizontal
+scrolling. Click a sortable header or press Enter to reverse the order.
+Drag a column divider or focus it and use the arrow keys to resize it.
+Use `filterRow` for application-specific matching, `filterText` to supply a
+query, or `filterable={false}` to hide the search field. Use `render` for
+custom cells and `interactive: true` on columns containing editors.
+`renderRow(row, { index, selected, cells })` can replace the default row
+layout. Store edits in your application so they survive row disposal.

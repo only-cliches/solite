@@ -580,6 +580,24 @@ impl DomBridge {
             )?;
         }
 
+        {
+            let doc = Rc::clone(&self.doc);
+            globals.set(
+                "__sol_isControl",
+                Function::new(ctx.clone(), move |id: usize| {
+                    doc.borrow()
+                        .get_node(id)
+                        .and_then(|n| n.element_data())
+                        .is_some_and(|e| {
+                            matches!(
+                                e.name.local.as_ref(),
+                                "button" | "input" | "textarea" | "select" | "a"
+                            )
+                        })
+                }),
+            )?;
+        }
+
         // ── __sol_getAttr — read an attribute value ────────────────────────────
         {
             let doc = Rc::clone(&self.doc);
@@ -804,9 +822,21 @@ impl DomBridge {
                 Function::new(
                     ctx.clone(),
                     move |parent: usize, node: usize, anchor: Option<usize>| -> JsResult<()> {
+                        if anchor == Some(node) {
+                            return Ok(());
+                        }
                         let mut borrow = doc.borrow_mut();
+                        // Solid moves keyed children within their current parent
+                        // during a sort. Blitz inserts before unlinking the old
+                        // parent, which would remove both copies on such a move.
+                        let reorder = borrow
+                            .get_node(node)
+                            .is_some_and(|n| n.parent == Some(parent));
                         {
                             let mut m = borrow.mutate();
+                            if reorder {
+                                m.remove_node(node);
+                            }
                             match anchor {
                                 Some(a) => m.insert_nodes_before(a, &[node]),
                                 None => m.append_children(parent, &[node]),

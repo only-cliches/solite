@@ -3853,7 +3853,7 @@ function wrapDraft(e, t, n, r, o, i) {
     if (o) o();
     return true;
   };
-  const read2 = (e2) => {
+  const read3 = (e2) => {
     setWriteOverride(true);
     try {
       return e2();
@@ -3863,20 +3863,20 @@ function wrapDraft(e, t, n, r, o, i) {
   };
   const s = {
     get(s2, l) {
-      const a = read2(() => e[l]);
+      const a = read3(() => e[l]);
       return !r && l !== $THIN && isWrappable(a) ? wrapDraft(a, t, n, false, o, i) : a;
     },
-    has: (t2, n2) => read2(() => n2 in e),
+    has: (t2, n2) => read3(() => n2 in e),
     set: (t2, n2, r2) => mutate(() => {
       e[n2] = r2;
     }),
     deleteProperty: (t2, n2) => mutate(() => {
       delete e[n2];
     }),
-    ownKeys: () => read2(() => Reflect.ownKeys(e)),
+    ownKeys: () => read3(() => Reflect.ownKeys(e)),
     getPrototypeOf: () => protoOf2(e),
     getOwnPropertyDescriptor(t2, n2) {
-      const r2 = read2(() => Reflect.getOwnPropertyDescriptor(e, n2));
+      const r2 = read3(() => Reflect.getOwnPropertyDescriptor(e, n2));
       if (r2) {
         r2.configurable = n2 !== "length" || !Array.isArray(t2);
         if (!r2.configurable) r2.writable = true;
@@ -3930,8 +3930,8 @@ function familyStatus(e, t) {
 }
 var Live = class extends Set {
   get size() {
-    const read2 = (e) => e?.o != null;
-    for (const e of this) if (read2(e.k) || [e.n, e.h].some((e2) => e2 && Object.values(e2).some(read2))) return 1;
+    const read3 = (e) => e?.o != null;
+    for (const e of this) if (read3(e.k) || [e.n, e.h].some((e2) => e2 && Object.values(e2).some(read3))) return 1;
     return 0;
   }
 };
@@ -5495,11 +5495,11 @@ function createRenderer({
     if (current.length) {
       let inserted = false;
       for (let i = current.length - 1; i >= 0; i--) {
-        const el = current[i];
-        if (replacement !== el) {
-          const isParent = getParentNode(el) === parent;
-          if (replacement && !inserted && !i) isParent ? replaceNode(parent, replacement, el) : insertNode2(parent, replacement, marker);
-          else isParent && removeNode(parent, el);
+        const el2 = current[i];
+        if (replacement !== el2) {
+          const isParent = getParentNode(el2) === parent;
+          if (replacement && !inserted && !i) isParent ? replaceNode(parent, replacement, el2) : insertNode2(parent, replacement, marker);
+          else isParent && removeNode(parent, el2);
         } else inserted = true;
       }
     } else if (replacement) insertNode2(parent, replacement, marker);
@@ -5975,21 +5975,22 @@ function VirtualList(props) {
       const index = indexByKey().get(key);
       if (index !== void 0) focusIndex(index, align);
     },
+    indexForNode(id) {
+      for (const [key, node] of rowHandles) if (node.contains(id)) return indexByKey().get(key);
+    },
     getItemNode: itemNodeAt,
     getRenderedRange: () => range()
   };
   props.onVirtualHandle?.(handle);
   const onNavigate = (event) => {
-    const currentKey = [...rowHandles].find(([, node]) => node.__solId === event.target || node.contains(event.target))?.[0];
-    if (currentKey === void 0) {
+    const current = handle.indexForNode(event.target);
+    if (current === void 0) {
       if (event.target === viewport?.__solId && items().length && (event.action === "down" || event.action === "next" || event.action === "submit")) {
         focusIndex(range().start);
         event.consume();
       }
       return;
     }
-    const current = indexByKey().get(currentKey);
-    if (current === void 0) return;
     const delta = event.action === "down" || event.action === "next" ? 1 : event.action === "up" || event.action === "previous" ? -1 : 0;
     if (delta === 0) return;
     const next = current + delta;
@@ -6180,21 +6181,22 @@ function VirtualGrid(props) {
       const index = indexByKey().get(key);
       if (index !== void 0) focusIndex(index, align);
     },
+    indexForNode(id) {
+      for (const [key, node] of cellHandles) if (node.contains(id)) return indexByKey().get(key);
+    },
     getItemNode: itemNodeAt,
     getRenderedRange: () => range()
   };
   props.onVirtualHandle?.(handle);
   const onNavigate = (event) => {
-    const currentKey = [...cellHandles].find(([, node]) => node.__solId === event.target || node.contains(event.target))?.[0];
-    if (currentKey === void 0) {
+    const current = handle.indexForNode(event.target);
+    if (current === void 0) {
       if (event.target === viewport?.__solId && items().length && (event.action === "down" || event.action === "next" || event.action === "submit")) {
         focusIndex(range().start);
         event.consume();
       }
       return;
     }
-    const current = indexByKey().get(currentKey);
-    if (current === void 0) return;
     const delta = event.action === "right" || event.action === "next" ? 1 : event.action === "left" || event.action === "previous" ? -1 : event.action === "down" ? columns() : event.action === "up" ? -columns() : 0;
     if (delta === 0) return;
     const next = current + delta;
@@ -6264,6 +6266,513 @@ function VirtualGrid(props) {
     onBlur: onInteraction,
     style: () => mergeStyle(props.style, { position: "relative", overflow: "auto", display: "block" })
   }, content);
+}
+
+// data.ts
+var read2 = (value) => typeof value === "function" ? value() : value;
+var el = (tag, props, ...children2) => createElement(tag, props, ...children2);
+var stop = (event) => {
+  event?.stopPropagation?.();
+};
+var keyToken = (key) => `${typeof key}:${String(key)}`;
+var isInteractiveDescendant = (event) => {
+  let node = Number(event?.target);
+  const boundary = Number(event?.currentTarget?.__solId ?? event?.currentTarget);
+  const getAttr = globalThis.__sol_getAttr;
+  const getParent = globalThis.__sol_getParentNode;
+  if (!Number.isFinite(node) || !getAttr || !getParent) return false;
+  while (node && node !== boundary) {
+    const role = (getAttr(node, "role") ?? "").toLowerCase();
+    if (globalThis.__sol_isControl(node) || getAttr(node, "href") != null || getAttr(node, "contenteditable") === "true" || ["button", "checkbox", "combobox", "link", "option", "radio", "slider", "spinbutton", "switch", "textbox"].includes(role)) return true;
+    node = getParent(node) ?? 0;
+  }
+  return false;
+};
+var setWith = (previous, value, enabled) => {
+  const next = new Set(previous);
+  if (enabled) next.add(value);
+  else next.delete(value);
+  return next;
+};
+function TreeView(props) {
+  const getChildren = props.getChildren ?? ((item) => item?.children);
+  const [internalExpanded, setInternalExpanded] = createSignal2(
+    new Set(props.defaultExpandedKeys ?? [])
+  );
+  const [internalSelected, setInternalSelected] = createSignal2(
+    new Set(props.defaultSelectedKeys ?? [])
+  );
+  const [lazyChildren, setLazyChildren] = createSignal2(/* @__PURE__ */ new Map());
+  const [loadedKeys, setLoadedKeys] = createSignal2(/* @__PURE__ */ new Set());
+  const [loadingKeys, setLoadingKeys] = createSignal2(/* @__PURE__ */ new Set());
+  const [loadErrors, setLoadErrors] = createSignal2(/* @__PURE__ */ new Map());
+  let virtual;
+  let focusedKey;
+  const expanded = () => props.expandedKeys ? new Set(read2(props.expandedKeys)) : internalExpanded();
+  const selected = () => props.selectedKeys ? new Set(read2(props.selectedKeys)) : internalSelected();
+  const childrenFor = (item, key) => lazyChildren().get(key) ?? getChildren(item) ?? [];
+  const isBranch = (item, key) => childrenFor(item, key).length > 0 || (props.hasChildren ? props.hasChildren(item) : !!props.loadChildren && !loadedKeys().has(key));
+  const rows = createMemo2(() => {
+    const output = [];
+    const seen = /* @__PURE__ */ new Set();
+    const visit = (items, depth) => {
+      for (let position = 0; position < items.length; position++) {
+        const item = items[position];
+        const key = props.getKey(item);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const isExpanded = expanded().has(key);
+        const children2 = childrenFor(item, key);
+        output.push({ item, key, depth, expanded: isExpanded, branch: isBranch(item, key), busy: loadingKeys().has(key), position: position + 1, setSize: items.length });
+        if (isExpanded && children2.length) visit(children2, depth + 1);
+      }
+    };
+    visit(read2(props.items), 0);
+    return output;
+  });
+  const publishExpanded = (key, value) => {
+    const next = setWith(expanded(), key, value);
+    if (!props.expandedKeys) setInternalExpanded(next);
+    props.onExpandedChange?.([...next]);
+  };
+  const select = (row, additive) => {
+    const old = selected();
+    const next = props.multiple && additive ? setWith(old, row.key, !old.has(row.key)) : /* @__PURE__ */ new Set([row.key]);
+    if (!props.selectedKeys) setInternalSelected(next);
+    props.onSelectionChange?.([...next], row.item);
+  };
+  const expand = (row) => {
+    if (!row.branch || row.expanded || loadingKeys().has(row.key)) return;
+    if (!props.loadChildren || loadedKeys().has(row.key) || childrenFor(row.item, row.key).length) {
+      publishExpanded(row.key, true);
+      return;
+    }
+    setLoadingKeys(setWith(loadingKeys(), row.key, true));
+    Promise.resolve().then(() => props.loadChildren(row.item)).then((children2) => {
+      setLazyChildren(new Map(lazyChildren()).set(row.key, children2));
+      setLoadedKeys(setWith(loadedKeys(), row.key, true));
+      setLoadingKeys(setWith(loadingKeys(), row.key, false));
+      setLoadErrors(new Map(loadErrors()).set(row.key, void 0));
+      publishExpanded(row.key, true);
+    }).catch((error) => {
+      setLoadingKeys(setWith(loadingKeys(), row.key, false));
+      setLoadErrors(new Map(loadErrors()).set(row.key, error));
+      props.onLoadError?.(row.item, error);
+    });
+  };
+  const toggle = (row) => {
+    if (row.expanded) publishExpanded(row.key, false);
+    else expand(row);
+  };
+  const focusIndex = (index) => {
+    const bounded = Math.max(0, Math.min(rows().length - 1, index));
+    if (rows()[bounded]) focusedKey = rows()[bounded].key;
+    virtual?.focusIndex(bounded);
+  };
+  const renderRow = (row, index) => {
+    const isSelected = () => selected().has(row.key);
+    const label = props.renderItem ? () => props.renderItem(row.item, { key: row.key, depth: row.depth, expanded: row.expanded, selected: isSelected() }) : props.label ? props.label(row.item) : String(row.item ?? "");
+    const disclosure = row.branch ? el("button", {
+      type: "button",
+      tabIndex: -1,
+      "aria-label": row.expanded ? "Collapse" : "Expand",
+      "aria-expanded": String(row.expanded),
+      disabled: row.busy,
+      onClick: (event) => {
+        stop(event);
+        focusedKey = row.key;
+        virtual?.focusIndex(index);
+        toggle(row);
+      },
+      style: { width: "20px", flex: "0 0 20px", padding: "0", border: "0", background: "transparent" }
+    }, row.busy ? "\u2026" : row.expanded ? "\u25BE" : "\u25B8") : el("span", { "aria-hidden": "true", style: { width: "20px", flex: "0 0 20px" } });
+    return el("div", {
+      class: "solite-tree-row",
+      "data-tree-key": keyToken(row.key),
+      style: { display: "flex", alignItems: "center", width: "100%", paddingLeft: `${row.depth * 18}px`, boxSizing: "border-box" },
+      onClick: (event) => {
+        if (isInteractiveDescendant(event)) return;
+        focusedKey = row.key;
+        virtual?.focusIndex(index);
+        select(row, true);
+      },
+      title: () => {
+        const error = loadErrors().get(row.key);
+        return error ? String(error) : void 0;
+      }
+    }, disclosure, el("span", { style: { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis" } }, label));
+  };
+  const onKeyDown = (event) => {
+    if (isInteractiveDescendant(event)) return;
+    const list3 = rows();
+    if (!list3.length) return;
+    const current = Math.max(0, list3.findIndex((row2) => row2.key === focusedKey));
+    const row = list3[current];
+    switch (event.key) {
+      case "ArrowDown":
+        focusIndex(Math.min(list3.length - 1, current + 1));
+        break;
+      case "ArrowUp":
+        focusIndex(Math.max(0, current - 1));
+        break;
+      case "Home":
+        focusIndex(0);
+        break;
+      case "End":
+        focusIndex(list3.length - 1);
+        break;
+      case "ArrowRight":
+        if (row.branch && !row.expanded) expand(row);
+        else if (row.expanded) focusIndex(Math.min(list3.length - 1, current + 1));
+        else return;
+        break;
+      case "ArrowLeft":
+        if (row.expanded) publishExpanded(row.key, false);
+        else if (row.depth > 0) {
+          const parent = [...list3.slice(0, current)].reverse().find((candidate) => candidate.depth === row.depth - 1);
+          if (parent) focusIndex(list3.indexOf(parent));
+          else return;
+        } else return;
+        break;
+      case "Enter":
+      case " ":
+        select(row, !!(event.ctrlKey || event.metaKey));
+        break;
+      default:
+        return;
+    }
+    event.preventDefault?.();
+  };
+  const onNavigate = (event) => {
+    const list3 = rows();
+    const index = virtual?.indexForNode(event.target) ?? -1;
+    if (index < 0) return;
+    const row = list3[index];
+    focusedKey = row.key;
+    if (event.action === "submit") {
+      select(row, true);
+      event.consume();
+    } else if (event.action === "right") {
+      if (row.branch && !row.expanded) {
+        expand(row);
+        event.consume();
+      } else if (row.expanded && list3[index + 1]?.depth === row.depth + 1) {
+        focusIndex(index + 1);
+        event.consume();
+      }
+    } else if (event.action === "left") {
+      if (row.expanded) {
+        publishExpanded(row.key, false);
+        event.consume();
+      } else if (row.depth > 0) {
+        const parent = [...list3.slice(0, index)].reverse().find((candidate) => candidate.depth === row.depth - 1);
+        if (parent) {
+          focusIndex(list3.indexOf(parent));
+          event.consume();
+        }
+      }
+    }
+  };
+  const list2 = createComponent2(VirtualList, {
+    items: rows,
+    itemHeight: props.rowHeight ?? 28,
+    overscan: props.overscan ?? 3,
+    key: (row) => row.key,
+    children: renderRow,
+    role: "group",
+    tabIndex: -1,
+    class: props.class,
+    style: props.style,
+    onVirtualHandle: (handle) => {
+      virtual = handle;
+    },
+    itemProps: (row) => ({
+      id: `solite-tree-${keyToken(row.key)}`,
+      role: "treeitem",
+      "aria-level": row.depth + 1,
+      "aria-posinset": row.position,
+      "aria-setsize": row.setSize,
+      "aria-expanded": row.branch ? String(row.expanded) : void 0,
+      "aria-selected": String(selected().has(row.key)),
+      "aria-busy": row.busy ? "true" : void 0,
+      tabIndex: -1,
+      onFocus: () => {
+        focusedKey = row.key;
+      }
+    })
+  });
+  return el("div", {
+    id: props.id,
+    class: props.class,
+    role: "tree",
+    tabIndex: 0,
+    "aria-label": props["aria-label"] ?? "Tree",
+    "aria-multiselectable": props.multiple ? "true" : void 0,
+    onKeyDown,
+    onNavigate,
+    style: () => typeof props.style === "string" ? `${props.style}${/(^|;)\s*height\s*:/i.test(props.style) ? "" : ";height:100%"};min-height:0` : { height: "100%", ...props.style ?? {}, minHeight: "0" }
+  }, list2);
+}
+function DataGrid(props) {
+  const [internalSort, setInternalSort] = createSignal2(props.defaultSort ?? null);
+  const [internalFilter, setInternalFilter] = createSignal2(props.defaultFilterText ?? "");
+  const [internalSelected, setInternalSelected] = createSignal2(new Set(props.defaultSelectedKeys ?? []));
+  const [widths, setWidths] = createSignal2({});
+  const [headerOffset, setHeaderOffset] = createSignal2(0);
+  let virtual;
+  let resize;
+  let selectionAnchor;
+  let focusedIndex = 0;
+  let activeZone = "row";
+  const columns = () => read2(props.columns);
+  const sourceRows = () => read2(props.rows);
+  const query = () => props.filterText !== void 0 ? read2(props.filterText) : internalFilter();
+  const selected = () => props.selectedKeys ? new Set(read2(props.selectedKeys)) : internalSelected();
+  const sortState = () => props.sort !== void 0 ? read2(props.sort) : internalSort();
+  const colWidth = (column) => widths()[column.key] ?? column.width ?? 140;
+  const totalWidth = () => columns().reduce((sum, column) => sum + colWidth(column), 0);
+  const valueFor = (row, column) => column.value ? column.value(row) : row?.[column.key];
+  const processedEntries = createMemo2(() => {
+    const q = query().trim().toLocaleLowerCase();
+    let result = sourceRows().map((row, sourceIndex) => ({ row, sourceIndex }));
+    if (q) result = result.filter(({ row }) => {
+      if (props.filterRow) return props.filterRow(row, q);
+      return columns().some((column) => column.filterable !== false && String(valueFor(row, column) ?? "").toLocaleLowerCase().includes(q));
+    });
+    const sorting = sortState();
+    if (sorting) {
+      const column = columns().find((candidate) => candidate.key === sorting.key);
+      if (column) result.sort((a, b) => {
+        const order = column.compare ? column.compare(a.row, b.row) : compareValues(valueFor(a.row, column), valueFor(b.row, column));
+        return (sorting.direction === "asc" ? order : -order) || a.sourceIndex - b.sourceIndex;
+      });
+    }
+    return result;
+  });
+  const processedRows = createMemo2(() => processedEntries().map((entry) => entry.row));
+  const sourceIndexAt = (index) => processedEntries()[index]?.sourceIndex ?? index;
+  const setSort = (key) => {
+    const column = columns().find((candidate) => candidate.key === key);
+    if (!column?.sortable) return;
+    const current = sortState();
+    const next = current?.key === key ? { key, direction: current.direction === "asc" ? "desc" : "asc" } : { key, direction: "asc" };
+    if (props.sort === void 0) setInternalSort(next);
+    props.onSortChange?.(next);
+  };
+  const selectRow = (row, index, event) => {
+    focusedIndex = index;
+    virtual?.focusIndex(index);
+    const key = props.rowKey(row, sourceIndexAt(index));
+    let next;
+    if (props.multiple && event.shiftKey && selectionAnchor !== void 0) {
+      next = new Set(selected());
+      const start = Math.min(selectionAnchor, index);
+      const end = Math.max(selectionAnchor, index);
+      for (let i = start; i <= end; i++) if (processedRows()[i]) next.add(props.rowKey(processedRows()[i], sourceIndexAt(i)));
+    } else if (props.multiple && (event.ctrlKey || event.metaKey || event.ctrlKey === void 0 && event.metaKey === void 0)) {
+      next = setWith(selected(), key, !selected().has(key));
+      selectionAnchor = index;
+    } else {
+      next = /* @__PURE__ */ new Set([key]);
+      selectionAnchor = index;
+    }
+    if (!props.selectedKeys) setInternalSelected(next);
+    props.onSelectionChange?.([...next], row);
+  };
+  const setColumnWidth = (column, width) => {
+    const min = column.minWidth ?? 48;
+    const max = column.maxWidth ?? 1200;
+    const bounded = Math.max(min, Math.min(max, width));
+    setWidths({ ...widths(), [column.key]: bounded });
+    props.onColumnResize?.(column.key, bounded);
+  };
+  const startResize = (column, event) => {
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    resize = { key: column.key, x: event.clientX ?? event.x ?? 0, width: colWidth(column) };
+    event.currentTarget?.setPointerCapture?.(event.pointerId);
+  };
+  const moveResize = (event) => {
+    if (!resize) return;
+    const column = columns().find((candidate) => candidate.key === resize?.key);
+    if (column) setColumnWidth(column, resize.width + (event.clientX ?? event.x ?? resize.x) - resize.x);
+  };
+  const endResize = () => {
+    resize = void 0;
+  };
+  let focusedColumn = 0;
+  const onNavigate = (event) => {
+    let index = focusedIndex;
+    const current = virtual?.getItemNode(index);
+    if (!current?.contains(event.target)) {
+      index = virtual?.indexForNode(event.target) ?? -1;
+    }
+    if (index < 0 || !processedRows()[index]) return;
+    focusedIndex = index;
+    if (event.action === "submit") {
+      selectRow(processedRows()[index], index, {});
+      event.consume();
+    } else if (event.action === "left" || event.action === "right") {
+      const count = columns().length;
+      if (count) {
+        focusedColumn = Math.max(0, Math.min(count - 1, focusedColumn + (event.action === "right" ? 1 : -1)));
+        virtual?.focusIndex(index);
+        event.consume();
+      }
+    }
+  };
+  const headerCell = (column, columnIndex) => {
+    const sorting = () => sortState()?.key === column.key ? sortState()?.direction : void 0;
+    const resizeHandle = el("div", {
+      role: "separator",
+      "aria-orientation": "vertical",
+      "aria-label": `Resize ${column.title} column`,
+      tabIndex: 0,
+      onPointerDown: (event) => startResize(column, event),
+      onPointerMove: moveResize,
+      onPointerUp: endResize,
+      onPointerCancel: endResize,
+      onClick: stop,
+      onKeyDown: (event) => {
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          setColumnWidth(column, colWidth(column) + (event.key === "ArrowRight" ? 8 : -8));
+          event.preventDefault?.();
+        }
+      },
+      style: { position: "absolute", right: "-3px", top: "0", width: "6px", height: "100%", cursor: "col-resize", touchAction: "none" }
+    });
+    return el("div", {
+      role: "columnheader",
+      "aria-colindex": columnIndex + 1,
+      tabIndex: 0,
+      "aria-sort": () => sorting() === "asc" ? "ascending" : sorting() === "desc" ? "descending" : "none",
+      onClick: () => setSort(column.key),
+      onFocus: () => {
+        activeZone = "header";
+      },
+      onKeyDown: (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          setSort(column.key);
+          event.preventDefault?.();
+        }
+      },
+      style: () => ({ position: "relative", flex: `0 0 ${colWidth(column)}px`, width: `${colWidth(column)}px`, minWidth: `${colWidth(column)}px`, boxSizing: "border-box", overflow: "hidden", padding: "6px 10px", fontWeight: "600" })
+    }, column.title, () => sorting() ? sorting() === "asc" ? " \u25B2" : " \u25BC" : "", resizeHandle);
+  };
+  const headerViewport = el("div", {
+    role: "rowgroup",
+    style: { overflow: "hidden", flex: `0 0 ${props.headerHeight ?? 34}px`, height: `${props.headerHeight ?? 34}px`, width: "100%" }
+  }, el("div", {
+    role: "row",
+    "aria-rowindex": 1,
+    style: () => ({ display: "flex", width: `${totalWidth()}px`, height: "100%", transform: `translateX(-${headerOffset()}px)` })
+  }, () => columns().map((column, index) => headerCell(column, index))));
+  const setFilter = (event) => {
+    const text = String(event.value ?? "");
+    if (props.filterText === void 0) setInternalFilter(text);
+    props.onFilterTextChange?.(text);
+  };
+  const filterControl = props.filterable === false ? null : el("div", {
+    role: "presentation",
+    style: { flex: "0 0 auto", padding: "4px 0" }
+  }, el("input", {
+    type: "search",
+    "aria-label": "Filter rows",
+    placeholder: props.filterPlaceholder ?? "Filter\u2026",
+    value: query,
+    onInput: setFilter,
+    onFocus: () => {
+      activeZone = "filter";
+    },
+    style: { width: "100%", boxSizing: "border-box" }
+  }));
+  const body = createComponent2(VirtualList, {
+    items: processedRows,
+    itemHeight: props.rowHeight ?? 32,
+    overscan: props.overscan ?? 4,
+    key: (_row, index) => props.rowKey(_row, sourceIndexAt(index)),
+    role: "rowgroup",
+    tabIndex: -1,
+    style: { width: "100%", height: `calc(100% - ${props.headerHeight ?? 34}px)`, minHeight: "0", flex: "1 1 auto" },
+    onScroll: (event) => setHeaderOffset(event.scrollLeft || 0),
+    itemProps: (row, index) => ({
+      role: "row",
+      "aria-rowindex": index + 2,
+      "aria-selected": String(selected().has(props.rowKey(row, sourceIndexAt(index)))),
+      tabIndex: -1,
+      onFocus: () => {
+        focusedIndex = index;
+        activeZone = "row";
+      }
+    }),
+    onVirtualHandle: (handle) => {
+      virtual = handle;
+    },
+    children: (row, index) => el("div", {
+      style: () => ({ ...props.renderRow ? {} : { display: "flex" }, width: `${totalWidth()}px`, height: "100%", boxSizing: "border-box" }),
+      onClick: (event) => {
+        if (!isInteractiveDescendant(event)) selectRow(row, index, event);
+      }
+    }, () => {
+      const cells = columns().map((column, columnIndex) => {
+        const value = valueFor(row, column);
+        const content = column.render ? column.render(row, index) : String(value ?? "");
+        return el("div", {
+          role: "gridcell",
+          "aria-colindex": columnIndex + 1,
+          "aria-selected": focusedIndex === index && focusedColumn === columnIndex ? "true" : void 0,
+          onClick: column.interactive ? stop : void 0,
+          style: () => ({ flex: `0 0 ${colWidth(column)}px`, width: `${colWidth(column)}px`, minWidth: `${colWidth(column)}px`, boxSizing: "border-box", overflow: "hidden", padding: "6px 10px", whiteSpace: "nowrap", textOverflow: "ellipsis" })
+        }, content);
+      });
+      return props.renderRow ? props.renderRow(row, { index, selected: selected().has(props.rowKey(row, sourceIndexAt(index))), cells }) : cells;
+    })
+  });
+  const root = el("div", {
+    id: props.id,
+    class: props.class,
+    role: "grid",
+    tabIndex: 0,
+    "aria-label": props["aria-label"] ?? "Data grid",
+    "aria-rowcount": () => processedRows().length + 1,
+    "aria-colcount": () => columns().length,
+    "aria-multiselectable": props.multiple ? "true" : void 0,
+    onNavigate,
+    onKeyDown: (event) => {
+      if (activeZone !== "row" || isInteractiveDescendant(event)) return;
+      focusedIndex = virtual?.indexForNode(event.target) ?? focusedIndex;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        focusedIndex = Math.max(0, Math.min(processedRows().length - 1, focusedIndex + (event.key === "ArrowDown" ? 1 : -1)));
+        virtual?.focusIndex(focusedIndex);
+        event.preventDefault?.();
+      } else if ((event.key === "Enter" || event.key === " ") && processedRows()[focusedIndex]) {
+        selectRow(processedRows()[focusedIndex], focusedIndex, event);
+        event.preventDefault?.();
+      }
+    },
+    style: () => typeof props.style === "string" ? `${props.style};display:flex;flex-direction:column;min-height:0;overflow:hidden` : { ...props.style ?? {}, display: "flex", flexDirection: "column", minHeight: "0", overflow: "hidden" }
+  }, filterControl, headerViewport, body);
+  const sourceKeys2 = createMemo2(() => new Set(sourceRows().map((row, index) => props.rowKey(row, index))));
+  createEffect2(() => {
+    const valid = sourceKeys2();
+    if (!props.selectedKeys) {
+      const current = internalSelected();
+      const next = new Set([...current].filter((key) => valid.has(key)));
+      if (next.size !== current.size) setInternalSelected(next);
+    }
+  }, () => {
+  });
+  return root;
+}
+function compareValues(a, b) {
+  if (a == null && b == null) return 0;
+  if (a == null) return -1;
+  if (b == null) return 1;
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
+  const left = String(a).toLocaleLowerCase();
+  const right = String(b).toLocaleLowerCase();
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 // runtime.ts
@@ -6875,6 +7384,7 @@ var setProp = renderer.setProp;
 var mergeProps = renderer.mergeProps;
 var use = renderer.use;
 export {
+  DataGrid,
   Errored,
   For,
   Loading,
@@ -6883,6 +7393,7 @@ export {
   Reveal,
   Show,
   Switch,
+  TreeView,
   VirtualGrid,
   VirtualList,
   createComponent2 as createComponent,

@@ -14,6 +14,10 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Added
 
+- Explore hierarchical and tabular data with `TreeView` and `DataGrid`,
+  including lazy branches, sorting, filtering, column resizing, selection,
+  editable cell templates and accessible row positions.
+
 - Render large collections with `VirtualList` and `VirtualGrid`, measured rows,
   stable scroll anchors, controller navigation and node layout subscriptions.
   See [Virtualized collections](COLLECTIONS.md).
