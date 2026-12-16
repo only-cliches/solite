@@ -2,6 +2,7 @@ use super::*;
 use crate::focus::{is_hidden_in_document, is_within};
 use crate::instance::InstanceCore;
 use crate::navigation;
+use style::invalidation::element::restyle_hints::RestyleHint;
 
 #[derive(Default)]
 pub(in crate::instance) struct FocusState {
@@ -10,6 +11,16 @@ pub(in crate::instance) struct FocusState {
     // Keep the opener of every active dialog, so nested dismissals restore
     // focus even when several dialogs disappear during a single update.
     dialogs: Vec<(ElementHandle, Option<ElementHandle>)>,
+}
+
+impl FocusState {
+    pub(super) fn apply_visibility(&self, doc: &mut BaseDocument, id: usize) {
+        doc.snapshot_node_and(id, |node| {
+            node.element_state
+                .set(ElementState::FOCUSRING, self.keyboard);
+            node.set_restyle_hint(RestyleHint::restyle_subtree());
+        });
+    }
 }
 
 impl InstanceCore {
@@ -35,8 +46,10 @@ impl InstanceCore {
     pub(super) fn set_keyboard_mode(&mut self, keyboard: bool) {
         if self.focus.keyboard != keyboard {
             self.focus.keyboard = keyboard;
-            self.doc.borrow_mut().set_focus_visible(keyboard);
-            self.needs_paint |= self.focused_node_id.is_some();
+            if let Some(id) = self.focused_node_id {
+                self.focus.apply_visibility(&mut self.doc.borrow_mut(), id);
+                self.needs_paint = true;
+            }
         }
     }
 

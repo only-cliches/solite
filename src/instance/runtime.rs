@@ -1305,7 +1305,11 @@ impl super::InstanceCore {
 
         self.focused_node_id = Some(focus_id);
         self.editor_gesture = Default::default();
-        self.doc.borrow_mut().set_focus_to(focus_id);
+        {
+            let mut doc = self.doc.borrow_mut();
+            doc.set_focus_to(focus_id);
+            self.focus.apply_visibility(&mut doc, focus_id);
+        }
         if self.js.inputs.borrow().contains_key(&focus_id) {
             if let Some(state) = self.js.inputs.borrow_mut().get_mut(&focus_id) {
                 state.place_caret_at_end();

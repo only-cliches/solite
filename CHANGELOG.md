@@ -3,6 +3,13 @@
 User-facing changes are recorded here. Version 0.1.0 summarizes the repository
 history before this changelog was introduced; the repository has no release tags.
 
+## Unreleased
+
+### Fixed
+
+- Build the crates.io package with the published Blitz dependency while
+  preserving keyboard and pointer `:focus-visible` behavior.
+
 ## 0.4.0 Dec 15, 2026
 
 ### Fixed

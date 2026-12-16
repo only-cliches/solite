@@ -64,6 +64,16 @@ fn direction_overrides_wrapping_focus_visibility_and_scrolling() {
     );
     ui.blur().unwrap();
     assert_eq!(ui.focused_element().unwrap(), None);
+    click_at(&mut ui, 12., 12.);
+    assert_eq!(ui.focused_element().unwrap(), Some(first));
+    assert!(
+        !ui.doc
+            .borrow()
+            .get_node(first.node_id())
+            .unwrap()
+            .element_state
+            .contains(style_dom::ElementState::FOCUSRING)
+    );
     assert!(ui.focus(second).unwrap().consumed);
     assert_eq!(ui.focused_element().unwrap(), Some(second));
 }
