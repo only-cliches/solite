@@ -3,10 +3,12 @@
 User-facing changes are recorded here. Version 0.1.0 summarizes the repository
 history before this changelog was introduced; the repository has no release tags.
 
-## Unreleased
+## 0.4.0 Dec 15, 2026
 
 ### Fixed
 
+- Use a WebAssembly-capable archiver when building the browser driving demo so
+  QuickJS links on macOS.
 - Restore shell clipboard support for text editors and connect the editor demo
   to the system clipboard. Add Cut, Copy, Paste, and Select All to native
   right-click menus in the macOS and Windows editor demos.
@@ -15,13 +17,6 @@ history before this changelog was introduced; the repository has no release tags
 - Detect live-reload changes when the source directory is reached through a
   symlink or a relative path.
 - Open the native macOS text-editing menu at the right-click position.
-
-## 0.4.0 Dec 15, 2026
-
-### Fixed
-
-- Use a WebAssembly-capable archiver when building the browser driving demo so
-  QuickJS links on macOS.
 
 ### Changed
 
