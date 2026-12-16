@@ -22,6 +22,8 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Added
 
+- Add multitouch driving controls and a fullscreen toggle to the browser demo.
+
 - Host the [browser driving demo](https://only-cliches.github.io/solite/) on GitHub Pages and rebuild it when changes land on `main`.
 
 - Route rays and mesh UV hits into world-space UI with per-surface scaling,

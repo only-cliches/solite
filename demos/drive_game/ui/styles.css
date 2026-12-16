@@ -317,3 +317,85 @@ kbd {
     line-height: 1;
     font-variant-numeric: tabular-nums;
 }
+
+.drive-pads {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 16px;
+    display: flex;
+    justify-content: space-between;
+    pointer-events: none;
+}
+
+.pad-group {
+    display: flex;
+    gap: 8px;
+}
+
+.drive-pad {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: min(104px, 21vw);
+    height: clamp(52px, 10vh, 76px);
+    box-sizing: border-box;
+    padding: 0;
+    border: 1px solid rgba(221, 246, 243, 0.4);
+    border-radius: 14px;
+    background: rgba(5, 20, 26, 0.8);
+    color: #f4fffb;
+    font: 700 16px ui-monospace, monospace;
+    text-transform: uppercase;
+    user-select: none;
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+.drive-pad.left, .drive-pad.right { font-size: 26px; }
+.drive-pad.brake { color: #ffc3ab; }
+
+.drive-pad.throttle {
+    background: #167562;
+    border-color: #8af7c8;
+}
+
+.drive-pad.pressed {
+    background: #a0f5e3;
+    border-color: #d5fff6;
+    color: #092b26;
+}
+
+.drive-pad.brake.pressed {
+    background: #ffc3ab;
+    border-color: #ffe8df;
+    color: #442017;
+}
+
+.web .speed-card { top: 70px; right: 12px; }
+.web .fps-card { bottom: 108px; }
+
+.web.compact .telemetry-card {
+    top: 12px;
+    left: 12px;
+    width: min(228px, calc(100vw - 112px));
+    box-sizing: border-box;
+    padding: 12px;
+    border-radius: 14px;
+}
+
+.web.compact .pill, .web.compact .fps-card { display: none; }
+.web.compact h1 { font-size: 21px; }
+.web.compact .readout.speed span { font-size: 48px; }
+.web.compact .gear-badge { width: 34px; height: 34px; font-size: 18px; }
+.web.compact .metric-grid { gap: 6px; }
+.web.compact .metric { width: auto; padding: 6px; }
+.web.compact .metric strong { font-size: 11px; }
+
+.web.narrow .speed-card { width: 76px; }
+.web.narrow .slider-track { left: 23px; }
+.web.narrow .slider-hit { left: 12px; }
+
+.web.short .metric-grid { display: none; }
+.web.short .speed-card { height: 180px; }
+.web.short .slider-track, .web.short .slider-hit { height: 82px; }

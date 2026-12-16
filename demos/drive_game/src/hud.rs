@@ -15,7 +15,7 @@ use solite::{
 use solite::VirtualSourceFile;
 use tokio::sync::mpsc;
 
-use crate::game::CarState;
+use crate::game::{CarState, InputState};
 
 /// Default forward speed cap in mph, matching the slider's starting position.
 pub const DEFAULT_MAX_SPEED_MPH: f32 = 50.0;
@@ -40,6 +40,7 @@ pub struct Hud {
     height: u32,
     scale_factor: f64,
     max_speed_mph: f32,
+    pad_input: InputState,
 }
 
 impl Hud {
@@ -76,6 +77,7 @@ impl Hud {
             height,
             scale_factor,
             max_speed_mph,
+            pad_input: InputState::default(),
         })
     }
 
@@ -84,15 +86,39 @@ impl Hud {
         self.max_speed_mph / MPH_PER_MPS
     }
 
-    /// Drain queued JS events, applying slider-driven changes. Call once per
-    /// frame before stepping the simulation so physics sees the latest cap.
+    pub fn drive_input(&self, keys: InputState) -> InputState {
+        InputState {
+            throttle: keys.throttle || self.pad_input.throttle,
+            brake: keys.brake || self.pad_input.brake,
+            steer_left: keys.steer_left || self.pad_input.steer_left,
+            steer_right: keys.steer_right || self.pad_input.steer_right,
+        }
+    }
+
+    /// Apply queued slider and pad updates before stepping the simulation.
     pub fn poll_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
-            if event.name == "maxSpeed" {
-                if let Some(value) = event.payload.as_f64() {
-                    // Range must match the slider bounds (MIN_MPH/MAX_MPH) in ui/index.tsx.
-                    self.max_speed_mph = (value as f32).clamp(20.0, 50.0);
+            match event.name.as_str() {
+                "maxSpeed" => {
+                    if let Some(value) = event.payload.as_f64() {
+                        // Keep this range in sync with the slider in ui/index.tsx.
+                        self.max_speed_mph = (value as f32).clamp(20.0, 50.0);
+                    }
                 }
+                "driveControl" => {
+                    if let Ok((control, pressed)) =
+                        serde_json::from_value::<(String, bool)>(event.payload)
+                    {
+                        match control.as_str() {
+                            "left" => self.pad_input.steer_left = pressed,
+                            "right" => self.pad_input.steer_right = pressed,
+                            "brake" => self.pad_input.brake = pressed,
+                            "throttle" => self.pad_input.throttle = pressed,
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -103,6 +129,12 @@ impl Hud {
         self.scale_factor = scale_factor;
         self.instance
             .resize_with_scale_factor(self.width, self.height, self.scale_factor);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let state = self.instance.state();
+            state.set("viewportWidth", json!(self.width));
+            state.set("viewportHeight", json!(self.height));
+        }
     }
 
     pub fn pause_painting(&mut self) {
@@ -186,6 +218,9 @@ impl Hud {
         let mut initial_state = car.telemetry_json(mode_label());
         if let Some(obj) = initial_state.as_object_mut() {
             obj.insert("maxSpeed".to_string(), json!(max_speed_mph));
+            obj.insert("web".to_string(), json!(cfg!(target_arch = "wasm32")));
+            obj.insert("viewportWidth".to_string(), json!(width));
+            obj.insert("viewportHeight".to_string(), json!(height));
         }
         let mut config = InstanceConfig::new(device, queue, width.max(1), height.max(1))
             .with_scale_factor(scale_factor)

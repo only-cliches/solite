@@ -43,10 +43,17 @@ Open [127.0.0.1:8000](http://127.0.0.1:8000/). For deployment, serve the generat
 
 ## Controls
 
+In the browser, hold **<** or **>** to steer and **Go** to accelerate. Hold
+**Brake** to slow down and then reverse. You can steer and accelerate at the
+same time with two fingers. Select **Fullscreen** in the upper right on browsers
+that support it.
+
+The arrow keys also work in the browser.
+
 - Up Arrow: throttle
 - Down Arrow: brake, then reverse once stopped
 - Left Arrow / Right Arrow: steer
-- Escape: quit
+- Escape: quit the native demo
 
 Drag the vertical slider in the top-right of the HUD to set the maximum speed
 (20–50 mph). The slider value is sent back to the Rust simulation via

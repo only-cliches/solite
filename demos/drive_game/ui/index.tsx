@@ -1,3 +1,4 @@
+import { createSignal } from "solite-runtime";
 import { Bar } from "./Bar";
 
 type TelemetryKey =
@@ -56,7 +57,58 @@ function applyMaxSpeed(value: number): void {
   sendEvent("maxSpeed", JSON.stringify(value));
 }
 
+function DrivePad(props: {
+  control: "left" | "right" | "brake" | "throttle";
+  label: string;
+  text: string;
+}) {
+  const pointers = new Set<number>();
+  const [pressed, setPressed] = createSignal(false);
+
+  const publish = () => {
+    const active = pointers.size > 0;
+    if (active === pressed()) return;
+    setPressed(active);
+    sendEvent("driveControl", JSON.stringify([props.control, active]));
+  };
+
+  const press = (event: SolitePointerEvent) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.consume();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    pointers.add(event.pointerId);
+    publish();
+  };
+
+  const release = (event: SolitePointerEvent) => {
+    event.consume();
+    pointers.delete(event.pointerId);
+    publish();
+  };
+
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      class={`drive-pad ${props.control}${pressed() ? " pressed" : ""}`}
+      aria-label={props.label}
+      onPointerDown={press}
+      onPointerUp={release}
+      onPointerCancel={release}
+    >
+      {props.text}
+    </button>
+  );
+}
+
 function App() {
+  const web = globalThis.state.web === true;
+  const screenClass = () => {
+    if (!web) return "screen";
+    const narrow = Number(globalThis.state.viewportWidth) <= 550;
+    const short = Number(globalThis.state.viewportHeight) <= 520;
+    return `screen web${narrow || short ? " compact" : ""}${narrow ? " narrow" : ""}${short ? " short" : ""}`;
+  };
   const speed = () => numberValue("speedMph");
   const heading = () => numberValue("headingDeg");
   const steering = () => numberValue("steering");
@@ -103,7 +155,7 @@ function App() {
   };
 
   return (
-    <div class="screen">
+    <div class={screenClass()}>
       <section class="telemetry-card">
         <div class="card-head">
           <div class="eyebrow">Solite HUD</div>
@@ -152,15 +204,28 @@ function App() {
         ></div>
       </section>
 
-      <section class="status-card">
-        <div class="controls-title">Controls</div>
-        <div class="controls-grid">
-          <kbd>↑</kbd><span>throttle</span>
-          <kbd>↓</kbd><span>brake / reverse</span>
-          <kbd>←</kbd><span>steer left</span>
-          <kbd>→</kbd><span>steer right</span>
+      {web ? (
+        <div class="drive-pads">
+          <div class="pad-group">
+            <DrivePad control="left" label="Steer left" text="<" />
+            <DrivePad control="right" label="Steer right" text=">" />
+          </div>
+          <div class="pad-group">
+            <DrivePad control="brake" label="Brake or reverse" text="Brake" />
+            <DrivePad control="throttle" label="Accelerate" text="Go" />
+          </div>
         </div>
-      </section>
+      ) : (
+        <section class="status-card">
+          <div class="controls-title">Controls</div>
+          <div class="controls-grid">
+            <kbd>↑</kbd><span>throttle</span>
+            <kbd>↓</kbd><span>brake / reverse</span>
+            <kbd>←</kbd><span>steer left</span>
+            <kbd>→</kbd><span>steer right</span>
+          </div>
+        </section>
+      )}
 
       <section class="fps-card">
         <div class="fps-row">

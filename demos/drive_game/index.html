@@ -7,9 +7,25 @@
   <style>
     body { margin: 0; background: #081013; }
     canvas { display: block; width: 100vw; height: 100dvh; touch-action: none; }
+    #fullscreen {
+      position: fixed;
+      z-index: 1;
+      top: 12px;
+      right: 12px;
+      min-height: 44px;
+      padding: 0 12px;
+      border: 1px solid #529d8e;
+      border-radius: 12px;
+      background: #0c2027;
+      color: #f4fffb;
+      font: 700 13px ui-monospace, monospace;
+      cursor: pointer;
+    }
+    #fullscreen:focus-visible { outline: 2px solid #a0f5e3; outline-offset: 2px; }
   </style>
 </head>
 <body>
+  <button type="button" id="fullscreen" hidden>Fullscreen</button>
   <script type="module">
     import init from "./drive.js";
 
@@ -17,6 +33,26 @@
       alert("This demo needs WebGPU. Open it in a WebGPU browser on localhost or HTTPS.");
     } else {
       await init();
+      if (document.fullscreenEnabled) {
+        const button = document.querySelector("#fullscreen");
+        button.hidden = false;
+        document.addEventListener("fullscreenchange", () => {
+          button.textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
+        });
+        button.addEventListener("click", async () => {
+          try {
+            if (document.fullscreenElement) {
+              await document.exitFullscreen();
+            } else {
+              await document.documentElement.requestFullscreen();
+            }
+          } catch (error) {
+            console.warn("Could not toggle fullscreen", error);
+          } finally {
+            document.querySelector("canvas")?.focus();
+          }
+        });
+      }
     }
   </script>
 </body>

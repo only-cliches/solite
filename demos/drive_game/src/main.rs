@@ -110,7 +110,10 @@ impl App {
                 _ => return,
             },
         };
-        if code == KeyCode::Escape && event.state == ElementState::Pressed {
+        if !cfg!(target_arch = "wasm32")
+            && code == KeyCode::Escape
+            && event.state == ElementState::Pressed
+        {
             event_loop.exit();
             return;
         }
@@ -152,11 +155,12 @@ impl App {
         // (a one-frame lag), which is standard for an on-screen frame timer.
         let work_start = Instant::now();
 
-        // Slider input + hot-reload are cheap and stay responsive every frame.
+        // Apply HUD input before stepping the simulation.
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
         let _ = hud.maybe_reload(self.car);
         hud.poll_events();
-        self.car.update(self.input, dt, hud.max_speed_mps());
+        self.car
+            .update(hud.drive_input(self.input), dt, hud.max_speed_mps());
 
         // Repaint the HUD at most `hud_refresh_hz` times/second; reuse the last
         // painted texture in between. The first frame always paints.
