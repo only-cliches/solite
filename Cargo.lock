@@ -7456,6 +7456,7 @@ dependencies = [
  "blitz-paint",
  "blitz-traits",
  "bytes",
+ "cursor-icon",
  "data-url",
  "gilrs",
  "image",

@@ -167,16 +167,14 @@ impl ApplicationHandler<()> for TwoApp {
                 let tick_a = a.tick();
                 let tick_b = b.tick();
                 let mut draws = Vec::new();
-                let window_width = self
-                    .window
+                if let (Some(gpu), Some(window)) = (self.gpu.as_mut(), self.window.as_ref()) {
+                    gpu.resize_for_frame(window);
+                }
+                let (window_width, viewport_height) = self
+                    .gpu
                     .as_ref()
-                    .map_or(1, |window| window.inner_size().width);
+                    .map_or((1, 1), |gpu| (gpu.config.width, gpu.config.height));
                 let half_width = window_width / 2;
-                let viewport_height = if let Some(gpu) = self.gpu.as_ref() {
-                    gpu.config.height
-                } else {
-                    1
-                };
                 let view_a = a.render().clone();
                 let view_b = b.render().clone();
 
@@ -255,11 +253,6 @@ impl ApplicationHandler<()> for TwoApp {
             }
 
             WindowEvent::Resized(size) => {
-                if let Some(gpu) = self.gpu.as_mut() {
-                    gpu.config.width = size.width.max(1);
-                    gpu.config.height = size.height.max(1);
-                    gpu.surface.configure(&gpu.device, &gpu.config);
-                }
                 if let (Some(a), Some(b), Some(window)) =
                     (self.a.as_mut(), self.b.as_mut(), &self.window)
                 {

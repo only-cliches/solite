@@ -8,7 +8,7 @@ focus and scroll positions.
 ## Running the Bevy dashboard
 
 ```sh
-cargo run -p solite --example world_dashboard --features bevy-world-demo
+cargo run --release -p solite --example world_dashboard --features bevy-world-demo
 ```
 
 Drag a gauge across the gap to the settings panel. The original gauge keeps

@@ -1,16 +1,21 @@
 //! Interactive 3D dashboard and settings panels backed by world-space Solite UI.
 //!
-//! Run with `cargo run --example world_dashboard --features bevy-world-demo`.
+//! Run with `cargo run --release --example world_dashboard --features bevy-world-demo`.
+
+use std::num::NonZeroU32;
 
 use bevy::{
     core_pipeline::tonemapping::Tonemapping,
     input::ButtonState,
     input::mouse::MouseButton,
     prelude::*,
-    window::{PrimaryWindow, WindowEvent},
+    window::{PresentMode, PrimaryWindow, WindowEvent},
 };
 use solite::{
-    bevy::{OverlayRect, SoliteCamera, SoliteEvent, SoliteInput, SolitePlugin, SoliteUi},
+    bevy::{
+        OverlayRect, SoliteCamera, SoliteEvent, SoliteInput, SoliteLiveResizePlugin, SolitePlugin,
+        SoliteUi,
+    },
     bevy_world::{
         SoliteWorldCamera, SoliteWorldEvent, SoliteWorldInput, SoliteWorldPlugin,
         SoliteWorldRegistry, SoliteWorldSurface, SoliteWorldUi,
@@ -191,8 +196,21 @@ fn main() {
         .with_rect(HUD_RECT)
         .with_initial_state(serde_json::json!({ "score": 0, "droneX": 0, "droneY": 0, "occludedClicks": 0, "passthrough": false }));
 
+    let plugins = DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            present_mode: PresentMode::AutoNoVsync,
+            desired_maximum_frame_latency: NonZeroU32::new(1),
+            ..default()
+        }),
+        ..default()
+    });
+    // Keep input and rendering in the same update for this small interactive scene.
+    #[cfg(not(target_arch = "wasm32"))]
+    let plugins = plugins.disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
+
     App::new()
-        .add_plugins(DefaultPlugins)
+        .add_plugins(plugins)
+        .add_plugins(SoliteLiveResizePlugin)
         .add_plugins(SoliteWorldPlugin)
         .add_plugins(hud)
         .insert_resource(UiSources {
@@ -232,7 +250,7 @@ fn setup(
         .spawn((
             Camera3d::default(),
             Tonemapping::Linear,
-            Msaa::Off,
+            Msaa::Sample4,
             Transform::from_xyz(0.0, 2.5, 8.2).looking_at(Vec3::new(0.0, 2.0, 0.0), Vec3::Y),
             SoliteCamera,
             SoliteWorldCamera,

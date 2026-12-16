@@ -32,7 +32,10 @@ use bevy::{
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         view::{ResolvedCompositingSpace, ViewTarget},
     },
-    window::{Ime, PrimaryWindow, WindowEvent},
+    window::{
+        CursorIcon as BevyCursorIcon, CursorSystems, Ime, PrimaryWindow, SystemCursorIcon,
+        WindowEvent,
+    },
 };
 use tokio::sync::mpsc;
 
@@ -60,6 +63,46 @@ pub struct OverlayRect {
 #[derive(Component, Clone, Copy, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub struct SoliteCamera;
+
+/// Lets macOS windows keep presenting while their swapchain size settles.
+pub struct SoliteLiveResizePlugin;
+
+impl Plugin for SoliteLiveResizePlugin {
+    fn build(&self, app: &mut App) {
+        #[cfg(target_os = "macos")]
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            use bevy::render::{Render, view::window::create_surfaces};
+            render_app.add_systems(Render, settle_surface_sizes.before(create_surfaces));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = app;
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn settle_surface_sizes(
+    mut windows: Query<(Entity, &mut bevy::render::view::window::ExtractedWindow)>,
+    mut sizes: Local<
+        std::collections::HashMap<Entity, ((u32, u32), crate::gpu::WindowSurfaceResize)>,
+    >,
+) {
+    sizes.retain(|entity, _| windows.contains(*entity));
+    for (entity, mut window) in &mut windows {
+        let requested = (window.physical_width, window.physical_height);
+        if window.is_added() {
+            sizes.remove(&entity);
+        }
+        let (configured, resize) = sizes
+            .entry(entity)
+            .or_insert_with(|| (requested, Default::default()));
+        window.size_changed = resize.should_resize(*configured, requested);
+        if window.size_changed {
+            *configured = requested;
+        } else if *configured != requested {
+            (window.physical_width, window.physical_height) = *configured;
+        }
+    }
+}
 
 /// A JS event emitted by the overlay.
 #[derive(Message, Clone, Debug)]
@@ -214,13 +257,14 @@ struct OverlayDraw(Option<BlitDraw>);
 
 impl Plugin for SolitePlugin {
     fn build(&self, app: &mut App) {
+        install_window_cursor(app);
         app.insert_resource(OverlaySettings(self.clone()))
             .add_message::<SoliteEvent>()
             .add_message::<SoliteInput>()
             .add_plugins(ExtractComponentPlugin::<SoliteCamera>::default())
             .add_systems(PreStartup, mount)
-            .add_systems(PreUpdate, forward_input)
-            .add_systems(PostUpdate, update_ui);
+            .add_systems(PreUpdate, (forward_input, publish_overlay_events).chain())
+            .add_systems(PostUpdate, (update_ui, publish_overlay_events).chain());
         #[cfg(feature = "gamepad")]
         install_gamepads(app);
         let render_app = app
@@ -237,6 +281,119 @@ impl Plugin for SolitePlugin {
                     .before(upscaling),
             );
     }
+}
+
+struct SoliteWindowCursorPlugin;
+
+pub(crate) fn install_window_cursor(app: &mut App) {
+    if !app.is_plugin_added::<SoliteWindowCursorPlugin>() {
+        app.add_plugins(SoliteWindowCursorPlugin);
+    }
+}
+
+impl Plugin for SoliteWindowCursorPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Last, update_window_cursor.before(CursorSystems::Update));
+    }
+}
+
+fn update_window_cursor(
+    mut commands: Commands,
+    windows: Query<(Entity, Option<&BevyCursorIcon>), With<PrimaryWindow>>,
+    mut events: MessageReader<WindowEvent>,
+    mut overlay: Option<NonSendMut<SoliteUi>>,
+    #[cfg(feature = "bevy-world")] mut world: Option<NonSendMut<SoliteWorldRegistry>>,
+    mut previous: Local<Option<Option<BevyCursorIcon>>>,
+) {
+    let Ok((window, current)) = windows.single() else {
+        return;
+    };
+    let mut cursor_changed = false;
+    for event in events.read() {
+        cursor_changed |= match event {
+            WindowEvent::CursorMoved(event) => event.window == window,
+            WindowEvent::MouseButtonInput(event) => event.window == window,
+            WindowEvent::CursorLeft(event) => event.window == window,
+            WindowEvent::WindowFocused(event) => event.window == window,
+            _ => false,
+        };
+    }
+    if !cursor_changed {
+        return;
+    }
+
+    let cursor = overlay.as_mut().and_then(|ui| {
+        let (x, y) = ui.cursor;
+        let (width, height) = ui.instance.size();
+        if x >= 0. && y >= 0. && x < width as f32 && y < height as f32 {
+            ui.instance.cursor_icon().ok().flatten()
+        } else {
+            None
+        }
+    });
+    #[cfg(feature = "bevy-world")]
+    let cursor = cursor.or_else(|| world.as_mut().and_then(|world| world.cursor_icon()));
+
+    if let Some(cursor) = cursor {
+        previous.get_or_insert_with(|| current.cloned());
+        let next = BevyCursorIcon::System(system_cursor(cursor));
+        if current != Some(&next) {
+            commands.entity(window).insert(next);
+        }
+    } else if let Some(previous) = previous.take() {
+        if let Some(icon) = previous {
+            commands.entity(window).insert(icon);
+        } else {
+            commands.entity(window).remove::<BevyCursorIcon>();
+        }
+    }
+}
+
+fn system_cursor(icon: crate::CursorIcon) -> SystemCursorIcon {
+    macro_rules! map_icons {
+        ($($name:ident),* $(,)?) => {
+            match icon {
+                $(crate::CursorIcon::$name => SystemCursorIcon::$name,)*
+                _ => SystemCursorIcon::Default,
+            }
+        };
+    }
+    map_icons!(
+        Default,
+        ContextMenu,
+        Help,
+        Pointer,
+        Progress,
+        Wait,
+        Cell,
+        Crosshair,
+        Text,
+        VerticalText,
+        Alias,
+        Copy,
+        Move,
+        NoDrop,
+        NotAllowed,
+        Grab,
+        Grabbing,
+        EResize,
+        NResize,
+        NeResize,
+        NwResize,
+        SResize,
+        SeResize,
+        SwResize,
+        WResize,
+        EwResize,
+        NsResize,
+        NeswResize,
+        NwseResize,
+        ColResize,
+        RowResize,
+        AllScroll,
+        ZoomIn,
+        ZoomOut,
+    )
 }
 
 fn mount(world: &mut World) {
@@ -283,11 +440,7 @@ fn bounds(rect: Option<OverlayRect>, window: &Window) -> OverlayRect {
     })
 }
 
-fn update_ui(
-    mut ui: NonSendMut<SoliteUi>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    mut events: MessageWriter<SoliteEvent>,
-) {
+fn update_ui(mut ui: NonSendMut<SoliteUi>, windows: Query<&Window, With<PrimaryWindow>>) {
     let Ok(window) = windows.single() else {
         ui.frame_rect = None;
         return;
@@ -308,6 +461,9 @@ fn update_ui(
         width: physical(rect.width).max(1),
         height: physical(rect.height).max(1),
     });
+}
+
+fn publish_overlay_events(mut ui: NonSendMut<SoliteUi>, mut events: MessageWriter<SoliteEvent>) {
     while let Ok(event) = ui.events.try_recv() {
         events.write(SoliteEvent(event));
     }
@@ -433,7 +589,7 @@ fn forward_gamepads(
     }
 }
 
-fn forward_input(
+pub(crate) fn forward_input(
     mut ui: NonSendMut<SoliteUi>,
     mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
     mut input: MessageReader<WindowEvent>,
@@ -527,6 +683,10 @@ fn forward_input(
                     .instance
                     .dispatch_mouse(-1.0, -1.0, MouseEvent::Move { x: -1.0, y: -1.0 })
                     .unwrap_or_default();
+                #[cfg(feature = "bevy-world")]
+                if let Some(registry) = world_registry.as_mut() {
+                    let _ = registry.clear_mouse_hover();
+                }
             }
             WindowEvent::MouseButtonInput(e) if e.window == window_id => {
                 let button = match e.button {
@@ -996,10 +1156,21 @@ mod tests {
     };
 
     #[derive(Resource, Default)]
-    struct ObservedFocus(bool);
+    struct ObservedInput {
+        focused: bool,
+        clicks: usize,
+    }
 
-    fn observe_focus(ui: NonSend<SoliteUi>, mut observed: ResMut<ObservedFocus>) {
-        observed.0 = ui.has_focus();
+    fn observe_input(
+        ui: NonSend<SoliteUi>,
+        mut events: MessageReader<SoliteEvent>,
+        mut observed: ResMut<ObservedInput>,
+    ) {
+        observed.focused = ui.has_focus();
+        observed.clicks += events
+            .read()
+            .filter(|event| event.0.name == "clicked")
+            .count();
     }
 
     #[test]
@@ -1034,18 +1205,19 @@ mod tests {
                 height: 60,
             });
         let mut app = App::new();
+        install_window_cursor(&mut app);
         app.add_message::<WindowEvent>()
             .add_message::<SoliteEvent>()
             .add_message::<SoliteInput>()
             .insert_resource(OverlaySettings(settings))
             .insert_resource(RenderDevice::new((*gpu.device).clone()))
             .insert_resource(RenderQueue::new((*gpu.queue).clone()))
-            .init_resource::<ObservedFocus>()
+            .init_resource::<ObservedInput>()
             .add_systems(PreStartup, mount)
             .add_systems(Startup, |_: NonSend<SoliteUi>| {})
-            .add_systems(PreUpdate, forward_input)
-            .add_systems(Update, observe_focus)
-            .add_systems(PostUpdate, update_ui);
+            .add_systems(PreUpdate, (forward_input, publish_overlay_events).chain())
+            .add_systems(Update, observe_input)
+            .add_systems(PostUpdate, (update_ui, publish_overlay_events).chain());
         let window = app
             .world_mut()
             .spawn((Window::default(), PrimaryWindow))
@@ -1077,6 +1249,10 @@ mod tests {
                 }));
         }
         app.update();
+        assert_eq!(
+            app.world().get::<BevyCursorIcon>(window),
+            Some(&BevyCursorIcon::System(SystemCursorIcon::Pointer))
+        );
         render_pending(&mut app.world_mut().non_send_mut::<SoliteUi>(), &mut draw);
         let events = app
             .world()
@@ -1084,7 +1260,9 @@ mod tests {
         let mut cursor = events.get_cursor();
         assert!(cursor.read(events).any(|event| event.0.name == "clicked"));
         assert!(app.world().non_send::<SoliteUi>().has_focus());
-        assert!(app.world().resource::<ObservedFocus>().0);
+        let observed = app.world().resource::<ObservedInput>();
+        assert!(observed.focused);
+        assert_eq!(observed.clicks, 1);
         app.world_mut()
             .write_message(WindowEvent::KeyboardInput(KeyboardInput {
                 key_code: KeyCode::KeyA,

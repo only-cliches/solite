@@ -4,7 +4,9 @@
 
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
-use solite::bevy::{OverlayRect, SoliteCamera, SoliteEvent, SolitePlugin, SoliteUi};
+use solite::bevy::{
+    OverlayRect, SoliteCamera, SoliteEvent, SoliteLiveResizePlugin, SolitePlugin, SoliteUi,
+};
 
 const UI: &str = r#"
 function App() {
@@ -25,6 +27,7 @@ button { padding: 8px 14px; background: #41977d; color: white; border: 0; }
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .add_plugins(SoliteLiveResizePlugin)
         .add_plugins(
             SolitePlugin::from_jsx("overlay.tsx", UI)
                 .expect("compile overlay")

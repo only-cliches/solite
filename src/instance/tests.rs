@@ -981,6 +981,43 @@ fn make_instance_with(
 }
 
 #[test]
+fn control_cursors_follow_the_hovered_element_and_author_css() {
+    let (mut instance, _) = make_instance_with(
+        r#"
+        export default function App() {
+            const root = __sol_createElement("div");
+            for (const [tag, id, top, left = 0] of [
+                ["button", "button", 0], ["input", "input", 25],
+                ["textarea", "textarea", 50], ["button", "override", 75],
+                ["input", "override-text", 0, 50]
+            ]) {
+                const control = __sol_createElement(tag);
+                __sol_setProperty(control, "id", id);
+                __sol_setProperty(control, "style", `position:absolute;left:${left}px;top:${top}px;width:45px;height:20px`);
+                if (tag === "button") __sol_insertNode(control, __sol_createElement("span"), null);
+                __sol_insertNode(root, control, null);
+            }
+            return root;
+        }
+        "#,
+        &["#override:hover { cursor: crosshair; } #override-text { cursor: default; }"],
+    );
+    for (x, y, expected) in [
+        (10., 10., Some(crate::CursorIcon::Pointer)),
+        (10., 35., Some(crate::CursorIcon::Text)),
+        (10., 60., Some(crate::CursorIcon::Text)),
+        (10., 85., Some(crate::CursorIcon::Crosshair)),
+        (55., 10., Some(crate::CursorIcon::Default)),
+        (-1., -1., None),
+    ] {
+        instance
+            .dispatch_mouse(x, y, MouseEvent::Move { x, y })
+            .unwrap();
+        assert_eq!(instance.cursor_icon().unwrap(), expected, "at ({x}, {y})");
+    }
+}
+
+#[test]
 fn viewport_environment_updates_size_scale_and_mobile_state() {
     let Ok((device, queue)) = try_test_device() else {
         eprintln!("skipping viewport runtime smoke test: no wgpu adapter available");

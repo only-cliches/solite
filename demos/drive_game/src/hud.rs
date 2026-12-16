@@ -255,6 +255,10 @@ impl WinitEventTarget for Hud {
         self.instance.text_input_state()
     }
 
+    fn cursor_icon(&mut self) -> Result<Option<solite::CursorIcon>, InputError> {
+        self.instance.cursor_icon()
+    }
+
     fn dispatch_key_down(&mut self, event: KeyboardEvent) -> Result<InputResult, InputError> {
         self.instance.dispatch_key_down(event)
     }

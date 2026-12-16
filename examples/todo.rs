@@ -103,7 +103,10 @@ impl ApplicationHandler<()> for App {
             WindowEvent::CloseRequested => event_loop.exit(),
 
             WindowEvent::RedrawRequested => {
-                if let (Some(gpu), Some(scene)) = (self.gpu.as_ref(), self.scene.as_mut()) {
+                if let (Some(gpu), Some(scene), Some(window)) =
+                    (self.gpu.as_mut(), self.scene.as_mut(), self.window.as_ref())
+                {
+                    gpu.resize_for_frame(window);
                     let mut draws = Vec::new();
 
                     for surface in scene.surfaces_mut() {
@@ -129,9 +132,7 @@ impl ApplicationHandler<()> for App {
                         );
 
                         if needs_redraw {
-                            if let Some(window) = &self.window {
-                                window.request_redraw();
-                            }
+                            window.request_redraw();
                         }
                     }
                 }
@@ -142,13 +143,7 @@ impl ApplicationHandler<()> for App {
                     self.bridge.set_scale_factor(window.scale_factor());
                 }
                 let (width, height) = self.logical_size(size.width, size.height);
-                if let (Some(gpu), Some(scene), Some(window)) =
-                    (self.gpu.as_mut(), self.scene.as_mut(), self.window.as_ref())
-                {
-                    gpu.config.width = size.width.max(1);
-                    gpu.config.height = size.height.max(1);
-                    gpu.surface.configure(&gpu.device, &gpu.config);
-
+                if let (Some(scene), Some(window)) = (self.scene.as_mut(), self.window.as_ref()) {
                     for surface in scene.surfaces_mut() {
                         surface.rect = SurfaceRect::new(0.0, 0.0, width as f32, height as f32);
                         surface.instance.resize_with_scale_factor(
@@ -163,23 +158,21 @@ impl ApplicationHandler<()> for App {
             }
 
             event => {
-                if let Some(scene) = self.scene.as_mut() {
-                    let r = self.bridge.handle(scene, &event);
+                if let (Some(scene), Some(window)) = (self.scene.as_mut(), self.window.as_ref()) {
+                    let r = self.bridge.handle_for_window(window, scene, &event);
                     if r.close_requested {
                         event_loop.exit();
                         return;
                     }
-                    if let Some(window) = &self.window {
-                        let showed_menu = clipboard::show_context_menu(
-                            window,
-                            &event,
-                            scene.surfaces_mut().iter_mut().map(|surface| {
-                                ([surface.rect.x, surface.rect.y], &mut surface.instance)
-                            }),
-                        );
-                        if r.needs_redraw || r.jobs_pending || showed_menu {
-                            window.request_redraw();
-                        }
+                    let showed_menu = clipboard::show_context_menu(
+                        window,
+                        &event,
+                        scene.surfaces_mut().iter_mut().map(|surface| {
+                            ([surface.rect.x, surface.rect.y], &mut surface.instance)
+                        }),
+                    );
+                    if r.needs_redraw || r.jobs_pending || showed_menu {
+                        window.request_redraw();
                     }
                 }
             }

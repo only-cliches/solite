@@ -349,7 +349,6 @@ kbd {
     text-transform: uppercase;
     user-select: none;
     pointer-events: auto;
-    cursor: pointer;
 }
 
 .drive-pad.left, .drive-pad.right { font-size: 26px; }

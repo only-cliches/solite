@@ -3,12 +3,24 @@
 User-facing changes are recorded here. Version 0.1.0 summarizes the repository
 history before this changelog was introduced; the repository has no release tags.
 
-## Unreleased
+## 0.4.1 Unreleased
 
 ### Fixed
 
-- Build the crates.io package with the published Blitz dependency while
-  preserving keyboard and pointer `:focus-visible` behavior.
+- Apply Bevy dashboard button actions in the frame that receives the click
+  and update world UI textures before that frame is drawn.
+
+- Reduce the world dashboard's input-to-display delay by limiting queued frames.
+
+- Prefer immediate presentation in the world dashboard when supported.
+
+- Smooth world-space UI text and thin lines as panels shrink on screen, and
+  antialias panel edges in the dashboard demo.
+- Keep macOS demo and example windows rendering while they move or resize.
+
+- Show a hand cursor over buttons and an I-beam over text fields, including in
+  the Bevy world dashboard and the browser driving demo. App CSS can override
+  either default.
 
 ## 0.4.0 Dec 15, 2026
 
@@ -16,14 +28,21 @@ history before this changelog was introduced; the repository has no release tags
 
 - Use a WebAssembly-capable archiver when building the browser driving demo so
   QuickJS links on macOS.
+
 - Restore shell clipboard support for text editors and connect the editor demo
   to the system clipboard. Add Cut, Copy, Paste, and Select All to native
   right-click menus in the macOS and Windows editor demos.
+
 - Make WASD move a visible drone in the world dashboard and reduce picking work
   by coalescing consecutive mouse moves before raycasting.
+
 - Detect live-reload changes when the source directory is reached through a
   symlink or a relative path.
+
 - Open the native macOS text-editing menu at the right-click position.
+
+- Build the crates.io package with the published Blitz dependency while
+  preserving keyboard and pointer `:focus-visible` behavior.
 
 ### Changed
 

@@ -190,7 +190,7 @@ impl ApplicationHandler<()> for AppState {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
-                let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_ref())
+                let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_mut())
                 else {
                     return;
                 };
@@ -203,8 +203,12 @@ impl ApplicationHandler<()> for AppState {
                     }
                 }
 
+                let resizing = self
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| gpu.resize_for_frame(window));
                 let tick = instance.tick();
-                if tick.needs_paint {
+                if tick.needs_paint || resizing {
                     let view = instance.render().clone();
                     let capture_path = self.capture_path.take();
                     if let Some(path) = capture_path {
@@ -258,10 +262,7 @@ impl ApplicationHandler<()> for AppState {
                     self.bridge.set_scale_factor(window.scale_factor());
                 }
                 let (logical_w, logical_h) = self.bridge.to_logical_size(size.width, size.height);
-                if let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_mut()) {
-                    gpu.config.width = size.width.max(1);
-                    gpu.config.height = size.height.max(1);
-                    gpu.surface.configure(&gpu.device, &gpu.config);
+                if let Some(instance) = self.instance.as_mut() {
                     instance.resize_with_scale_factor(
                         logical_w,
                         logical_h,
@@ -299,12 +300,12 @@ impl ApplicationHandler<()> for AppState {
                 }
             }
             other => {
-                if let Some(instance) = self.instance.as_mut() {
-                    let bridge_result = self.bridge.handle(instance, &other);
+                if let (Some(instance), Some(window)) =
+                    (self.instance.as_mut(), self.window.as_ref())
+                {
+                    let bridge_result = self.bridge.handle_for_window(window, instance, &other);
                     if bridge_result.needs_redraw || bridge_result.jobs_pending {
-                        if let Some(window) = &self.window {
-                            window.request_redraw();
-                        }
+                        window.request_redraw();
                     }
                     if bridge_result.close_requested {
                         event_loop.exit();

@@ -286,11 +286,7 @@ impl ApplicationHandler<()> for App {
                 let (logical_width, logical_height) =
                     self.bridge.to_logical_size(size.width, size.height);
 
-                if let (Some(gpu), Some(window)) = (self.gpu.as_mut(), self.window.as_ref()) {
-                    gpu.config.width = size.width.max(1);
-                    gpu.config.height = size.height.max(1);
-                    gpu.surface.configure(&gpu.device, &gpu.config);
-
+                if let Some(window) = self.window.as_ref() {
                     let layouts = Self::target_layout(logical_width, self.scene.len());
                     for (surface, (x, width)) in self
                         .scene
@@ -317,6 +313,11 @@ impl ApplicationHandler<()> for App {
                 }
 
                 let _ = self.maybe_rebuild();
+                let (Some(gpu), Some(window)) = (self.gpu.as_mut(), self.window.as_ref()) else {
+                    return;
+                };
+                gpu.resize_for_frame(window);
+                let window_size = window.inner_size();
 
                 let capture_request = if self.capture_done {
                     None
@@ -333,21 +334,23 @@ impl ApplicationHandler<()> for App {
                 // would be wiped by the clear, leaving only the targets that
                 // changed visible.
                 let scale = self.bridge.scale_factor();
+                let scale_x = scale * gpu.config.width as f64 / window_size.width.max(1) as f64;
+                let scale_y = scale * gpu.config.height as f64 / window_size.height.max(1) as f64;
                 for surface in self.scene.surfaces_mut() {
                     let target_result = surface.instance.tick();
                     let draw_x = {
-                        let value = (surface.rect.x as f64) * scale;
+                        let value = (surface.rect.x as f64) * scale_x;
                         value.round().max(0.0) as u32
                     };
                     let draw_width = {
-                        let start = (surface.rect.x as f64) * scale;
-                        let end = ((surface.rect.x + surface.rect.width) as f64) * scale;
+                        let start = (surface.rect.x as f64) * scale_x;
+                        let end = ((surface.rect.x + surface.rect.width) as f64) * scale_x;
                         let width = end.round() as u32;
                         let start = start.round() as u32;
                         width.saturating_sub(start).max(1)
                     };
                     let draw_height = {
-                        let value = (surface.instance.size().1 as f64) * scale;
+                        let value = (surface.instance.size().1 as f64) * scale_y;
                         value.round().max(0.0) as u32
                     };
                     let view = surface.instance.render().clone();
@@ -435,22 +438,26 @@ impl ApplicationHandler<()> for App {
             // forwarded through the bridge, which converts physical pointer
             // positions to logical using its scale factor.
             other => {
-                let r = self.bridge.handle(&mut self.scene, &other);
+                let Some(window) = self.window.as_ref() else {
+                    return;
+                };
+                let r = self
+                    .bridge
+                    .handle_for_window(window, &mut self.scene, &other);
                 if r.close_requested {
                     event_loop.exit();
                     return;
                 }
-                if let Some(window) = &self.window {
-                    let showed_menu = clipboard::show_context_menu(
-                        window,
-                        &other,
-                        self.scene.surfaces_mut().iter_mut().map(|surface| {
-                            ([surface.rect.x, surface.rect.y], &mut surface.instance)
-                        }),
-                    );
-                    if r.needs_redraw || r.jobs_pending || showed_menu {
-                        window.request_redraw();
-                    }
+                let showed_menu = clipboard::show_context_menu(
+                    window,
+                    &other,
+                    self.scene
+                        .surfaces_mut()
+                        .iter_mut()
+                        .map(|surface| ([surface.rect.x, surface.rect.y], &mut surface.instance)),
+                );
+                if r.needs_redraw || r.jobs_pending || showed_menu {
+                    window.request_redraw();
                 }
             }
         }

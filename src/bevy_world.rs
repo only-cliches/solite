@@ -13,7 +13,7 @@ use bevy::{
     asset::{AssetId, Assets, Handle},
     camera::{Camera, visibility::VisibleEntities},
     ecs::system::SystemParam,
-    image::Image,
+    image::{Image, ImageSampler},
     input::{
         ButtonState,
         mouse::{MouseButton as BevyMouseButton, MouseScrollUnit},
@@ -319,6 +319,15 @@ impl Default for SoliteWorldRegistry {
 }
 
 impl SoliteWorldRegistry {
+    pub(crate) fn cursor_icon(&mut self) -> Option<crate::CursorIcon> {
+        let &(_, ui, _) = self.hovered.get(&PointerEvent::MOUSE_ID)?.first()?;
+        self.uis.get_mut(&ui)?.instance.cursor_icon().ok().flatten()
+    }
+
+    pub(crate) fn clear_mouse_hover(&mut self) -> Result<(), InputError> {
+        self.update_hover(PointerEvent::MOUSE_ID, Vec::new())
+    }
+
     pub fn state(&self, ui: Entity) -> Option<StateHandle> {
         self.uis.get(&ui).map(|entry| entry.instance.state())
     }
@@ -674,6 +683,7 @@ pub struct SoliteWorldPlugin;
 
 impl Plugin for SoliteWorldPlugin {
     fn build(&self, app: &mut App) {
+        crate::bevy::install_window_cursor(app);
         #[cfg(feature = "gamepad")]
         crate::bevy::install_gamepads(app);
         app.add_message::<SoliteWorldEvent>()
@@ -683,10 +693,17 @@ impl Plugin for SoliteWorldPlugin {
             .add_systems(PreStartup, initialize_registry)
             .add_systems(PreUpdate, route_world_input)
             .add_systems(
-                PostUpdate,
-                sync_world_surfaces.after(TransformSystems::Propagate),
+                PreUpdate,
+                publish_world_events
+                    .after(route_world_input)
+                    .after_weak(crate::bevy::forward_input),
             )
-            .add_systems(PostUpdate, update_world_ui.after(sync_world_surfaces));
+            .add_systems(
+                PostUpdate,
+                (sync_world_surfaces, update_world_ui, publish_world_events)
+                    .chain()
+                    .after(TransformSystems::Propagate),
+            );
         let render_app = app
             .get_sub_app_mut(RenderApp)
             .expect("SoliteWorldPlugin requires Bevy's RenderPlugin");
@@ -695,7 +712,9 @@ impl Plugin for SoliteWorldPlugin {
             .add_systems(ExtractSchedule, extract_world_ui)
             .add_systems(
                 Render,
-                copy_world_textures.after(RenderSystems::PrepareAssets),
+                copy_world_textures
+                    .after(RenderSystems::PrepareAssets)
+                    .before(RenderSystems::Render),
             );
     }
 }
@@ -712,6 +731,9 @@ fn create_target_image(images: &mut Assets<Image>, width: u32, height: u32) -> H
         None,
     );
     image.data = None;
+    let texture = &mut image.texture_descriptor;
+    texture.mip_level_count = texture.size.max_mips(texture.dimension);
+    image.sampler = ImageSampler::linear();
     image.copy_on_resize = false;
     image.asset_usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
     images.add(image)
@@ -968,10 +990,7 @@ fn sync_world_surfaces(world: &mut World) {
     world.insert_non_send(registry);
 }
 
-fn update_world_ui(
-    mut registry: NonSendMut<SoliteWorldRegistry>,
-    mut event_writer: MessageWriter<SoliteWorldEvent>,
-) {
+fn update_world_ui(mut registry: NonSendMut<SoliteWorldRegistry>) {
     let ui_ids: Vec<_> = registry.uis.keys().copied().collect();
     for ui_id in ui_ids {
         if let Some(ui) = registry.uis.get_mut(&ui_id) {
@@ -980,8 +999,14 @@ fn update_world_ui(
         }
         registry.collect_events(ui_id, None);
     }
+}
+
+fn publish_world_events(
+    mut registry: NonSendMut<SoliteWorldRegistry>,
+    mut events: MessageWriter<SoliteWorldEvent>,
+) {
     for event in registry.pending_events.drain(..) {
-        event_writer.write(event);
+        events.write(event);
     }
 }
 
@@ -1020,7 +1045,7 @@ fn copy_world_textures(
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut blits: Local<HashMap<wgpu::TextureFormat, BlitContext>>,
+    mut blits: Local<HashMap<wgpu::TextureFormat, (BlitContext, BlitContext)>>,
 ) {
     let mut completed = Vec::new();
     for (id, copy) in &copies.pending {
@@ -1030,24 +1055,30 @@ fn copy_world_textures(
         let Some(target) = images.get(copy.image) else {
             continue;
         };
+        let texture: &wgpu::Texture = &target.texture;
+        let device = device.wgpu_device();
         let format = target.texture_descriptor.format;
-        let blit = blits.entry(format).or_insert_with(|| {
-            BlitContext::for_color_space(
-                &device.wgpu_device().clone(),
-                format,
-                BlitColorSpace::Linear,
+        let (blit, mip_blit) = blits.entry(format).or_insert_with(|| {
+            (
+                BlitContext::for_color_space(device, format, BlitColorSpace::Linear),
+                BlitContext::for_mipmaps(device, format),
             )
         });
-        let mut encoder =
-            device
-                .wgpu_device()
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("solite world surface texture copy"),
-                });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("solite world surface texture copy"),
+        });
+        let mip_view = |level| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let mut output = mip_view(0);
         blit.encode_blit_to_view(
-            device.wgpu_device(),
+            device,
             &mut encoder,
-            &target.texture_view,
+            &output,
             copy.width,
             copy.height,
             &[BlitDraw {
@@ -1059,6 +1090,26 @@ fn copy_world_textures(
             }],
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
+        for level in 1..texture.mip_level_count() {
+            let input = output;
+            output = mip_view(level);
+            let size = texture.size().mip_level_size(level, texture.dimension());
+            mip_blit.encode_blit_to_view(
+                device,
+                &mut encoder,
+                &output,
+                size.width,
+                size.height,
+                &[BlitDraw {
+                    view: input,
+                    x: 0,
+                    y: 0,
+                    width: size.width,
+                    height: size.height,
+                }],
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            );
+        }
         queue.submit([encoder.finish()]);
         completed.push(*id);
     }
@@ -1205,12 +1256,18 @@ fn route_world_input(
                 }
                 .into(),
                 WindowEvent::WindowFocused(e) if e.window == window_id && !e.focused => {
+                    let _ = registry.clear_mouse_hover();
                     let pointers: Vec<_> = registry.pointers.keys().copied().collect();
                     for pointer in pointers {
                         if let Ok(Some(result)) = registry.cancel_pointer(pointer) {
                             outputs.write(result);
                         }
                     }
+                    continue;
+                }
+                WindowEvent::CursorLeft(e) if e.window == window_id => {
+                    cursor = None;
+                    let _ = registry.clear_mouse_hover();
                     continue;
                 }
                 _ => continue,
@@ -1604,6 +1661,16 @@ mod tests {
             let mouse_ray = Ray3d::new(Vec3::new(1.5, 0., 2.), Dir3::NEG_Z);
             let button = crate::MouseButton::Left;
             let (x, y) = (10., 10.);
+            cast_and_route(
+                &mut registry,
+                &mut cast,
+                mouse_ray,
+                PointerEvent::mouse(x, y, crate::MouseEvent::Move { x, y }),
+                Some(camera),
+                &cameras.cameras,
+            )
+            .unwrap();
+            assert_eq!(registry.cursor_icon(), Some(crate::CursorIcon::Pointer));
             for mouse in [
                 crate::MouseEvent::Down { x, y, button },
                 crate::MouseEvent::Up { x, y, button },
@@ -1632,6 +1699,19 @@ mod tests {
             .unwrap()
             .push(occluder, TypeId::of::<Mesh3d>());
         assert_eq!(pick(&mut world, &mut system).unwrap().0, occluder);
+        {
+            let (mut registry, mut cast, cameras) = input.get_mut(&mut world).unwrap();
+            cast_and_route(
+                &mut registry,
+                &mut cast,
+                Ray3d::new(Vec3::new(1.5, 0., 2.), Dir3::NEG_Z),
+                PointerEvent::mouse(10., 10., crate::MouseEvent::Move { x: 10., y: 10. }),
+                Some(camera),
+                &cameras.cameras,
+            )
+            .unwrap();
+            assert_eq!(registry.cursor_icon(), None);
+        }
         world.get_mut::<Camera>(camera).unwrap().is_active = false;
         assert!(pick(&mut world, &mut system).is_none());
     }
@@ -1709,14 +1789,9 @@ mod tests {
         sync_world_surfaces(&mut world);
         assert!(!world.resource::<Assets<Image>>().contains(image));
         let image = world.get::<SoliteWorldTexture>(second).unwrap().0.id();
-        assert_eq!(
-            world
-                .resource::<Assets<Image>>()
-                .get(image)
-                .unwrap()
-                .width(),
-            200
-        );
+        let resized = world.resource::<Assets<Image>>().get(image).unwrap();
+        assert_eq!(resized.width(), 200);
+        assert_eq!(resized.texture_descriptor.mip_level_count, 8);
         assert_eq!(
             world
                 .get_non_send::<SoliteWorldRegistry>()

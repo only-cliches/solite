@@ -147,7 +147,7 @@ impl ApplicationHandler<()> for App {
             return;
         }
 
-        let forwarded = self.bridge.handle(instance, &event);
+        let forwarded = self.bridge.handle_for_window(window, instance, &event);
         let showed_menu =
             clipboard::show_context_menu(window, &event, [([0., 0.], &mut *instance)]);
         if let Err(error) = self.bridge.sync_ime_window(window, instance) {
@@ -158,15 +158,13 @@ impl ApplicationHandler<()> for App {
         }
 
         match event {
-            WindowEvent::Resized(size) => {
-                gpu.0.config.width = size.width.max(1);
-                gpu.0.config.height = size.height.max(1);
-                gpu.0.surface.configure(&gpu.0.device, &gpu.0.config);
+            WindowEvent::Resized(_) => {
                 window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
+                let resizing = gpu.0.resize_for_frame(window);
                 let tick = instance.tick();
-                if tick.needs_paint {
+                if tick.needs_paint || resizing {
                     let view = instance.render().clone();
                     let redraw = present_to_surface(
                         &gpu.0.device,

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use solite::gpu::BlitContext;
+use solite::gpu::{BlitContext, WindowSurfaceResize};
 use wgpu;
 use winit::window::Window;
 
@@ -10,6 +10,27 @@ pub struct Gpu {
     pub surface: wgpu::Surface<'static>,
     pub config: wgpu::SurfaceConfiguration,
     pub blit: BlitContext,
+    resize: WindowSurfaceResize,
+}
+
+impl Gpu {
+    /// Prepare the drawable for the current window size. A resize in progress
+    /// still presents to the previous surface until the new size settles.
+    pub fn resize_for_frame(&mut self, window: &Window) -> bool {
+        let size = window.inner_size();
+        let requested = (size.width, size.height);
+        let current = (self.config.width, self.config.height);
+        if self.resize.should_resize(current, requested) {
+            (self.config.width, self.config.height) = requested;
+            self.surface.configure(&self.device, &self.config);
+            true
+        } else if size.width > 0 && size.height > 0 && current != requested {
+            window.request_redraw();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 pub async fn init_gpu(window: Arc<Window>, device_label: &str) -> Gpu {
@@ -81,5 +102,6 @@ pub async fn init_gpu(window: Arc<Window>, device_label: &str) -> Gpu {
         surface,
         config,
         blit,
+        resize: WindowSurfaceResize::default(),
     }
 }

@@ -8,13 +8,13 @@
 //! ```ignore
 //! use solite::winit::WinitBridge;
 //!
-//! struct App { instance: Instance, bridge: WinitBridge, /* ... */ }
+//! struct App { instance: Instance, bridge: WinitBridge, window: Window }
 //!
 //! impl ApplicationHandler for App {
 //!     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
-//!         let r = self.bridge.handle(&mut self.instance, &ev);
+//!         let r = self.bridge.handle_for_window(&self.window, &mut self.instance, &ev);
 //!         if r.close_requested { el.exit(); }
-//!         if r.needs_redraw { /* call window.request_redraw() */ }
+//!         if r.needs_redraw || r.jobs_pending { self.window.request_redraw(); }
 //!     }
 //! }
 //! ```
@@ -93,6 +93,9 @@ pub trait WinitEventTarget {
     fn text_input_state(&mut self) -> Result<Option<TextInputState>, InputError> {
         Ok(None)
     }
+    fn cursor_icon(&mut self) -> Result<Option<crate::CursorIcon>, InputError> {
+        Ok(None)
+    }
     fn cancel_pointers(&mut self) -> Result<InputResult, InputError>;
     /// Forward a single-finger touch event. The default implementation maps
     /// touch onto the mouse pipeline (Started→Down, Moved→Move, Ended
@@ -159,6 +162,9 @@ impl WinitEventTarget for Instance {
     fn text_input_state(&mut self) -> Result<Option<TextInputState>, InputError> {
         Instance::text_input_state(self)
     }
+    fn cursor_icon(&mut self) -> Result<Option<crate::CursorIcon>, InputError> {
+        Instance::cursor_icon(self)
+    }
     fn dispatch_touch(&mut self, event: TouchEvent) -> Result<InputResult, InputError> {
         Instance::dispatch_touch(self, event)
     }
@@ -196,6 +202,19 @@ impl<T> WinitEventTarget for Scene<T> {
     }
     fn text_input_state(&mut self) -> Result<Option<TextInputState>, InputError> {
         Scene::text_input_state(self)
+    }
+    fn cursor_icon(&mut self) -> Result<Option<crate::CursorIcon>, InputError> {
+        let Some(id) = self.hovered_surface() else {
+            return Ok(None);
+        };
+        match self
+            .surfaces_mut()
+            .iter_mut()
+            .find(|surface| surface.id == id)
+        {
+            Some(surface) => surface.instance.cursor_icon(),
+            None => Ok(None),
+        }
     }
     fn dispatch_touch(&mut self, event: TouchEvent) -> Result<InputResult, InputError> {
         self.dispatch_pointer(event.into())
@@ -524,6 +543,33 @@ impl WinitBridge {
         self.cursor
     }
 
+    /// Forward a window event and synchronize the native cursor or browser canvas cursor.
+    pub fn handle_for_window(
+        &mut self,
+        window: &Window,
+        target: &mut impl WinitEventTarget,
+        event: &WindowEvent,
+    ) -> WinitForward {
+        let result = self.handle(target, event);
+        match event {
+            WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } => {
+                self.sync_cursor(window, target);
+            }
+            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => {
+                window.set_cursor(crate::CursorIcon::Default);
+            }
+            _ => {}
+        }
+        result
+    }
+
+    /// Apply the target's current cursor to the window.
+    pub fn sync_cursor(&self, window: &Window, target: &mut impl WinitEventTarget) {
+        if let Ok(icon) = target.cursor_icon() {
+            window.set_cursor(icon.unwrap_or_default());
+        }
+    }
+
     /// Return the focused text control's purpose and native cursor rectangle.
     /// The rectangle is converted from Solite logical pixels to winit's
     /// physical window coordinates.
@@ -618,6 +664,10 @@ impl WinitBridge {
                     ..WinitForward::default()
                 }
             }
+            WindowEvent::Moved(_) => WinitForward {
+                needs_redraw: true,
+                ..WinitForward::default()
+            },
             WindowEvent::Resized(size) => {
                 // The instance lays out in logical pixels; convert before
                 // resizing. Hosts that also own a GPU surface still configure

@@ -40,6 +40,7 @@ bevy-world-demo = ["bevy-world", "jsx-compiler", "bevy/bevy_winit", "bevy/x11", 
 gamepad = ["dep:gilrs", "dep:web-sys", "dep:js-sys", "dep:wasm-bindgen"]
 
 [dependencies]
+cursor-icon = "1"
 blitz-dom = { version = "=0.3.0-alpha.6", path = "vendor/blitz/packages/blitz-dom", default-features = false, features = ["svg", "woff", "accessibility", "file_input", "custom-widget", "incremental"] }
 blitz-paint = { version = "=0.3.0-alpha.6", path = "vendor/blitz/packages/blitz-paint" }
 blitz-traits = { version = "=0.3.0-alpha.6", path = "vendor/blitz/packages/blitz-traits" }

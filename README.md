@@ -197,7 +197,7 @@ Linking and using the compiler at runtime added **6.13 MiB** over the precompile
 
 For Bevy, add `SolitePlugin` after `DefaultPlugins` and mark a 3D camera with `SoliteCamera`. The plugin composites after 3D post-processing and exposes HUD events as `SoliteEvent` messages. The overlay forwards mouse, wheel, touch, keyboard and IME events. Screen-reader forwarding is still pending for Bevy. Run `cargo run -p solite-bevy-demo` to try it. [Bevy overlay example](demos/bevy_overlay/src/main.rs)
 
-For interactive meshes, see [World-space UI](docs/WORLD.md). Run the dashboard and settings example with `cargo run --example world_dashboard --features bevy-world-demo`. Custom engines can use `solite::world` without enabling Bevy.
+For interactive meshes, see [World-space UI](docs/WORLD.md). Run the dashboard and settings example with `cargo run --release --example world_dashboard --features bevy-world-demo`. Custom engines can use `solite::world` without enabling Bevy.
 
 ### Mobile fullscreen and desktop driving demo
 

@@ -805,6 +805,16 @@ fn register_initial_stylesheets(
     // can override it. It is intentionally not tracked in the host-visible
     // stylesheet map.
     d.add_user_agent_stylesheet(crate::select::POPUP_UA_CSS);
+    d.add_user_agent_stylesheet(
+        r#"
+        :where(button, [role="button"], input:is([type="button" i], [type="submit" i], [type="reset" i], [type="image" i])) {
+            cursor: pointer;
+        }
+        :where(textarea, [role="textbox"], input:not([type="button" i], [type="submit" i], [type="reset" i], [type="image" i], [type="checkbox" i], [type="radio" i], [type="range" i], [type="color" i], [type="file" i], [type="hidden" i])) {
+            cursor: text;
+        }
+        "#,
+    );
     for (i, css) in sources.iter().enumerate() {
         d.add_user_agent_stylesheet(css);
         map.insert(StylesheetId(i as u64), css.clone());

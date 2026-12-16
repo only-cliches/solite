@@ -8,7 +8,7 @@ use web_time::Instant;
 use game::{CarState, InputState};
 use hud::Hud;
 use renderer::GameRenderer;
-use solite::gpu::{BlitContext, BlitDraw, GpuError, WindowGpu};
+use solite::gpu::{BlitContext, BlitDraw, GpuError, WindowGpu, WindowSurfaceResize};
 use solite::winit::WinitBridge;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
@@ -25,6 +25,7 @@ struct App {
     gpu_ready: EventLoopProxy<GpuReady>,
     window: Option<Arc<Window>>,
     gpu: Option<WindowGpu>,
+    surface_resize: WindowSurfaceResize,
     blit: Option<BlitContext>,
     renderer: Option<GameRenderer>,
     hud: Option<Hud>,
@@ -50,6 +51,7 @@ impl App {
             gpu_ready,
             window: None,
             gpu: None,
+            surface_resize: WindowSurfaceResize::default(),
             blit: None,
             renderer: None,
             hud: None,
@@ -83,13 +85,11 @@ impl App {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
         if let Some(hud) = &mut self.hud {
             hud.pause_painting();
-        }
-        if let Some(gpu) = &mut self.gpu {
-            gpu.resize(width, height);
-        }
-        if let Some(hud) = &mut self.hud {
             let (logical_width, logical_height) = self.bridge.to_logical_size(width, height);
             hud.resize(logical_width, logical_height, self.bridge.scale_factor());
             hud.resume_painting();
@@ -137,6 +137,17 @@ impl App {
             return;
         };
 
+        let configured = (gpu.config.width, gpu.config.height);
+        let size = window.as_ref().map_or(configured, |window| {
+            let size = window.inner_size();
+            (size.width, size.height)
+        });
+        if self.surface_resize.should_resize(configured, size) {
+            hud.pause_painting();
+            gpu.resize(size.0, size.1);
+            hud.resume_painting();
+        }
+
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
@@ -178,7 +189,11 @@ impl App {
         if refresh_hud || cfg!(not(target_arch = "wasm32")) {
             self.hud_draw_cache = Some(hud.draw());
         }
-        let hud_draw = self.hud_draw_cache.as_ref().unwrap();
+        let hud_draw = BlitDraw {
+            width: gpu.config.width,
+            height: gpu.config.height,
+            ..self.hud_draw_cache.as_ref().unwrap().clone()
+        };
         let cpu_pre = work_start.elapsed();
 
         let frame = match gpu.surface.get_current_texture() {
@@ -219,8 +234,8 @@ impl App {
             &gpu.context.queue,
             &mut encoder,
             &view,
-            gpu.config.width,
-            gpu.config.height,
+            size.0.max(1),
+            size.1.max(1),
             self.car,
         );
         blit.encode_blit_to_view(
@@ -229,7 +244,7 @@ impl App {
             &view,
             gpu.config.width,
             gpu.config.height,
-            std::slice::from_ref(hud_draw),
+            std::slice::from_ref(&hud_draw),
             wgpu::LoadOp::Load,
         );
 
@@ -376,8 +391,8 @@ impl ApplicationHandler<GpuReady> for App {
             _ => {}
         }
 
-        if let Some(hud) = &mut self.hud {
-            let response = self.bridge.handle(hud, &event);
+        if let (Some(hud), Some(window)) = (&mut self.hud, &self.window) {
+            let response = self.bridge.handle_for_window(window, hud, &event);
             if response.needs_redraw || response.jobs_pending {
                 self.request_redraw();
             }

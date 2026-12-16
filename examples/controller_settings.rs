@@ -184,14 +184,18 @@ impl ApplicationHandler for App {
                 let now = Instant::now();
                 let dt = now.duration_since(self.last_frame).as_secs_f32();
                 self.last_frame = now;
-                if let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_ref()) {
+                if let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_mut()) {
                     if let Some(gamepad) = self.gamepad.as_mut() {
                         for action in gamepad.poll(dt) {
                             let _ = instance.dispatch_navigation(action);
                         }
                     }
+                    let resizing = self
+                        .window
+                        .as_ref()
+                        .is_some_and(|window| gpu.resize_for_frame(window));
                     let tick = instance.tick();
-                    if tick.needs_paint {
+                    if tick.needs_paint || resizing {
                         let view = instance.render().clone();
                         if present_to_surface(
                             &gpu.device,
@@ -224,20 +228,18 @@ impl ApplicationHandler for App {
                     self.bridge.set_scale_factor(window.scale_factor());
                 }
                 let (width, height) = self.bridge.to_logical_size(size.width, size.height);
-                if let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_mut()) {
-                    gpu.config.width = size.width.max(1);
-                    gpu.config.height = size.height.max(1);
-                    gpu.surface.configure(&gpu.device, &gpu.config);
+                if let Some(instance) = self.instance.as_mut() {
                     instance.resize_with_scale_factor(width, height, self.bridge.scale_factor());
                 }
             }
             other => {
-                if let Some(instance) = self.instance.as_mut() {
-                    let forward: WinitForward = self.bridge.handle(instance, &other);
+                if let (Some(instance), Some(window)) =
+                    (self.instance.as_mut(), self.window.as_ref())
+                {
+                    let forward: WinitForward =
+                        self.bridge.handle_for_window(window, instance, &other);
                     if forward.needs_redraw || forward.jobs_pending {
-                        if let Some(window) = &self.window {
-                            window.request_redraw();
-                        }
+                        window.request_redraw();
                     }
                 }
             }

@@ -515,6 +515,11 @@ impl Instance {
         self.input_call(move |core| core.dispatch_mouse(x, y, event))
     }
 
+    /// The system cursor for the currently hovered element.
+    pub fn cursor_icon(&mut self) -> Result<Option<crate::CursorIcon>, InputError> {
+        self.input_call(InstanceCore::cursor_icon)
+    }
+
     pub fn dispatch_wheel(
         &mut self,
         x: f32,

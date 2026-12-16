@@ -173,13 +173,17 @@ impl ApplicationHandler<()> for App {
             WindowEvent::CloseRequested => event_loop.exit(),
 
             WindowEvent::RedrawRequested => {
-                let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_ref())
+                let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_mut())
                 else {
                     return;
                 };
 
+                let resizing = self
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| gpu.resize_for_frame(window));
                 let tick = instance.tick();
-                if tick.needs_paint {
+                if tick.needs_paint || resizing {
                     let view = instance.render().clone();
                     if let Some(path) = self.capture_path.take().filter(|_| !self.capture_done) {
                         match capture_texture_to_png(
@@ -236,10 +240,7 @@ impl ApplicationHandler<()> for App {
                 let (logical_width, logical_height) =
                     self.bridge.to_logical_size(size.width, size.height);
 
-                if let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_mut()) {
-                    gpu.config.width = size.width.max(1);
-                    gpu.config.height = size.height.max(1);
-                    gpu.surface.configure(&gpu.device, &gpu.config);
+                if let Some(instance) = self.instance.as_mut() {
                     instance.resize_with_scale_factor(
                         logical_width,
                         logical_height,
@@ -264,6 +265,17 @@ impl ApplicationHandler<()> for App {
                             y: self.last_mouse.1,
                         },
                     );
+                    if let Some(window) = &self.window {
+                        self.bridge.sync_cursor(window, instance);
+                    }
+                }
+            }
+
+            WindowEvent::CursorLeft { .. } => {
+                if let (Some(instance), Some(window)) =
+                    (self.instance.as_mut(), self.window.as_ref())
+                {
+                    let _ = self.bridge.handle_for_window(window, instance, &event);
                 }
             }
 

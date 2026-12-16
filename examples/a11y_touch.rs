@@ -201,10 +201,13 @@ impl ApplicationHandler<UserEvent> for App {
             }
 
             WindowEvent::RedrawRequested => {
-                let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_ref())
+                let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_mut())
                 else {
                     return;
                 };
+                if let Some(window) = &self.window {
+                    gpu.resize_for_frame(window);
+                }
                 let tick = instance.tick();
                 let view = instance.render().clone();
 
@@ -261,10 +264,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.bridge.set_scale_factor(window.scale_factor());
                 }
                 let (logical_w, logical_h) = self.bridge.to_logical_size(size.width, size.height);
-                if let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_mut()) {
-                    gpu.config.width = size.width.max(1);
-                    gpu.config.height = size.height.max(1);
-                    gpu.surface.configure(&gpu.device, &gpu.config);
+                if let Some(instance) = self.instance.as_mut() {
                     instance.resize_with_scale_factor(
                         logical_w,
                         logical_h,
@@ -278,10 +278,11 @@ impl ApplicationHandler<UserEvent> for App {
             // the logical space the instance uses (the bridge does the
             // physical→logical conversion via its scale factor).
             other => {
-                let Some(instance) = self.instance.as_mut() else {
+                let (Some(instance), Some(window)) = (self.instance.as_mut(), self.window.as_ref())
+                else {
                     return;
                 };
-                let r = self.bridge.handle(instance, &other);
+                let r = self.bridge.handle_for_window(window, instance, &other);
                 if r.close_requested {
                     event_loop.exit();
                     return;

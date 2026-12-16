@@ -39,6 +39,7 @@ pub mod world;
 // The JSX/TS compiler and AOT bundler live in the lightweight `solite-build`
 // crate (so it can be a build-dependency without pulling in the renderer). Their
 // public API is re-exported here, unchanged, for application code.
+pub use cursor_icon::CursorIcon;
 pub use events::*;
 pub use fonts::FontFormat;
 #[cfg(not(target_arch = "wasm32"))]

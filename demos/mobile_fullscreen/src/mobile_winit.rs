@@ -2,6 +2,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+#[cfg(target_os = "macos")]
+use solite::gpu::WindowSurfaceResize;
 use solite::gpu::{BlitContext, BlitDraw};
 use solite::{Instance, InstanceConfig};
 use winit::application::ApplicationHandler;
@@ -42,6 +44,8 @@ pub(crate) fn run(event_loop: EventLoop<()>) {
 struct MobileApp {
     window: Option<Arc<Window>>,
     gpu: Option<Gpu>,
+    #[cfg(target_os = "macos")]
+    surface_resize: WindowSurfaceResize,
     instance: Option<Instance>,
     bridge: solite::winit::WinitBridge,
     demo: Option<MobileDemoState>,
@@ -204,6 +208,25 @@ impl MobileApp {
     }
 
     fn redraw(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let (Some(window), Some(gpu)) = (&self.window, &self.gpu) {
+            let size = window.inner_size();
+            if self.surface_resize.should_resize(
+                (gpu.config.width, gpu.config.height),
+                (size.width, size.height),
+            ) {
+                self.resize_surface(size.width, size.height);
+            } else if size.width > 0
+                && size.height > 0
+                && let Some(demo) = &mut self.demo
+            {
+                demo.viewport_mut().set_physical_surface(
+                    size.width,
+                    size.height,
+                    window.scale_factor(),
+                );
+            }
+        }
         let input = self.held_input();
         let (Some(instance), Some(gpu), Some(demo)) = (
             self.instance.as_mut(),
@@ -277,12 +300,16 @@ impl ApplicationHandler for MobileApp {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
-                self.resize_surface(size.width, size.height);
+                if !cfg!(target_os = "macos") {
+                    self.resize_surface(size.width, size.height);
+                }
                 self.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.bridge.set_scale_factor(scale_factor);
-                if let Some(window) = &self.window {
+                if !cfg!(target_os = "macos")
+                    && let Some(window) = &self.window
+                {
                     let size = window.inner_size();
                     self.resize_surface(size.width, size.height);
                 }
@@ -296,8 +323,12 @@ impl ApplicationHandler for MobileApp {
                     event_loop.exit();
                     return;
                 }
-                if let Some(instance) = self.instance.as_mut() {
-                    let forwarded = self.bridge.handle(instance, &bridge_event);
+                if let (Some(instance), Some(window)) =
+                    (self.instance.as_mut(), self.window.as_ref())
+                {
+                    let forwarded = self
+                        .bridge
+                        .handle_for_window(window, instance, &bridge_event);
                     if !forwarded.consumed && self.update_keyboard(&event) {
                         self.request_redraw();
                     }
@@ -310,8 +341,12 @@ impl ApplicationHandler for MobileApp {
             }
             WindowEvent::Focused(false) => {
                 self.clear_controls();
-                if let Some(instance) = self.instance.as_mut() {
-                    let forwarded = self.bridge.handle(instance, &bridge_event);
+                if let (Some(instance), Some(window)) =
+                    (self.instance.as_mut(), self.window.as_ref())
+                {
+                    let forwarded = self
+                        .bridge
+                        .handle_for_window(window, instance, &bridge_event);
                     if forwarded.needs_redraw || forwarded.jobs_pending {
                         self.request_redraw();
                     }
@@ -320,8 +355,12 @@ impl ApplicationHandler for MobileApp {
             }
             WindowEvent::RedrawRequested => self.redraw(),
             _ => {
-                if let Some(instance) = self.instance.as_mut() {
-                    let forwarded = self.bridge.handle(instance, &bridge_event);
+                if let (Some(instance), Some(window)) =
+                    (self.instance.as_mut(), self.window.as_ref())
+                {
+                    let forwarded = self
+                        .bridge
+                        .handle_for_window(window, instance, &bridge_event);
                     if forwarded.close_requested {
                         event_loop.exit();
                     }

@@ -562,6 +562,26 @@ impl super::InstanceCore {
         changed || tracker_changed
     }
 
+    /// The system cursor for the currently hovered element.
+    pub fn cursor_icon(&mut self) -> Result<Option<crate::CursorIcon>, InputError> {
+        if self.doc.borrow().get_hover_node_id().is_none() {
+            return Ok(None);
+        }
+        if self.needs_paint {
+            self.resolve_layout();
+        }
+        let doc = self.doc.borrow();
+        let Some(node) = doc.get_hover_node_id().and_then(|id| doc.get_node(id)) else {
+            return Ok(None);
+        };
+        if node.primary_styles().is_some_and(|style| {
+            style.clone_cursor().keyword == style::values::computed::ui::CursorKind::None
+        }) {
+            return Ok(None);
+        }
+        Ok(doc.get_cursor())
+    }
+
     // ── Mouse input ──────────────────────────────────────────────────────────
 
     fn mouse_default(

@@ -118,12 +118,16 @@ impl ApplicationHandler<()> for AppState {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
-                let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_ref())
+                let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_mut())
                 else {
                     return;
                 };
+                let resizing = self
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| gpu.resize_for_frame(window));
                 let tick = instance.tick();
-                if tick.needs_paint {
+                if tick.needs_paint || resizing {
                     let view = instance.render().clone();
                     let capture_path = self.capture_path.take();
                     if let Some(path) = capture_path {
@@ -173,10 +177,7 @@ impl ApplicationHandler<()> for AppState {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let (Some(instance), Some(gpu)) = (self.instance.as_mut(), self.gpu.as_mut()) {
-                    gpu.config.width = size.width.max(1);
-                    gpu.config.height = size.height.max(1);
-                    gpu.surface.configure(&gpu.device, &gpu.config);
+                if let Some(instance) = self.instance.as_mut() {
                     let scale_factor = self
                         .window
                         .as_ref()

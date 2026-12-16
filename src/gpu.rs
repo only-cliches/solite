@@ -25,6 +25,44 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+/// Keeps the current swapchain usable while macOS sends live resize events.
+#[derive(Default)]
+pub struct WindowSurfaceResize {
+    #[cfg(target_os = "macos")]
+    pending: Option<((u32, u32), web_time::Instant)>,
+}
+
+impl WindowSurfaceResize {
+    /// Return whether to configure the requested size now. Hosts can keep
+    /// presenting to the current surface and retry on their next redraw.
+    pub fn should_resize(&mut self, current: (u32, u32), requested: (u32, u32)) -> bool {
+        if current == requested || requested.0 == 0 || requested.1 == 0 {
+            #[cfg(target_os = "macos")]
+            {
+                self.pending = None;
+            }
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Reconfiguring the Metal surface on each resize invalidates
+            // drawables that Core Animation has not displayed yet.
+            let now = web_time::Instant::now();
+            match self.pending {
+                Some((size, since)) if size == requested => {
+                    now.duration_since(since) >= web_time::Duration::from_millis(100)
+                }
+                _ => {
+                    self.pending = Some((requested, now));
+                    false
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        true
+    }
+}
+
 const BLIT_SHADER: &str = r#"
 override COLOR_SPACE: u32 = 0u;
 @group(0) @binding(0) var tex: texture_2d<f32>;
@@ -230,7 +268,7 @@ pub struct BlitDraw {
 impl BlitContext {
     /// Build the shared pipeline for a framebuffer texture format.
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        Self::create(device, format, 0)
+        Self::create(device, format, 0, Some(wgpu::BlendState::ALPHA_BLENDING))
     }
 
     #[cfg(feature = "bevy")]
@@ -244,10 +282,22 @@ impl BlitContext {
             BlitColorSpace::Linear => 1,
             BlitColorSpace::Oklab => 2,
         };
-        Self::create(device, format, mode)
+        Self::create(device, format, mode, Some(wgpu::BlendState::ALPHA_BLENDING))
     }
 
-    fn create(device: &wgpu::Device, format: wgpu::TextureFormat, color_space: u32) -> Self {
+    #[cfg(feature = "bevy-world")]
+    pub(crate) fn for_mipmaps(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        // The sRGB views handle color conversion. Each mip stores the filtered
+        // texels directly so their alpha does not darken the next level.
+        Self::create(device, format, 0, None)
+    }
+
+    fn create(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        color_space: u32,
+        blend: Option<wgpu::BlendState>,
+    ) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("solite blit bgl"),
             entries: &[
@@ -301,7 +351,7 @@ impl BlitContext {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions {
@@ -540,6 +590,23 @@ fn surface_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn surface_resize_waits_until_the_latest_size_settles() {
+        let mut resize = WindowSurfaceResize::default();
+        let original = (800, 600);
+        let intermediate = (900, 650);
+        let final_size = (1000, 700);
+        assert!(!resize.should_resize(original, intermediate));
+        let earlier = web_time::Instant::now() - web_time::Duration::from_millis(110);
+        resize.pending = Some((intermediate, earlier));
+        assert!(!resize.should_resize(original, final_size));
+        resize.pending = Some((final_size, earlier));
+        assert!(resize.should_resize(original, final_size));
+        assert!(!resize.should_resize(final_size, final_size));
+        assert!(resize.pending.is_none());
+    }
 
     #[test]
     fn clipped_blit_preserves_texture_scale() {
