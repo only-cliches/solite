@@ -5,6 +5,11 @@ history before this changelog was introduced; the repository has no release tags
 
 ## Unreleased
 
+### Fixed
+
+- Use a WebAssembly-capable archiver when building the browser driving demo so
+  QuickJS links on macOS.
+
 ### Changed
 
 - Keep IME forwarding optional for custom winit targets and forward text input
@@ -16,6 +21,8 @@ history before this changelog was introduced; the repository has no release tags
   Use `onPointerDown` for immediate actions. See the [migration guide](MIGRATION.md).
 
 ### Added
+
+- Host the [browser driving demo](https://only-cliches.github.io/solite/) on GitHub Pages and rebuild it when changes land on `main`.
 
 - Route rays and mesh UV hits into world-space UI with per-surface scaling,
   texture sharing and pointer capture. The optional `bevy-world` feature adds

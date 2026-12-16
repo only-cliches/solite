@@ -20,10 +20,15 @@ cargo run -p solite-drive-game --release
 
 ## Run in a browser
 
-Use a WebGPU-capable browser and a Clang installation with WebAssembly support for QuickJS. Install the Rust target and the wasm-bindgen CLI version matching the workspace lockfile.
+[Play the driving demo on GitHub Pages](https://only-cliches.github.io/solite/) in a WebGPU-capable browser. GitHub Actions rebuilds the demo when changes land on `main`.
+
+### Build locally
+
+Use a WebGPU-capable browser and a Clang installation with WebAssembly support. QuickJS also needs `llvm-ar` to archive its WebAssembly object files. The build script finds it on `PATH` or in the active Rust toolchain’s `llvm-tools-preview` component. Install the Rust target and the wasm-bindgen CLI version matching the workspace lockfile.
 
 ```sh
 rustup target add wasm32-unknown-unknown
+rustup component add llvm-tools-preview
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 ```
 
@@ -34,7 +39,7 @@ Build and serve the demo from the repository root.
 python3 -m http.server 8000 --bind 127.0.0.1 --directory target/drive-web
 ```
 
-Open [localhost:8000](http://localhost:8000/). For deployment, serve the generated directory over HTTPS with `.wasm` files served as `application/wasm`. The game creates one WebGPU canvas. Solite paints into a separate GPU texture, and the game blends it over the scene. Rebuild after changing TSX or CSS.
+Open [127.0.0.1:8000](http://127.0.0.1:8000/). For deployment, serve the generated directory over HTTPS with `.wasm` files served as `application/wasm`. The game creates one WebGPU canvas. Solite paints into a separate GPU texture, and the game blends it over the scene. Rebuild after changing TSX or CSS.
 
 ## Controls
 

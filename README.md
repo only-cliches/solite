@@ -24,7 +24,7 @@ Drive with the arrow keys. The speedometer reads from the Rust simulation, and d
 
 ### WebAssembly with WebGPU
 
-[Run the driving demo in a browser](demos/drive_game#run-in-a-browser) to see the same Rust simulation, shaders, and TSX HUD share one canvas.
+[Play the driving demo on GitHub Pages](https://only-cliches.github.io/solite/) to see the same Rust simulation, shaders, and TSX HUD share one canvas. You can also [build and serve it locally](demos/drive_game#build-locally).
 
 For your own game, target `wasm32-unknown-unknown` and use the build script and `Instance::new_from_virtual_files` from the quickstart below. Initialize your WebGPU device asynchronously. Solite runs QuickJS, Blitz, and Vello inside the Wasm application. The browser DOM plays no part in UI layout, input hit testing, or rendering.
 
