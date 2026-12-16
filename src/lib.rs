@@ -24,7 +24,9 @@ mod state;
 mod synced;
 mod text;
 mod touch;
-pub use text::{Clipboard, TextInputEvent, TextInputPurpose, TextInputState};
+pub use text::{
+    Clipboard, TextContextMenu, TextEditAction, TextInputEvent, TextInputPurpose, TextInputState,
+};
 #[cfg(not(target_os = "ios"))]
 mod vello_scene;
 mod viewport;

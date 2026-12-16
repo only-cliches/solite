@@ -451,7 +451,10 @@ fn forward_input(
     };
     let rect = bounds(ui.rect, &window);
     sync_ime_window(&mut ui, &mut window, rect);
-    for event in input.read() {
+    let events = input.read();
+    #[cfg(feature = "bevy-world")]
+    let events = bevy_world::coalesce_cursor_moves(events, world_registry.is_some());
+    for event in events {
         match event {
             WindowEvent::CursorMoved(e) if e.window == window_id => {
                 ui.cursor = (e.position.x - rect.x as f32, e.position.y - rect.y as f32);
@@ -754,7 +757,7 @@ fn forward_input(
                         Key::Character(value) => e
                             .text
                             .as_ref()
-                            .filter(|s| !s.is_empty())
+                            .filter(|s| !shortcut && !s.is_empty())
                             .unwrap_or(value)
                             .to_string(),
                         Key::Unidentified(_) => "Unidentified".to_owned(),

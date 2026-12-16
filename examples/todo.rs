@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
+#[path = "common/clipboard.rs"]
+mod clipboard;
+
 #[path = "common/gpu.rs"]
 mod gpu;
 
-use blitz_traits::shell::{ClipboardError, ShellProvider};
 #[cfg(feature = "jsx-compiler")]
 use solite::compile_component_source;
 use solite::{
@@ -19,22 +21,6 @@ use winit::window::{Window, WindowId};
 const TODO_JSX: &str = include_str!("todo_app.jsx");
 
 const TODO_CSS: &str = include_str!("todo_app.css");
-
-struct SystemClipboard;
-
-impl ShellProvider for SystemClipboard {
-    fn get_clipboard_text(&self) -> Result<String, ClipboardError> {
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.get_text())
-            .map_err(|_| ClipboardError)
-    }
-
-    fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.set_text(text))
-            .map_err(|_| ClipboardError)
-    }
-}
 
 type Gpu = gpu::Gpu;
 
@@ -88,7 +74,7 @@ impl ApplicationHandler<()> for App {
             &todo_js,
         )
         .expect("create instance");
-        instance.set_shell_provider(Arc::new(SystemClipboard));
+        clipboard::install(&mut instance);
         let _ = instance.tick();
 
         let proxy = self.redraw_proxy.clone();
@@ -183,8 +169,15 @@ impl ApplicationHandler<()> for App {
                         event_loop.exit();
                         return;
                     }
-                    if r.needs_redraw || r.jobs_pending {
-                        if let Some(window) = &self.window {
+                    if let Some(window) = &self.window {
+                        let showed_menu = clipboard::show_context_menu(
+                            window,
+                            &event,
+                            scene.surfaces_mut().iter_mut().map(|surface| {
+                                ([surface.rect.x, surface.rect.y], &mut surface.instance)
+                            }),
+                        );
+                        if r.needs_redraw || r.jobs_pending || showed_menu {
                             window.request_redraw();
                         }
                     }

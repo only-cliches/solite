@@ -216,6 +216,9 @@ impl super::InstanceCore {
             focused_node_id: None,
             focus: Default::default(),
             clipboard: None,
+            editor_menu: None,
+            host_text_context_menu: false,
+            text_context_menu_request: None,
             editor_gesture: Default::default(),
             needs_paint: true, // first frame always paints
             animation_origin: web_time::Instant::now(),
@@ -399,6 +402,9 @@ impl super::InstanceCore {
             focused_node_id: None,
             focus: Default::default(),
             clipboard: None,
+            editor_menu: None,
+            host_text_context_menu: false,
+            text_context_menu_request: None,
             editor_gesture: Default::default(),
             needs_paint: true, // first frame always paints
             animation_origin: web_time::Instant::now(),
@@ -596,6 +602,9 @@ impl super::InstanceCore {
             focused_node_id: None,
             focus: Default::default(),
             clipboard: None,
+            editor_menu: None,
+            host_text_context_menu: false,
+            text_context_menu_request: None,
             editor_gesture: Default::default(),
             needs_paint: true, // first frame always paints
             animation_origin: web_time::Instant::now(),
@@ -644,8 +653,8 @@ impl super::InstanceCore {
     /// Set the document shell provider after construction.
     ///
     /// This is used by hosts that need clipboard / redraw hooks or other
-    /// shell integration. The provider is delegated to the underlying
-    /// `blitz-dom` document instance.
+    /// shell integration. Solite's editors use the provider's clipboard unless
+    /// an explicit clipboard service is installed with `set_clipboard`.
     pub fn set_shell_provider(&self, shell_provider: Arc<dyn ShellProvider>) {
         self.doc.borrow_mut().set_shell_provider(shell_provider);
     }

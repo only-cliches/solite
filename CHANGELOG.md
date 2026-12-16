@@ -7,10 +7,27 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Fixed
 
+- Restore shell clipboard support for text editors and connect the editor demo
+  to the system clipboard. Add Cut, Copy, Paste, and Select All to native
+  right-click menus in the macOS and Windows editor demos.
+- Make WASD move a visible drone in the world dashboard and reduce picking work
+  by coalescing consecutive mouse moves before raycasting.
+- Detect live-reload changes when the source directory is reached through a
+  symlink or a relative path.
+- Open the native macOS text-editing menu at the right-click position.
+
+## 0.4.0 Dec 15, 2026
+
+### Fixed
+
 - Use a WebAssembly-capable archiver when building the browser driving demo so
   QuickJS links on macOS.
 
 ### Changed
+
+- Link to the browser driving game at the top of the [README](README.md).
+
+- Summarize Solite’s features above the driving demo in the [README](README.md#features).
 
 - Keep IME forwarding optional for custom winit targets and forward text input
   through the driving HUD.

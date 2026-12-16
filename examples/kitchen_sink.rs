@@ -2,10 +2,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[path = "common/clipboard.rs"]
+mod clipboard;
+
 #[path = "common/gpu.rs"]
 mod gpu;
 
-use blitz_traits::shell::{ClipboardError, ShellProvider};
 use serde_json::json;
 use solite::winit::{WinitBridge, WinitPollScheduler};
 use solite::{
@@ -48,22 +50,6 @@ struct App {
     bridge: WinitBridge,
     capture_path: Option<PathBuf>,
     capture_done: bool,
-}
-
-struct SystemClipboard;
-
-impl ShellProvider for SystemClipboard {
-    fn get_clipboard_text(&self) -> Result<String, ClipboardError> {
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.get_text())
-            .map_err(|_| ClipboardError)
-    }
-
-    fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.set_text(text))
-            .map_err(|_| ClipboardError)
-    }
 }
 
 type Gpu = gpu::Gpu;
@@ -454,10 +440,17 @@ impl ApplicationHandler<()> for App {
                     event_loop.exit();
                     return;
                 }
-                if (r.needs_redraw || r.jobs_pending)
-                    && let Some(window) = &self.window
-                {
-                    window.request_redraw();
+                if let Some(window) = &self.window {
+                    let showed_menu = clipboard::show_context_menu(
+                        window,
+                        &other,
+                        self.scene.surfaces_mut().iter_mut().map(|surface| {
+                            ([surface.rect.x, surface.rect.y], &mut surface.instance)
+                        }),
+                    );
+                    if r.needs_redraw || r.jobs_pending || showed_menu {
+                        window.request_redraw();
+                    }
                 }
             }
         }
@@ -573,7 +566,7 @@ fn mount_targets(
             })
             .map_err(|err| io::Error::other(err.to_string()))?;
         let stylesheet_id = instance.add_stylesheet(&stylesheet);
-        instance.set_shell_provider(Arc::new(SystemClipboard));
+        clipboard::install(&mut instance);
 
         scene.add_surface(
             instance,

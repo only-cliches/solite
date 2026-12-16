@@ -13,10 +13,11 @@ cargo run -p solite --example world_dashboard --features bevy-world-demo
 
 Drag a gauge across the gap to the settings panel. The original gauge keeps
 the drag. Click **Engage boost** for 25 points or the orange cube for 10.
-The cube blocks the controls behind it. Change the movement step, invert the
-vertical axis and try WASD. The HUD and both panels are rendered by Solite.
+The cube blocks the controls behind it. Hold WASD to move the teal drone and
+watch the position readouts update. The settings panel controls movement speed
+and vertical direction. The HUD and both panels are rendered by Solite.
 
-The [example](examples/world_dashboard.rs) uses Bevy 0.20. For a game that
+The [example](../examples/world_dashboard.rs) uses Bevy 0.20. For a game that
 already configures Bevy, enable just `bevy-world` for mesh materials and
 picking. The demo feature additionally enables windowing, logging and the TSX
 compiler. Screen overlays alone need only `bevy`.

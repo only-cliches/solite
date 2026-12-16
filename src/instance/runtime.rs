@@ -9,6 +9,8 @@ use super::StylesheetId;
 use crate::events::*;
 mod editor;
 pub(super) use editor::EditorGesture;
+mod editor_menu;
+pub(super) use editor_menu::EditorMenu;
 mod navigation;
 mod pointer;
 use crate::img::ImgEvent;
@@ -99,6 +101,7 @@ impl super::InstanceCore {
         }
 
         self.prune_detached_pointers();
+        self.prune_editor_menu();
         let needs_paint = result.needs_paint || self.needs_paint;
         if result.needs_paint {
             self.needs_paint = true;
@@ -329,6 +332,7 @@ impl super::InstanceCore {
         if environment == self.viewport {
             return;
         }
+        self.close_editor_menu();
 
         let physical_size = environment.physical_size();
         let texture_size = (self.texture.width(), self.texture.height());
@@ -971,6 +975,11 @@ impl super::InstanceCore {
         delta_y: f32,
     ) -> Result<InputResult, InputError> {
         let mut result = self.prepare_input();
+        if self.close_editor_menu() {
+            result.needs_paint = true;
+            result.consumed = true;
+            return Ok(result);
+        }
         if self.pointers.modal.is_some() && self.pointer_hit(x, y).is_none() {
             result.consumed = true;
             return Ok(result);
@@ -1196,6 +1205,10 @@ impl super::InstanceCore {
         if name == "keydown" {
             self.set_keyboard_mode(true);
             result.needs_paint |= self.needs_paint;
+            if let Some(menu_input) = self.editor_menu_key(&event) {
+                return Ok(result.merge(menu_input));
+            }
+            result.needs_paint |= self.needs_paint;
         }
         let focused = self.focused_node_id;
         let handled = focused.is_some_and(|id| {
@@ -1253,6 +1266,7 @@ impl super::InstanceCore {
             return TickResult::default();
         }
 
+        self.close_editor_menu();
         self.needs_paint = true;
         let mut result = TickResult {
             needs_paint: true,
@@ -1409,12 +1423,8 @@ impl super::InstanceCore {
                 let (edited, emits_input_event) = if self.visual_key(focused_id, &event) {
                     (true, false)
                 } else {
-                    apply_input_key(
-                        &self.js.inputs,
-                        focused_id,
-                        &event,
-                        self.clipboard.as_deref(),
-                    )
+                    self.apply_editor_shortcut(focused_id, &event)
+                        .unwrap_or_else(|| apply_input_key(&self.js.inputs, focused_id, &event))
                 };
                 (edited, emits_input_event, None)
             }
@@ -2553,7 +2563,6 @@ fn apply_input_key(
     inputs: &crate::input::InputRegistry,
     input_id: usize,
     event: &KeyboardEvent,
-    clipboard: Option<&dyn crate::Clipboard>,
 ) -> (bool, bool) {
     let mut map = inputs.borrow_mut();
     let Some(state) = map.get_mut(&input_id) else {
@@ -2665,21 +2674,8 @@ fn apply_input_key(
         state.end_typing();
     }
     let edited = match key {
-        "a" | "A" if shortcut => return (state.select_all(), false),
         "z" | "Z" if shortcut => state.undo(with_shift),
         "y" | "Y" if shortcut => state.undo(true),
-        "x" | "X" | "c" | "C" if shortcut => {
-            let Some(clipboard) = clipboard.filter(|_| !state.is_password()) else {
-                return (false, false);
-            };
-            if let Some(text) = state.selected_text() {
-                clipboard.write_text(&text);
-            }
-            key.eq_ignore_ascii_case("x") && state.edit(false, |s| s.delete_selection())
-        }
-        "v" | "V" if shortcut => clipboard
-            .and_then(|c| c.read_text())
-            .is_some_and(|text| state.replace_text(&text, false)),
         "ArrowLeft" if shortcut => return (state.move_word_left_extending(with_shift), false),
         "ArrowRight" if shortcut => return (state.move_word_right_extending(with_shift), false),
         "Backspace" if shortcut => state.edit(false, |s| s.delete_word_left()),

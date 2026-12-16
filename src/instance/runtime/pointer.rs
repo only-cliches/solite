@@ -99,6 +99,11 @@ impl InstanceCore {
         if !(0.0..self.width as f32).contains(&x) || !(0.0..self.height as f32).contains(&y) {
             return None;
         }
+        if let Some(menu) = &self.editor_menu
+            && menu.contains(x, y)
+        {
+            return Some(menu.owner);
+        }
         let hit = self.hit_node_id(x, y)?;
         if self
             .pointers
@@ -144,10 +149,14 @@ impl InstanceCore {
     }
 
     pub fn has_pointer_capture(&self, id: PointerId) -> bool {
-        self.pointers
-            .contacts
-            .get(&id)
-            .is_some_and(|p| p.captured())
+        self.editor_menu
+            .as_ref()
+            .is_some_and(|menu| menu.pressed_by(id))
+            || self
+                .pointers
+                .contacts
+                .get(&id)
+                .is_some_and(|p| p.captured())
     }
 
     fn emit_pointer(
@@ -276,6 +285,7 @@ impl InstanceCore {
 
     pub fn cancel_pointers(&mut self) -> Result<InputResult, InputError> {
         let mut result = InputResult::default();
+        result.needs_paint |= self.close_editor_menu();
         for (_, state) in std::mem::take(&mut self.pointers.contacts) {
             result = result.merge(self.cancel_contact(state));
         }
@@ -308,6 +318,10 @@ impl InstanceCore {
     pub fn dispatch_pointer(&mut self, mut event: PointerEvent) -> Result<InputResult, InputError> {
         use PointerPhase::*;
         let mut result = self.prepare_input();
+        if let Some(menu_input) = self.editor_menu_pointer(event) {
+            return Ok(result.merge(menu_input));
+        }
+        result.needs_paint |= self.needs_paint;
         let mut state = self.pointers.contacts.remove(&event.id).unwrap_or_default();
         if event.id == PointerEvent::MOUSE_ID
             && event.phase == Move
@@ -458,11 +472,16 @@ impl InstanceCore {
                     && self.is_element_valid(*id)
             }) {
                 let reply = self.emit_pointer(hit.unwrap_or(id), name, event, None, &mut result);
-                if !reply.default_prevented
-                    && button == MouseButton::Left
-                    && self.is_element_valid(id)
-                {
-                    result = result.merge(self.activate_control(id.node).into());
+                if !reply.default_prevented && self.is_element_valid(id) {
+                    match button {
+                        MouseButton::Left => {
+                            result = result.merge(self.activate_control(id.node).into());
+                        }
+                        MouseButton::Right => {
+                            result = result.merge(self.open_editor_menu(id, event));
+                        }
+                        MouseButton::Middle => {}
+                    }
                 }
             }
             self.change_capture(&mut state, None, event, &mut result);

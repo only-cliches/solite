@@ -1,6 +1,6 @@
 [package]
 name = "solite"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.87"
 description = "Embeddable, GPU-accelerated UI for games and native apps: SolidJS reactivity + real HTML/CSS, rendered with Blitz on wgpu."
@@ -102,6 +102,9 @@ oxc_span = "0.135.0"
 image = "0.25"
 stylo = "0.18"
 arboard = "3.4"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dev-dependencies]
+muda = { version = "0.22.2", default-features = false }
 
 [[example]]
 name = "winit_window"

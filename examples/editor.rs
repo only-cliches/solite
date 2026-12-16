@@ -6,6 +6,9 @@
 
 use std::sync::Arc;
 
+#[path = "common/clipboard.rs"]
+mod clipboard;
+
 #[path = "common/gpu.rs"]
 mod gpu;
 
@@ -26,7 +29,7 @@ function App() {
   const setValue = (key, event) => { globalThis.state[key] = event.value; };
   return <div class="editor">
     <h1>Solite native text input</h1>
-    <p>Click a field, then type or use your system IME.</p>
+    <p>Click a field to type, or right-click for cut, copy, and paste.</p>
     <label>Player name
       <input class="field" type="text" value={globalThis.state.playerName || ""}
         placeholder="Name with emoji or native script" onInput={event => setValue("playerName", event)} />
@@ -102,7 +105,7 @@ impl ApplicationHandler<()> for App {
             .to_logical_size(gpu.config.width, gpu.config.height);
         let source = solite::compile_component_source(std::path::Path::new("editor.tsx"), SOURCE)
             .expect("compile editor component");
-        let (instance, _events) = Instance::new(
+        let (mut instance, _events) = Instance::new(
             InstanceConfig {
                 width,
                 height,
@@ -117,6 +120,7 @@ impl ApplicationHandler<()> for App {
             },
             &source,
         ).expect("create Solite editor");
+        clipboard::install(&mut instance);
         let proxy = self.proxy.clone();
         instance.set_redraw_callback(move || {
             let _ = proxy.send_event(());
@@ -144,10 +148,12 @@ impl ApplicationHandler<()> for App {
         }
 
         let forwarded = self.bridge.handle(instance, &event);
+        let showed_menu =
+            clipboard::show_context_menu(window, &event, [([0., 0.], &mut *instance)]);
         if let Err(error) = self.bridge.sync_ime_window(window, instance) {
             eprintln!("IME sync failed: {error}");
         }
-        if forwarded.needs_redraw || forwarded.jobs_pending {
+        if forwarded.needs_redraw || forwarded.jobs_pending || showed_menu {
             window.request_redraw();
         }
 

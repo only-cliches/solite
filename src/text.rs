@@ -1,6 +1,6 @@
 //! Host text services. Offsets refer to UTF-8 bytes in committed text, except
 //! for preedit cursors, which are relative to the marked string.
-use crate::SurfaceRect;
+use crate::{ElementHandle, SurfaceRect};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextInputEvent {
@@ -54,4 +54,29 @@ pub struct TextInputState {
 pub trait Clipboard: Send + Sync {
     fn read_text(&self) -> Option<String>;
     fn write_text(&self, text: &str);
+}
+
+/// Commands shared by keyboard shortcuts and text-field context menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextEditAction {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// A request to show a host-rendered context menu for a text field.
+#[derive(Clone, Debug)]
+pub struct TextContextMenu {
+    /// The position of the secondary click in instance-local logical pixels.
+    pub position: [f32; 2],
+    pub(crate) owner: ElementHandle,
+    pub(crate) items: [(TextEditAction, bool); 4],
+}
+
+impl TextContextMenu {
+    /// The menu commands paired with their enabled states.
+    pub fn items(&self) -> &[(TextEditAction, bool)] {
+        &self.items
+    }
 }

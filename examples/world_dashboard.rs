@@ -67,8 +67,8 @@ function App() {
   }
   return <main class="screen settings">
     <header><small>ATLAS / CONFIGURATION</small><h1>Control settings</h1></header>
-    <p>Use WASD to move. Adjust the step size and vertical direction here.</p>
-    <label>Movement step <b>{() => Number(globalThis.state.sensitivity).toFixed(1)}</b>
+    <p>Hold WASD to move. Adjust the drone's speed and vertical direction here.</p>
+    <label>Movement speed <b>{() => Number(globalThis.state.sensitivity).toFixed(1)}</b>
       <div role="slider" class="meter" onPointerDown={e => {e.currentTarget.setPointerCapture(e.pointerId); adjust(e);}}
         onPointerMove={e => { if(e.isCaptured) adjust(e); }}>
         <i style={() => `width:${(globalThis.state.sensitivity-0.5)*40}%;background:#d47fff`} />
@@ -154,8 +154,7 @@ struct UiSources {
 #[derive(Resource, Default)]
 struct FlightState {
     score: u32,
-    drone_x: i32,
-    drone_y: i32,
+    drone_position: Vec2,
     occluded_clicks: u32,
     passthrough: bool,
     mode: usize,
@@ -218,6 +217,11 @@ fn main() {
 #[derive(Component)]
 struct GameTarget;
 
+#[derive(Component)]
+struct Drone;
+
+const DRONE_HOME: Vec3 = Vec3::new(0.0, 0.42, 1.5);
+
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -228,6 +232,7 @@ fn setup(
         .spawn((
             Camera3d::default(),
             Tonemapping::Linear,
+            Msaa::Off,
             Transform::from_xyz(0.0, 2.5, 8.2).looking_at(Vec3::new(0.0, 2.0, 0.0), Vec3::Y),
             SoliteCamera,
             SoliteWorldCamera,
@@ -301,9 +306,18 @@ fn setup(
         Transform::from_xyz(0.0, 0.0, 0.0),
     ));
     commands.spawn((
+        Drone,
+        Mesh3d(meshes.add(Cuboid::new(0.43, 0.18, 0.32))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgb(0.20, 0.84, 0.69),
+            unlit: true,
+            ..default()
+        })),
+        Transform::from_translation(DRONE_HOME),
+    ));
+    commands.spawn((
         PointLight {
             intensity: 1_200_000.0,
-            shadow_maps_enabled: true,
             ..default()
         },
         Transform::from_xyz(1.0, 7.0, 6.0),
@@ -397,48 +411,51 @@ fn observe_passthrough(
 
 fn move_drone(
     keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
     mut flight: ResMut<FlightState>,
+    mut drone: Single<&mut Transform, With<Drone>>,
     registry: NonSend<SoliteWorldRegistry>,
     panels: Res<Panels>,
-    hud: NonSend<SoliteUi>,
+    hud: Option<NonSend<SoliteUi>>,
 ) {
-    if !keys.just_pressed(KeyCode::KeyW)
-        && !keys.just_pressed(KeyCode::KeyA)
-        && !keys.just_pressed(KeyCode::KeyS)
-        && !keys.just_pressed(KeyCode::KeyD)
-    {
+    let active = |key| keys.pressed(key) || keys.just_pressed(key);
+    let axis = |positive, negative| i32::from(active(positive)) - i32::from(active(negative));
+    let direction = Vec2::new(
+        axis(KeyCode::KeyD, KeyCode::KeyA) as f32,
+        axis(KeyCode::KeyW, KeyCode::KeyS) as f32,
+    );
+    if direction == Vec2::ZERO {
         return;
     }
-    let settings = registry.state(panels.settings).unwrap();
-    let step = (settings
-        .get("sensitivity")
+    let settings = registry.state(panels.settings);
+    let speed = settings
+        .as_ref()
+        .and_then(|state| state.get("sensitivity"))
         .and_then(|n| n.as_f64())
-        .unwrap_or(1.2)
-        * 10.)
-        .round() as i32;
-    let vertical = if settings.get("invertY") == Some(serde_json::json!(true)) {
-        -step
-    } else {
-        step
-    };
-    if keys.just_pressed(KeyCode::KeyW) {
-        flight.drone_y += vertical;
+        .unwrap_or(1.2) as f32;
+    let invert_y =
+        settings.as_ref().and_then(|state| state.get("invertY")) == Some(serde_json::json!(true));
+    let direction = direction.normalize() * Vec2::new(1., if invert_y { -1. } else { 1. });
+    let previous_readout = (flight.drone_position * 10.).round();
+    flight.drone_position = (flight.drone_position + direction * speed * time.delta_secs())
+        .clamp(Vec2::new(-3.6, -1.1), Vec2::new(3.6, 1.1));
+    let position = flight.drone_position;
+    drone.translation = DRONE_HOME + Vec3::new(position.x, 0., -position.y);
+
+    let readout = (position * 10.).round();
+    if readout == previous_readout {
+        return;
     }
-    if keys.just_pressed(KeyCode::KeyS) {
-        flight.drone_y -= vertical;
-    }
-    if keys.just_pressed(KeyCode::KeyA) {
-        flight.drone_x -= step;
-    }
-    if keys.just_pressed(KeyCode::KeyD) {
-        flight.drone_x += step;
-    }
+    let x = serde_json::json!(readout.x as i32);
+    let y = serde_json::json!(readout.y as i32);
     if let Some(state) = registry.state(panels.dashboard) {
-        state.set("droneX", serde_json::json!(flight.drone_x));
-        state.set("droneY", serde_json::json!(flight.drone_y));
+        state.set("droneX", x.clone());
+        state.set("droneY", y.clone());
     }
-    hud.state().set("droneX", serde_json::json!(flight.drone_x));
-    hud.state().set("droneY", serde_json::json!(flight.drone_y));
+    if let Some(hud) = hud {
+        hud.state().set("droneX", x);
+        hud.state().set("droneY", y);
+    }
 }
 
 fn gameplay_occluder_click(
@@ -499,5 +516,49 @@ fn gameplay_occluder_click(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn wasd_moves_drone_while_held_without_a_mounted_hud() {
+        let mut time = Time::<()>::default();
+        time.advance_by(Duration::from_millis(100));
+        let mut app = App::new();
+        app.insert_resource(time)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<FlightState>()
+            .insert_resource(Panels {
+                dashboard: Entity::PLACEHOLDER,
+                settings: Entity::PLACEHOLDER,
+            })
+            .insert_non_send(SoliteWorldRegistry::default())
+            .add_systems(Update, move_drone);
+        let drone = app
+            .world_mut()
+            .spawn((Drone, Transform::from_translation(DRONE_HOME)))
+            .id();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::KeyW);
+        keys.press(KeyCode::KeyD);
+        keys.clear_just_pressed(KeyCode::KeyW);
+        keys.clear_just_pressed(KeyCode::KeyD);
+        app.update();
+        let after = app.world().get::<Transform>(drone).unwrap().translation;
+        assert!(after.x > DRONE_HOME.x && after.z < DRONE_HOME.z);
+
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::KeyS);
+        keys.press(KeyCode::KeyA);
+        keys.release(KeyCode::KeyS);
+        keys.release(KeyCode::KeyA);
+        app.update();
+        let returned = app.world().get::<Transform>(drone).unwrap().translation;
+        assert!(returned.distance(DRONE_HOME) < 0.0001);
     }
 }

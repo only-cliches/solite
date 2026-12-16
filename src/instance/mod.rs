@@ -255,6 +255,9 @@ pub struct InstanceCore {
     focus: runtime::FocusState,
     clipboard: Option<Arc<dyn crate::Clipboard>>,
     editor_gesture: runtime::EditorGesture,
+    editor_menu: Option<runtime::EditorMenu>,
+    host_text_context_menu: bool,
+    text_context_menu_request: Option<crate::TextContextMenu>,
     needs_paint: bool,
     animation_origin: web_time::Instant,
     wake: Arc<tokio::sync::Notify>,
@@ -327,7 +330,14 @@ impl FileWatch {
     /// does not trigger unnecessary rebuild work.
     pub fn poll_source_changes(&self, source_dir: &Path) -> SourceChangeSummary {
         let mut summary = SourceChangeSummary::default();
-        while let Some(path) = self.poll() {
+        let Some(first_path) = self.poll() else {
+            return summary;
+        };
+        // The watcher registers a canonical path, but callers may pass a
+        // relative path or an alias such as macOS's /var symlink.
+        let canonical_source = source_dir.canonicalize().ok();
+        let source_dir = canonical_source.as_deref().unwrap_or(source_dir);
+        for path in std::iter::once(first_path).chain(self.changed.try_iter()) {
             if !path.starts_with(source_dir) {
                 continue;
             }

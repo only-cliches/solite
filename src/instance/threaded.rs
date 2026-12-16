@@ -537,6 +537,25 @@ impl Instance {
         self.enqueue(move |core| core.set_clipboard(clipboard));
     }
 
+    /// Ask the host to draw its native text menus instead of drawing them in Solite.
+    pub fn set_host_text_context_menu(&mut self, enabled: bool) {
+        self.enqueue(move |core| core.set_host_text_context_menu(enabled));
+    }
+
+    /// Take the latest right-click menu request for display on the host UI thread.
+    pub fn take_text_context_menu(&mut self) -> Result<Option<crate::TextContextMenu>, InputError> {
+        self.input_call(InstanceCore::take_text_context_menu)
+    }
+
+    /// Apply a command picked from a host menu to its original, still-focused field.
+    pub fn activate_text_context_menu(
+        &mut self,
+        menu: crate::TextContextMenu,
+        action: crate::TextEditAction,
+    ) -> Result<InputResult, InputError> {
+        self.input_call(move |core| core.activate_text_context_menu(menu, action))
+    }
+
     pub fn dispatch_text_input(
         &mut self,
         event: crate::TextInputEvent,

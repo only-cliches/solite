@@ -2,10 +2,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+#[path = "common/clipboard.rs"]
+mod clipboard;
+
 #[path = "common/gpu.rs"]
 mod gpu;
 
-use blitz_traits::shell::{ClipboardError, ShellProvider};
 use serde_json::json;
 #[cfg(feature = "jsx-compiler")]
 use solite::compile_component_source;
@@ -70,22 +72,6 @@ struct App {
     capture_done: bool,
 }
 
-struct SystemClipboard;
-
-impl ShellProvider for SystemClipboard {
-    fn get_clipboard_text(&self) -> Result<String, ClipboardError> {
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.get_text())
-            .map_err(|_| ClipboardError)
-    }
-
-    fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.set_text(text))
-            .map_err(|_| ClipboardError)
-    }
-}
-
 type Gpu = gpu::Gpu;
 
 impl ApplicationHandler<()> for App {
@@ -126,7 +112,7 @@ impl ApplicationHandler<()> for App {
             &component,
         )
         .expect("create instance");
-        instance.set_shell_provider(Arc::new(SystemClipboard));
+        clipboard::install(&mut instance);
         let _ = instance.tick();
 
         // Drive a focus click + live keystrokes to exercise the reactive
@@ -281,7 +267,7 @@ impl ApplicationHandler<()> for App {
                 }
             }
 
-            WindowEvent::MouseInput { state, button, .. } => {
+            window_event @ WindowEvent::MouseInput { state, button, .. } => {
                 let (x, y) = self.last_mouse;
                 let button = match button {
                     WinitMouseButton::Left => Some(solite::MouseButton::Left),
@@ -300,12 +286,28 @@ impl ApplicationHandler<()> for App {
                             ElementState::Released => solite::MouseEvent::Up { x, y, button },
                         };
                         let _ = instance.dispatch_mouse(x, y, event);
+                        if let Some(window) = &self.window
+                            && clipboard::show_context_menu(
+                                window,
+                                &window_event,
+                                [([0., 0.], instance)],
+                            )
+                        {
+                            window.request_redraw();
+                        }
                     }
                 }
             }
 
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
+            }
+
+            WindowEvent::Focused(false) => {
+                self.modifiers = ModifiersState::empty();
+                if let Some(instance) = self.instance.as_mut() {
+                    let _ = instance.cancel_pointers();
+                }
             }
 
             WindowEvent::KeyboardInput {
@@ -321,7 +323,8 @@ impl ApplicationHandler<()> for App {
                 ..
             } => {
                 if let Some(instance) = self.instance.as_mut() {
-                    let key = key_to_string(&logical_key, text.as_deref());
+                    let shortcut = self.modifiers.control_key() || self.modifiers.super_key();
+                    let key = key_to_string(&logical_key, text.as_deref().filter(|_| !shortcut));
                     let code = match physical_key {
                         PhysicalKey::Code(code) => format!("{:?}", code),
                         _ => String::new(),
@@ -355,7 +358,8 @@ impl ApplicationHandler<()> for App {
                 ..
             } => {
                 if let Some(instance) = self.instance.as_mut() {
-                    let key = key_to_string(&logical_key, text.as_deref());
+                    let shortcut = self.modifiers.control_key() || self.modifiers.super_key();
+                    let key = key_to_string(&logical_key, text.as_deref().filter(|_| !shortcut));
                     let code = match physical_key {
                         PhysicalKey::Code(code) => format!("{:?}", code),
                         _ => String::new(),

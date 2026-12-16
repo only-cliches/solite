@@ -808,7 +808,7 @@ fn key_to_dispatch(key: &Key, text: Option<&str>, ime_composing: bool, shortcut:
     {
         String::new()
     } else {
-        key_to_string(key, text)
+        key_to_string(key, if shortcut { None } else { text })
     }
 }
 
@@ -1077,6 +1077,12 @@ mod tests {
             "Enter"
         );
         assert_eq!(key_to_dispatch(&letter, Some("a"), false, false), "a");
+    }
+
+    #[test]
+    fn shortcuts_use_the_logical_key_instead_of_control_text() {
+        let letter = Key::Character("c".into());
+        assert_eq!(key_to_dispatch(&letter, Some("\u{3}"), false, true), "c");
     }
 
     #[test]

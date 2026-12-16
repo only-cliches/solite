@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Clipboard, TextInputEvent::*, TextInputPurpose};
+use blitz_traits::shell::{ClipboardError, ShellProvider};
 use std::sync::Mutex;
 
 fn field(tag: &str, props: &str) -> (Instance, usize) {
@@ -82,6 +83,129 @@ impl Clipboard for MemoryClipboard {
     fn write_text(&self, text: &str) {
         *self.0.lock().unwrap() = text.to_owned();
     }
+}
+
+impl ShellProvider for MemoryClipboard {
+    fn get_clipboard_text(&self) -> Result<String, ClipboardError> {
+        self.read_text().ok_or(ClipboardError)
+    }
+
+    fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
+        self.write_text(&text);
+        Ok(())
+    }
+}
+
+fn right_click(ui: &mut Instance, x: f32, y: f32) -> crate::InputResult {
+    let button = MouseButton::Right;
+    ui.dispatch_mouse(x, y, MouseEvent::Down { x, y, button })
+        .unwrap();
+    ui.dispatch_mouse(x, y, MouseEvent::Up { x, y, button })
+        .unwrap()
+}
+
+#[test]
+fn shell_clipboard_handles_shortcuts_and_context_menu() {
+    let clipboard = Arc::new(MemoryClipboard::default());
+    let (mut ui, id) = field("textarea", "defaultValue:'copy me'");
+    ui.resize(220, 160);
+    ui.set_shell_provider(clipboard.clone());
+    ui.dispatch_key_down(ctrl_key("a")).unwrap();
+    ui.dispatch_key_down(ctrl_key("c")).unwrap();
+    assert_eq!(clipboard.read_text().as_deref(), Some("copy me"));
+
+    clipboard.write_text("previous clipboard");
+    let menu_pixel = (130 + 110 * 220) * 4;
+    let before = ui.read_pixels()[menu_pixel..menu_pixel + 4].to_vec();
+    let opened = right_click(&mut ui, 12., 18.);
+    assert!(opened.consumed && opened.needs_paint);
+    assert_ne!(ui.read_pixels()[menu_pixel..menu_pixel + 4], before);
+    assert_eq!(ui.hit_test(130., 110.).unwrap().unwrap().node_id(), id);
+    assert_eq!(
+        ui.js.inputs.borrow()[&id].selected_text().as_deref(),
+        Some("copy me")
+    );
+
+    click_at(&mut ui, 24., 63.); // Copy
+    assert_eq!(clipboard.read_text().as_deref(), Some("copy me"));
+    assert!(ui.editor_menu.is_none());
+    assert_eq!(ui.state().get("last"), None);
+
+    clipboard.write_text("pasted\ntext");
+    right_click(&mut ui, 12., 18.);
+    click_at(&mut ui, 24., 93.); // Paste
+    assert_eq!(ui.input_value(id).as_deref(), Some("pasted\ntext"));
+    assert_eq!(ui.state().get("last"), Some(json!("pasted\ntext")));
+    ui.dispatch_key_down(ctrl_key("z")).unwrap();
+    assert_eq!(ui.input_value(id).as_deref(), Some("copy me"));
+
+    right_click(&mut ui, 12., 18.);
+    ui.dispatch_key_down(type_key("ArrowDown")).unwrap();
+    ui.dispatch_key_down(type_key("Enter")).unwrap(); // Cut
+    assert_eq!(clipboard.read_text().as_deref(), Some("copy me"));
+    assert_eq!(ui.input_value(id).as_deref(), Some(""));
+}
+
+#[test]
+fn clipboard_menu_respects_passwords_and_contextmenu_cancellation() {
+    let clipboard = Arc::new(MemoryClipboard::default());
+    clipboard.write_text("existing clipboard");
+    let (mut ui, id) = field("input", "type:'password', defaultValue:'secret'");
+    ui.resize(220, 160);
+    ui.set_clipboard(Some(clipboard.clone()));
+    ui.dispatch_key_down(ctrl_key("a")).unwrap();
+    right_click(&mut ui, 12., 18.);
+    click_at(&mut ui, 24., 33.); // Disabled Cut
+    click_at(&mut ui, 24., 63.); // Disabled Copy
+    assert_eq!(clipboard.read_text().as_deref(), Some("existing clipboard"));
+    assert_eq!(ui.input_value(id).as_deref(), Some("secret"));
+    ui.dispatch_key_down(type_key("Escape")).unwrap();
+    assert!(ui.editor_menu.is_none());
+
+    ui.js.eval_test_code(&format!(
+        "__sol_setProperty({id}, 'onContextMenu', event => {{ state.prevented = true; event.preventDefault(); }})"
+    ));
+    right_click(&mut ui, 12., 18.);
+    assert_eq!(ui.state().get("prevented"), Some(json!(true)));
+    assert!(ui.editor_menu.is_none());
+}
+
+#[test]
+fn cut_keeps_text_when_the_shell_clipboard_is_unavailable() {
+    let (mut ui, id) = field("input", "defaultValue:'keep me'");
+    ui.dispatch_key_down(ctrl_key("a")).unwrap();
+    ui.dispatch_key_down(ctrl_key("x")).unwrap();
+    assert_eq!(ui.input_value(id).as_deref(), Some("keep me"));
+}
+
+#[test]
+fn host_context_menu_targets_the_original_focused_editor() {
+    use crate::TextEditAction;
+
+    let clipboard = Arc::new(MemoryClipboard::default());
+    clipboard.write_text("from system menu");
+    let (mut ui, id) = field("input", "defaultValue:'replace me'");
+    ui.set_clipboard(Some(clipboard));
+    ui.set_host_text_context_menu(true);
+    ui.dispatch_key_down(ctrl_key("a")).unwrap();
+    assert!(right_click(&mut ui, 12., 18.).consumed);
+    assert!(ui.editor_menu.is_none());
+    let menu = ui.take_text_context_menu().unwrap().unwrap();
+    assert_eq!(menu.position, [12., 18.]);
+    assert!(menu.items().contains(&(TextEditAction::Paste, true)));
+    ui.activate_text_context_menu(menu, TextEditAction::Paste)
+        .unwrap();
+    assert_eq!(ui.input_value(id).as_deref(), Some("from system menu"));
+
+    right_click(&mut ui, 12., 18.);
+    let menu = ui.take_text_context_menu().unwrap().unwrap();
+    ui.blur().unwrap();
+    assert!(
+        !ui.activate_text_context_menu(menu, TextEditAction::Paste)
+            .unwrap()
+            .consumed
+    );
+    assert_eq!(ui.input_value(id).as_deref(), Some("from system menu"));
 }
 
 #[test]

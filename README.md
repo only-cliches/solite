@@ -1,14 +1,19 @@
 # Solite
 
+**[Play the driving game in your browser](https://only-cliches.github.io/solite/)**
+
 Solite is a lightweight alternative to embedding Chromium for game UI. Write a HUD, inventory, or menu in JSX/HTML and CSS, then draw it over your 3D scene with the same wgpu device your game already uses. Your game owns the window, input, and frame loop.
 
-Solite includes its own Rust-based JSX/TSX compiler, transpiler, and bundler, so you don't need a Node.js toolchain to build your UI.
+## Features
 
-Supports **iOS, iPadOS, Android, Windows, macOS, Linux, and [WebAssembly with WebGPU](#webassembly-with-webgpu)**.
-
-Accessiblity friendly HTML5-style inputs along with mouse, keyboard and touch support make interactive controls and drag-and-drop UI feel at home in your game.
-
-Super lightweight, Solite adds just **20 MB** to your binary size.
+- **Rust toolchain.** Compile and bundle JSX, TSX, and CSS with Cargo, without Node.js or Bun. Reload edits while your game runs.
+- **Bi-directional Reactive state.** Update from Rust and send UI events back to your game.
+- **Overlays and [world-space UI](docs/WORLD.md).** Draw a HUD over the scene or put interactive controls on a 3D mesh in Bevy or your own engine.
+- **Input.** Drag items with a mouse, touch, or pen and [navigate menus](docs/NAVIGATION.md) with a keyboard or controller.
+- **Accessible controls.** Expose [text fields](docs/EDITING.md), sliders, checkboxes, and other HTML-style controls to screen readers through AccessKit.
+- **[Virtualized collections](docs/COLLECTIONS.md).** Display large inventories, skill trees, and tables without rendering every item at once.
+- **Cross-platform support.** Target Windows, macOS, Linux, iOS, iPadOS, Android, and [WebAssembly with WebGPU](#webassembly-with-webgpu).
+- **[Small Binary size](#release-binary-size).** Precompiled UI added about 20 MiB to our Linux wgpu test application.
 
 ![Solite driving demo with a live HUD over a 3D road scene](demo.gif)
 
@@ -48,10 +53,10 @@ Use Solite as a runtime dependency and its JSX/TSX compiler as a Cargo build dep
 
 ```toml
 [dependencies]
-solite = "0.3.1"
+solite = "0.4.0"
 
 [build-dependencies]
-solite-build = { version = "0.3.1", default-features = false }
+solite-build = { version = "0.4.0", default-features = false }
 ```
 
 Replace the scaffolded `ui/index.tsx` with your component. It can import other components and stylesheets.
@@ -155,17 +160,17 @@ Solite accepts TTF, OTF, WOFF, and WOFF2. Use `ui.register_font_from_path("Cockp
 
 ### Connect input, events, and state
 
-Input dispatch returns `Result<InputResult, InputError>`. Check `consumed` before passing an event to gameplay. See the [0.4 migration guide](MIGRATION.md) for pointer capture, multitouch, and release-based clicks.
+Input dispatch returns `Result<InputResult, InputError>`. Check `consumed` before passing an event to gameplay. See the [0.4 migration guide](docs/MIGRATION.md) for pointer capture, multitouch, and release-based clicks.
 
 - **Accessible controls and pointer interactions.** Use familiar HTML5-style text fields, sliders, checkboxes, radio buttons, and select menus, with form semantics exposed through AccessKit. Forward mouse and touch input for interactions such as dragging sliders, scrollbars, and custom UI elements. The optional `winit` bridge translates window events, and `a11y` connects the UI to screen readers. [Form controls](examples/kitchen_sink.rs) · [Accessibility and touch](examples/a11y_touch.rs)
 - **Game events.** The HUD above reads `speedMph` from the reactive state store. Clicking Pause calls `sendEvent`. Drain the receiver returned at mount with `events.try_recv()` and handle the event named `"pause"` in your game. [HUD state and event handling](demos/drive_game/src/hud.rs)
 - **Shared settings.** Register a Serde value with `ui.register_synced(name, value, mode)?`. Choose `SyncMode::Rust`, `SyncMode::Js`, or `SyncMode::Shared` to control who can write after initialization. Each tick publishes queued Rust values first, then validates and commits JS replacements for Rust to read before the next tick. Use the Rust handle’s `get`, `set`, and `on_change` methods or import `synced` from `solite-runtime` for reactive `get`, `set`, and `onChange` in JS.
 
-See [Virtualized collections](COLLECTIONS.md) for large lists, grids, trees, tables, measurement and scrolling.
+See [Virtualized collections](docs/COLLECTIONS.md) for large lists, grids, trees, tables, measurement and scrolling.
 
-See [Editing text](EDITING.md) for single-line and multiline fields, host clipboard services and IME adapters.
+See [Editing text](docs/EDITING.md) for single-line and multiline fields, host clipboard services and IME adapters.
 
-See [Controller and keyboard navigation](NAVIGATION.md) for the settings demo, directional focus, dialogs and optional gamepad polling.
+See [Controller and keyboard navigation](docs/NAVIGATION.md) for the settings demo, directional focus, dialogs and optional gamepad polling.
 
 ## Release binary size
 
@@ -192,7 +197,7 @@ Linking and using the compiler at runtime added **6.13 MiB** over the precompile
 
 For Bevy, add `SolitePlugin` after `DefaultPlugins` and mark a 3D camera with `SoliteCamera`. The plugin composites after 3D post-processing and exposes HUD events as `SoliteEvent` messages. The overlay forwards mouse, wheel, touch, keyboard and IME events. Screen-reader forwarding is still pending for Bevy. Run `cargo run -p solite-bevy-demo` to try it. [Bevy overlay example](demos/bevy_overlay/src/main.rs)
 
-For interactive meshes, see [World-space UI](WORLD.md). Run the dashboard and settings example with `cargo run --example world_dashboard --features bevy-world-demo`. Custom engines can use `solite::world` without enabling Bevy.
+For interactive meshes, see [World-space UI](docs/WORLD.md). Run the dashboard and settings example with `cargo run --example world_dashboard --features bevy-world-demo`. Custom engines can use `solite::world` without enabling Bevy.
 
 ### Mobile fullscreen and desktop driving demo
 
@@ -211,7 +216,7 @@ By default, Solite compiles and embeds the JSX/TSX modules and CSS in your game 
 
 ```toml
 [dependencies]
-solite = { version = "0.3.1", features = ["jsx-compiler"] }
+solite = { version = "0.4.0", features = ["jsx-compiler"] }
 ```
 
 Use the `ui/` files scaffolded in the Quickstart, or run `solite-build init ui` for a fresh source directory. The scaffold includes `index.tsx`, `styles.css`, `tsconfig.json`, and `runtime.d.ts` (plus example host files). The TypeScript config and declarations provide editor and type-checking support for Solite's runtime; the runtime compiler does not read them. Keep the UI source files on disk at the path passed to `SourceProject` so they can be edited after building the game.

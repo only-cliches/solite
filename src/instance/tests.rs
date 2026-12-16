@@ -1075,11 +1075,10 @@ fn filewatch_classifies_css_and_js_changes() {
             .expect("clock")
             .as_nanos()
     ));
-    std::fs::create_dir_all(&root).expect("create temp watch dir");
-    let css_path = root.join("style.css");
-    let jsx_path = root.join("app.tsx");
-    std::fs::write(&css_path, "body {}").expect("seed css");
-    std::fs::write(&jsx_path, "export const x = 1").expect("seed jsx");
+    let styles = root.join("styles");
+    let scripts = root.join("scripts");
+    std::fs::create_dir_all(&styles).expect("create styles directory");
+    std::fs::create_dir_all(&scripts).expect("create scripts directory");
 
     let watch = Instance::watch_files(&root).expect("watch files");
 
@@ -1094,8 +1093,13 @@ fn filewatch_classifies_css_and_js_changes() {
         SourceChangeSummary::default()
     };
 
-    std::fs::write(&css_path, "body { color: red }").expect("touch css");
-    let css_only = wait(&watch, &root);
+    // Write after registering the watch and poll distinct subdirectories so
+    // repeated notifications for one edit cannot be mistaken for the next.
+    // The `..` also exercises a noncanonical filter on every platform.
+    let alias = styles.join("..");
+    let css_path = styles.join("style.css");
+    std::fs::write(&css_path, "body { color: red }").expect("write css");
+    let css_only = wait(&watch, &alias.join("styles"));
     assert!(
         css_only.css_reload,
         "css edits should be flagged for stylesheet reload"
@@ -1104,9 +1108,11 @@ fn filewatch_classifies_css_and_js_changes() {
         !css_only.bundle_rebuild,
         "css-only edits should not request bundle rebuild"
     );
+    let canonical_css_path = css_path.canonicalize().expect("resolve watched stylesheet");
+    assert!(css_only.css_paths.contains(&canonical_css_path));
 
-    std::fs::write(&jsx_path, "export const x = 2").expect("touch jsx");
-    let bundle_only = wait(&watch, &root);
+    std::fs::write(scripts.join("app.tsx"), "export const x = 2").expect("write jsx");
+    let bundle_only = wait(&watch, &alias.join("scripts"));
     assert!(
         bundle_only.bundle_rebuild,
         "jsx edits should be flagged for bundle rebuild"
@@ -1116,6 +1122,7 @@ fn filewatch_classifies_css_and_js_changes() {
         "jsx-only edits should not require css reload"
     );
 
+    drop(watch);
     let _ = std::fs::remove_dir_all(&root);
 }
 

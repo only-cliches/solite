@@ -1083,6 +1083,28 @@ struct CameraPick<'w, 's> {
     windows: Query<'w, 's, (Entity, &'static Window), With<PrimaryWindow>>,
 }
 
+// A frame can receive many mouse positions. Use the latest position in each
+// run so picking can't build up behind motion, preserving button, wheel and
+// other event boundaries so presses and releases still use the right point.
+pub(crate) fn coalesce_cursor_moves<'a>(
+    events: impl Iterator<Item = &'a WindowEvent>,
+    enabled: bool,
+) -> impl Iterator<Item = &'a WindowEvent> {
+    let mut events = events
+        .filter(move |event| !enabled || !matches!(event, WindowEvent::MouseMotion(_)))
+        .peekable();
+    std::iter::from_fn(move || {
+        let mut event = events.next()?;
+        if enabled && let WindowEvent::CursorMoved(first) = event {
+            while matches!(events.peek(), Some(WindowEvent::CursorMoved(next)) if next.window == first.window)
+            {
+                event = events.next().unwrap();
+            }
+        }
+        Some(event)
+    })
+}
+
 fn route_world_input(
     mut registry: NonSendMut<SoliteWorldRegistry>,
     overlay: Option<NonSend<crate::bevy::SoliteUi>>,
@@ -1108,7 +1130,7 @@ fn route_world_input(
         && let Ok((window_id, window)) = cameras.windows.single()
     {
         let mut cursor = window.cursor_position();
-        for message in window_events.read() {
+        for message in coalesce_cursor_moves(window_events.read(), true) {
             let event = match message {
                 WindowEvent::CursorMoved(e) if e.window == window_id => {
                     cursor = Some(e.position);
@@ -1386,6 +1408,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn picking_coalesces_mouse_motion_without_crossing_a_click() {
+        use bevy::{
+            input::mouse::{MouseButtonInput, MouseMotion},
+            window::CursorMoved,
+        };
+
+        let window = Entity::from_bits(1);
+        let motion = |x| {
+            WindowEvent::CursorMoved(CursorMoved {
+                window,
+                position: Vec2::new(x, 10.),
+                delta: None,
+            })
+        };
+        let click = |state| {
+            WindowEvent::MouseButtonInput(MouseButtonInput {
+                window,
+                button: BevyMouseButton::Left,
+                state,
+            })
+        };
+        let motion_with_device_delta = |x| {
+            [
+                motion(x as f32),
+                WindowEvent::MouseMotion(MouseMotion { delta: Vec2::X }),
+            ]
+        };
+        let events: Vec<_> = (0..1000)
+            .flat_map(motion_with_device_delta)
+            .chain([click(ButtonState::Pressed)])
+            .chain((1000..2000).flat_map(motion_with_device_delta))
+            .chain([click(ButtonState::Released)])
+            .collect();
+        let processed: Vec<_> = coalesce_cursor_moves(events.iter(), true).collect();
+        assert_eq!(processed.len(), 4);
+        assert!(matches!(processed[0], WindowEvent::CursorMoved(e) if e.position.x == 999.));
+        assert!(
+            matches!(processed[1], WindowEvent::MouseButtonInput(e) if e.state == ButtonState::Pressed)
+        );
+        assert!(matches!(processed[2], WindowEvent::CursorMoved(e) if e.position.x == 1999.));
+        assert!(
+            matches!(processed[3], WindowEvent::MouseButtonInput(e) if e.state == ButtonState::Released)
+        );
+    }
+
+    #[test]
     fn uv_transform_maps_to_logical_surface_pixels() {
         let (x, y) =
             logical_point_from_uv(UvTransform::vertical_flip(), 800.0, 400.0, [0.25, 0.75]);
@@ -1463,6 +1531,7 @@ mod tests {
     fn mesh_picking_respects_occlusion_and_camera_visibility() {
         use bevy::camera::primitives::Aabb;
         use bevy::ecs::system::SystemState;
+        bevy::tasks::ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
         let mut world = World::new();
         let mut meshes = Assets::<Mesh>::default();
         let mesh = meshes.add(Rectangle::new(2., 2.));
@@ -1499,6 +1568,65 @@ mod tests {
         let (id, uv) = pick(&mut world, &mut system).unwrap();
         assert_eq!(id, surface);
         assert!((uv[0] - 0.75).abs() < 0.001);
+
+        let gpu = pollster::block_on(crate::gpu::GpuContext::headless()).unwrap();
+        initialize_registry(&mut world);
+        world.insert_resource(RenderDevice::new((*gpu.device).clone()));
+        world.insert_resource(RenderQueue::new((*gpu.queue).clone()));
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        let ui = world
+            .spawn(
+                SoliteWorldUi::new(
+                    r#"
+            import {createElement} from "solite-runtime";
+            export default function Panel() {
+                return createElement("button",{
+                    style:"display:block;width:100px;height:100px",
+                    onClick:() => state.clicked = true
+                },"Pick me");
+            }
+        "#,
+                )
+                .with_resolution(100, 100),
+            )
+            .id();
+        world
+            .entity_mut(surface)
+            .insert(SoliteWorldSurface::new(ui, 100, 100).on_camera(camera));
+        sync_world_surfaces(&mut world);
+        let mut input =
+            SystemState::<(NonSendMut<SoliteWorldRegistry>, MeshRayCast, CameraPick)>::new(
+                &mut world,
+            );
+        {
+            let (mut registry, mut cast, cameras) = input.get_mut(&mut world).unwrap();
+            let mouse_ray = Ray3d::new(Vec3::new(1.5, 0., 2.), Dir3::NEG_Z);
+            let button = crate::MouseButton::Left;
+            let (x, y) = (10., 10.);
+            for mouse in [
+                crate::MouseEvent::Down { x, y, button },
+                crate::MouseEvent::Up { x, y, button },
+            ] {
+                let event = PointerEvent::mouse(x, y, mouse);
+                let result = cast_and_route(
+                    &mut registry,
+                    &mut cast,
+                    mouse_ray,
+                    event,
+                    Some(camera),
+                    &cameras.cameras,
+                )
+                .unwrap()
+                .unwrap();
+                assert!(result.result.consumed);
+            }
+            assert_eq!(
+                registry.state(ui).unwrap().get("clicked"),
+                Some(serde_json::json!(true))
+            );
+        }
+
         world
             .get_mut::<VisibleEntities>(camera)
             .unwrap()

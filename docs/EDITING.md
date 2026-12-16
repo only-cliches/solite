@@ -23,12 +23,17 @@ Single-line fields strip line breaks and submit on Enter. Text areas wrap and
 insert a newline. Length limits count grapheme clusters. JS `selectionStart`
 and `selectionEnd` in input events count Unicode scalar values.
 
-Install an `Arc<dyn solite::Clipboard>` with `instance.set_clipboard(Some(service))`
-to enable cut, copy and paste. On native builds it runs synchronously on the
-worker. Avoid calling back into the instance or waiting for the dispatching
-thread. Password fields block copying and cutting, mask display text and
-redact the surrounding-text snapshot and accessibility value. Application
-code can still read the value through `onInput` or the host input API.
+Right-click a field to open Cut, Copy, Paste, and Select All. Clipboard actions
+use the host's shell provider or an explicit `Arc<dyn solite::Clipboard>`
+installed with `instance.set_clipboard(Some(service))`. The editor examples
+use the system clipboard and show native context menus on macOS and Windows.
+Other hosts can enable `set_host_text_context_menu(true)`, take the pending
+request with `take_text_context_menu`, and apply a selected action with
+`activate_text_context_menu`. On native builds clipboard calls run
+synchronously on the worker. Avoid calling back into the instance or waiting
+for the dispatching thread. Password fields block copying and cutting, mask
+display text and redact the surrounding-text snapshot and accessibility value.
+Application code can still read the value through `onInput` or the host input API.
 
 ## Host text services
 
