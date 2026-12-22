@@ -3,9 +3,13 @@
 Run the example with `cargo run --example editor --features "winit jsx-compiler"`.
 
 ```tsx
+import { createEventBridge } from "solite-runtime";
+
+const events = createEventBridge<{ name: "search"; payload: string }>();
+
 <input type="search" placeholder="Search" maxLength={80}
   value={state.query} onInput={event => state.query = event.value}
-  onSubmit={() => sendEvent("search", JSON.stringify(state.query))} />
+  onSubmit={() => events.emit({ name: "search", payload: String(state.query ?? "") })} />
 
 <textarea rows={5} defaultValue="Hello" placeholder="Chat message" />
 ```

@@ -79,7 +79,6 @@ interface SoliteSynced {
 declare global {
   var synced: SoliteSynced;
   var state: Record<string, unknown>;
-  var sendEvent: (type: string, payloadJson: string) => void;
   var __SOL_ROOT__: number;
 
   interface SoliteBounds {
@@ -131,14 +130,6 @@ declare global {
     readonly selectionEnd: number;
   }
 
-  interface SoliteRuntimeEvent {
-    type: string;
-    detail: unknown;
-    payload: unknown;
-    defaultPrevented: boolean;
-    preventDefault: () => void;
-  }
-
   interface Window {
     __sol_createElement: (tag: string) => NodeHandle;
     __sol_createTextNode: (text: string) => NodeHandle;
@@ -168,16 +159,6 @@ declare global {
     __sol_state_set: (path: string, valueJson: string) => void;
     __sol_state: { __init: (snapshot: unknown) => void };
     __sol_apply_state_patch?: (path: string, valueJson: string) => void;
-    __sol_addEventListener: (
-      type: string,
-      listener: (event: SoliteRuntimeEvent) => void,
-    ) => void;
-    __sol_removeEventListener: (
-      type: string,
-      listener: (event: SoliteRuntimeEvent) => void,
-    ) => void;
-    __sol_dispatch_runtime_event: (type: string, payloadJson: string) => number;
-    __sol_last_runtime_event_error: string;
   }
 }
 
@@ -324,6 +305,17 @@ export interface DataGridProps<T> {
 }
 
 declare module "solite-runtime" {
+  type EventPayload<E> = E extends { payload: infer P } ? P : null;
+  export function createEventBridge<
+    Ui extends { name: string } = never,
+    Host extends { name: string } = never,
+  >(): {
+    emit(event: Ui): void;
+    on<Name extends Host["name"]>(
+      name: Name,
+      listener: (payload: EventPayload<Extract<Host, { name: Name }>>) => void,
+    ): () => void;
+  };
   export interface KeyboardFrame {
     readonly occlusion: Readonly<{ x: number; y: number; width: number; height: number }> | null;
     readonly visible: boolean;

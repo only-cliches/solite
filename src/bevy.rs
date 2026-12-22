@@ -1155,6 +1155,15 @@ mod tests {
         window::CursorMoved,
     };
 
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "name", content = "payload", rename_all = "camelCase")]
+    enum OverlayEvent {
+        Clicked,
+        Key { key: String },
+    }
+
+    impl crate::FromUiEvent for OverlayEvent {}
+
     #[derive(Resource, Default)]
     struct ObservedInput {
         focused: bool,
@@ -1169,7 +1178,7 @@ mod tests {
         observed.focused = ui.has_focus();
         observed.clicks += events
             .read()
-            .filter(|event| event.0.name == "clicked")
+            .filter(|event| matches!(event.0.decode(), Ok(OverlayEvent::Clicked)))
             .count();
     }
 
@@ -1180,11 +1189,13 @@ mod tests {
             VirtualSourceFile {
                 path: "index.js".into(),
                 source: r#"
-                                        import { click } from "./handler.js";
+                    import { createEventBridge } from "solite-runtime";
+                    import { click } from "./handler.js";
+                    const events = createEventBridge();
                     function App() {
                         const button = __sol_createElement("button");
                         __sol_setProperty(button, "onClick", click);
-                        __sol_setProperty(button, "onKeyDown", (event) => sendEvent("key", JSON.stringify({ key: event.key })));
+                        __sol_setProperty(button, "onKeyDown", (event) => events.emit({ name: "key", payload: { key: event.key } }));
                         return button;
                     }
                     export default App;
@@ -1193,7 +1204,11 @@ mod tests {
             },
             VirtualSourceFile {
                 path: "handler.js".into(),
-                source: "export function click() { sendEvent('clicked', '{}'); }".into(),
+                source: r#"
+                    import { createEventBridge } from "solite-runtime";
+                    const events = createEventBridge();
+                    export function click() { events.emit({ name: "clicked" }); }
+                "#.into(),
             },
         ];
         let settings = SolitePlugin::from_virtual_files(files)
@@ -1258,7 +1273,11 @@ mod tests {
             .world()
             .resource::<bevy::ecs::message::Messages<SoliteEvent>>();
         let mut cursor = events.get_cursor();
-        assert!(cursor.read(events).any(|event| event.0.name == "clicked"));
+        assert!(
+            cursor
+                .read(events)
+                .any(|event| matches!(event.0.decode(), Ok(OverlayEvent::Clicked)))
+        );
         assert!(app.world().non_send::<SoliteUi>().has_focus());
         let observed = app.world().resource::<ObservedInput>();
         assert!(observed.focused);
@@ -1277,11 +1296,10 @@ mod tests {
             .world()
             .resource::<bevy::ecs::message::Messages<SoliteEvent>>();
         let mut cursor = events.get_cursor();
-        assert!(
-            cursor
-                .read(events)
-                .any(|event| event.0.name == "key" && event.0.payload["key"] == "a")
-        );
+        assert!(cursor.read(events).any(|event| matches!(
+            event.0.decode(),
+            Ok(OverlayEvent::Key { key }) if key == "a"
+        )));
         let mut cursor = events.get_cursor_current();
         for phase in [BevyTouchPhase::Started, BevyTouchPhase::Ended] {
             app.world_mut()
@@ -1297,7 +1315,11 @@ mod tests {
         let events = app
             .world()
             .resource::<bevy::ecs::message::Messages<SoliteEvent>>();
-        assert!(cursor.read(events).any(|event| event.0.name == "clicked"));
+        assert!(
+            cursor
+                .read(events)
+                .any(|event| matches!(event.0.decode(), Ok(OverlayEvent::Clicked)))
+        );
         app.world_mut()
             .entity_mut(window)
             .get_mut::<Window>()

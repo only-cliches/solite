@@ -1,6 +1,15 @@
+import { createEventBridge } from "solite-runtime";
+
+type UiEvent =
+  | { name: "rows"; payload: { target: string; count: number } }
+  | { name: "clear"; payload: { target: string } }
+  | { name: "select"; payload: { target: string; value: string } }
+  | { name: "wheel"; payload: { target: string; deltaY: number } };
+
+const events = createEventBridge<UiEvent>();
 
 function App() {
-  const targetLabel = globalThis.state.targetLabel || "Pane";
+  const targetLabel = String(globalThis.state.targetLabel || "Pane");
   const textValue = String(globalThis.state.text || "");
   const radioAValue = Boolean(globalThis.state.radioA);
 
@@ -28,10 +37,7 @@ function App() {
           onClick={() => {
             const next = Math.max(1, Number(globalThis.state.rows || 24)) + 1;
             globalThis.state.rows = next;
-            sendEvent(
-              "action",
-              JSON.stringify({ type: "rows", target: targetLabel, count: next }),
-            );
+            events.emit({ name: "rows", payload: { target: targetLabel, count: next } });
           }}
         >
           + Add Row
@@ -49,10 +55,7 @@ function App() {
             globalThis.state.radioB = false;
             globalThis.state.password = "";
             globalThis.state.selectValue = "";
-            sendEvent(
-              "action",
-              JSON.stringify({ type: "clear", target: targetLabel }),
-            );
+            events.emit({ name: "clear", payload: { target: targetLabel } });
           }}
         >
           Clear
@@ -144,10 +147,7 @@ function App() {
         value={globalThis.state.selectValue ?? ""}
         onChange={(event) => {
           globalThis.state.selectValue = event.value;
-          sendEvent(
-            "select",
-            JSON.stringify({ target: targetLabel, value: event.value }),
-          );
+          events.emit({ name: "select", payload: { target: targetLabel, value: event.value } });
         }}
       >
         <option value="" disabled selected hidden>Choose..</option>
@@ -162,10 +162,7 @@ function App() {
         class="rows"
         onWheel={(event) => {
           globalThis.state.wheelCount = Number(globalThis.state.wheelCount || 0) + 1;
-          sendEvent(
-            "wheel",
-            JSON.stringify({ target: targetLabel, deltaY: event.deltaY }),
-          );
+          events.emit({ name: "wheel", payload: { target: targetLabel, deltaY: event.deltaY } });
         }}
         onScroll={(event) => {
           globalThis.state.scrollTop = event.scrollTop;

@@ -35,7 +35,18 @@ const RED_URL: &str = "solite-image://red";
 const BLUE_URL: &str = "solite-image://blue";
 const BROKEN_URL: &str = "solite-image://broken"; // intentionally never registered
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "name", content = "payload", rename_all = "camelCase")]
+enum ImageEvent {
+    Loaded { which: String },
+    Failed { which: String },
+}
+
+impl solite::FromUiEvent for ImageEvent {}
+
 const COMPONENT: &str = r#"
+import { createEventBridge } from "solite-runtime";
+const events = createEventBridge();
 
 function App() {
   globalThis.state = globalThis.state || {};
@@ -47,16 +58,16 @@ function App() {
       <img
         class="tile"
         src={globalThis.__OX_VALID_URL}
-        onLoad={(ev) => {
-          sendEvent("img:load", { which: "valid", target: ev.target });
+        onLoad={() => {
+          events.emit({ name: "loaded", payload: { which: "valid" } });
         }}
       />
 
       <img
         class="tile broken"
         src={globalThis.__OX_BROKEN_URL}
-        onError={(ev) => {
-          sendEvent("img:error", { which: "broken", target: ev.target });
+        onError={() => {
+          events.emit({ name: "failed", payload: { which: "broken" } });
           globalThis.state.labelText = "load failed";
         }}
       />
@@ -66,8 +77,8 @@ function App() {
       <img
         class="tile"
         src={showRed ? globalThis.__OX_RED_URL : globalThis.__OX_BLUE_URL}
-        onLoad={(ev) => {
-          sendEvent("img:load", { which: "dynamic", target: ev.target });
+        onLoad={() => {
+          events.emit({ name: "loaded", payload: { which: "dynamic" } });
         }}
       />
 
@@ -199,7 +210,15 @@ impl ApplicationHandler<()> for AppState {
                 // print to stdout.
                 if let Some(rx) = self.events.as_mut() {
                     while let Ok(ev) = rx.try_recv() {
-                        println!("[js event] {} {:?}", ev.name, ev.payload);
+                        match ev.decode::<ImageEvent>() {
+                            Ok(ImageEvent::Loaded { which }) => {
+                                println!("[js event] loaded {which}")
+                            }
+                            Ok(ImageEvent::Failed { which }) => {
+                                println!("[js event] failed {which}")
+                            }
+                            Err(error) => eprintln!("Invalid image event: {error}"),
+                        }
                     }
                 }
 

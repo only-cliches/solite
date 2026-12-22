@@ -1,5 +1,20 @@
 # Migrating to Solite 0.4
 
+## Typed events in 0.4.1
+
+- Replace `sendEvent(name, JSON.stringify(payload))` with
+  `events.emit({ name, payload })` on a `createEventBridge` instance. Omit
+  `payload` for a unit variant.
+- Replace host event listeners registered through `addEventListener` with
+  `events.on(name, handler)`. The handler takes the payload directly. Call the
+  returned function to unsubscribe.
+- Replace Rust's `dispatch_runtime_event` with `dispatch_host_event(&event)`
+  and handle its serialization result. Decode received events with
+  `event.decode::<YourUiEvent>()` before matching on them. In Bevy, call it on
+  the event inside `SoliteEvent` or `SoliteWorldEvent`.
+
+See the [event bridge guide](EVENTS.md) for the Rust enum format and binding export.
+
 ## Input and rendering
 
 Mouse, wheel, touch and keyboard dispatch now return `Result<InputResult, InputError>`. Update custom `WinitEventTarget` implementations to forward the result. Use the returned `consumed` flag to decide whether gameplay should receive the same event. A hover can request a repaint while still allowing the game to handle motion.

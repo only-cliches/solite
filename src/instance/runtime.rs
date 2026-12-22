@@ -2051,18 +2051,16 @@ impl super::InstanceCore {
         self.state.clone()
     }
 
-    /// Dispatch a custom event from the Rust host into the JS runtime.
-    ///
-    /// JS code can subscribe with `addEventListener(name, listener)` or
-    /// `__sol_addEventListener(name, listener)`. The listener receives an object
-    /// containing `type`, `detail`, and `payload`; `payload` is an alias for
-    /// `detail` for convenience.
-    pub fn dispatch_runtime_event(
+    /// Dispatch a typed event to listeners registered with `createEventBridge`.
+    pub fn dispatch_host_event(
         &mut self,
-        name: impl AsRef<str>,
-        payload: serde_json::Value,
-    ) -> TickResult {
-        let result = self.js.dispatch_runtime_event(name.as_ref(), &payload);
+        event: &impl ToUiEvent,
+    ) -> Result<TickResult, HostEventError> {
+        Ok(self.dispatch_event_envelope(HostEventEnvelope::encode(event)?))
+    }
+
+    pub(crate) fn dispatch_event_envelope(&mut self, event: HostEventEnvelope) -> TickResult {
+        let result = self.js.dispatch_runtime_event(&event.name, &event.payload);
         if result.needs_paint {
             self.needs_paint = true;
         }

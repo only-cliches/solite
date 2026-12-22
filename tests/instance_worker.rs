@@ -8,6 +8,32 @@ use solite::{Insets, Instance, InstanceConfig, MouseEvent, ViewportColorScheme, 
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(serde::Serialize)]
+#[serde(tag = "name", content = "payload", rename_all = "kebab-case")]
+enum HostEvent {
+    Start,
+    Inspect,
+    LoadImage(String),
+    Ping,
+    Echo(String),
+}
+
+impl solite::ToUiEvent for HostEvent {}
+
+#[derive(Debug, PartialEq, serde::Deserialize)]
+#[serde(tag = "name", content = "payload", rename_all = "kebab-case")]
+enum UiEvent {
+    Done,
+    State(i32),
+    Move(f32),
+    Pong,
+    ImageError,
+    Seen(i32),
+    Echoed(String),
+}
+
+impl solite::FromUiEvent for UiEvent {}
+
 fn mount(
     source: &str,
 ) -> (
@@ -18,11 +44,11 @@ fn mount(
     Instance::new(InstanceConfig::new(gpu.device, gpu.queue, 64, 64), source).unwrap()
 }
 
-fn next_event(events: &mut tokio::sync::mpsc::UnboundedReceiver<solite::Event>) -> solite::Event {
+fn next_event(events: &mut tokio::sync::mpsc::UnboundedReceiver<solite::Event>) -> UiEvent {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         match events.try_recv() {
-            Ok(event) => return event,
+            Ok(event) => return event.decode().unwrap(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -35,27 +61,31 @@ fn next_event(events: &mut tokio::sync::mpsc::UnboundedReceiver<solite::Event>) 
 fn worker_continues_promise_jobs_after_a_single_event() {
     let (mut instance, mut events) = mount(
         r#"
+        import { createEventBridge } from "solite-runtime";
+        const events = createEventBridge();
         export default function App() {
-            addEventListener("start", () => {
+            events.on("start", () => {
                 let chain = Promise.resolve();
                 for (let i = 0; i < 2048; i++) chain = chain.then(() => {});
-                chain.then(() => sendEvent("done", "{}"));
+                chain.then(() => events.emit({ name: "done" }));
             });
             return __sol_createElement("div");
         }
         "#,
     );
-    instance.dispatch_runtime_event("start", json!(null));
-    assert_eq!(next_event(&mut events).name, "done");
+    instance.dispatch_host_event(&HostEvent::Start).unwrap();
+    assert_eq!(next_event(&mut events), UiEvent::Done);
 }
 
 #[test]
 fn synchronous_input_observes_an_earlier_tick() {
     let (mut instance, mut events) = mount(
         r#"
+        import { createEventBridge } from "solite-runtime";
+        const events = createEventBridge();
         export default function App() {
-            addEventListener("inspect", () => {
-                sendEvent("state", JSON.stringify(globalThis.state.value));
+            events.on("inspect", () => {
+                events.emit({ name: "state", payload: globalThis.state.value });
             });
             return __sol_createElement("div");
         }
@@ -64,20 +94,52 @@ fn synchronous_input_observes_an_earlier_tick() {
     instance.pause_painting();
     instance.state().set("value", json!(42));
     instance.tick();
-    instance.dispatch_runtime_event("inspect", json!(null));
+    instance.dispatch_host_event(&HostEvent::Inspect).unwrap();
     instance.resume_painting();
-    assert_eq!(next_event(&mut events).payload, json!(42));
+    assert_eq!(next_event(&mut events), UiEvent::State(42));
+}
+
+#[test]
+fn typed_host_events_stay_on_the_addressed_instance() {
+    let source = r#"
+        import { createEventBridge } from "solite-runtime";
+        const events = createEventBridge();
+        export default function App() {
+            events.on("echo", payload => events.emit({ name: "echoed", payload }));
+            return __sol_createElement("div");
+        }
+        "#;
+    let (mut first, mut first_events) = mount(source);
+    let (mut second, mut second_events) = mount(source);
+    first
+        .dispatch_host_event(&HostEvent::Echo("first".into()))
+        .unwrap();
+    assert_eq!(
+        next_event(&mut first_events),
+        UiEvent::Echoed("first".into())
+    );
+    second
+        .dispatch_host_event(&HostEvent::Echo("second".into()))
+        .unwrap();
+    assert_eq!(
+        next_event(&mut second_events),
+        UiEvent::Echoed("second".into())
+    );
+    assert!(first_events.try_recv().is_err());
+    assert!(second_events.try_recv().is_err());
 }
 
 #[test]
 fn synchronous_pointer_moves_report_paused_and_deliver_in_order() {
     let (mut instance, mut events) = mount(
         r#"
+        import { createEventBridge } from "solite-runtime";
+        const events = createEventBridge();
         export default function App() {
             const node = __sol_createElement("div");
             __sol_setProperty(node, "style", "display:block; width:64px; height:64px");
             __sol_setProperty(node, "onMouseMove", event => {
-                sendEvent("move", JSON.stringify(event.x));
+                events.emit({ name: "move", payload: event.x });
             });
             return node;
         }
@@ -98,7 +160,10 @@ fn synchronous_pointer_moves_report_paused_and_deliver_in_order() {
         instance
             .dispatch_mouse(x, 16.0, MouseEvent::Move { x, y: 16.0 })
             .unwrap();
-        assert_eq!(events.try_recv().unwrap().payload.as_f64(), Some(x.into()));
+        assert_eq!(
+            events.try_recv().unwrap().decode::<UiEvent>().unwrap(),
+            UiEvent::Move(x)
+        );
     }
     assert_eq!(instance.take_send_event_error(), None);
     painted.recv_timeout(TIMEOUT).expect("asynchronous paint");
@@ -174,33 +239,39 @@ fn pending_http_request_does_not_block_events_and_wakes_on_completion() {
 
     let (mut instance, mut events) = mount(
         r#"
+        import { createEventBridge } from "solite-runtime";
+        const events = createEventBridge();
         export default function App() {
             const img = __sol_createElement("img");
-            __sol_setProperty(img, "onError", () => sendEvent("image-error", "{}"));
-            addEventListener("load-image", event => __sol_setProperty(img, "src", event.detail));
-            addEventListener("ping", () => sendEvent("pong", "{}"));
+            __sol_setProperty(img, "onError", () => events.emit({ name: "image-error" }));
+            events.on("load-image", url => __sol_setProperty(img, "src", url));
+            events.on("ping", () => events.emit({ name: "pong" }));
             return img;
         }
         "#,
     );
-    instance.dispatch_runtime_event("load-image", json!(url));
+    instance
+        .dispatch_host_event(&HostEvent::LoadImage(url))
+        .unwrap();
     requested.recv_timeout(TIMEOUT).unwrap();
-    instance.dispatch_runtime_event("ping", json!(null));
-    assert_eq!(next_event(&mut events).name, "pong");
+    instance.dispatch_host_event(&HostEvent::Ping).unwrap();
+    assert_eq!(next_event(&mut events), UiEvent::Pong);
     respond.send(()).unwrap();
-    assert_eq!(next_event(&mut events).name, "image-error");
+    assert_eq!(next_event(&mut events), UiEvent::ImageError);
 }
 
 #[test]
 fn input_observes_pending_state_before_paint_and_reports_consumption() {
     let (mut ui, mut events) = mount(
         r#"
+      import { createEventBridge } from "solite-runtime";
+      const events = createEventBridge();
       export default function App() {
         const node = __sol_createElement('div');
         __sol_setProperty(node,'style','display:block;width:64px;height:64px');
         __sol_setProperty(node,'onPointerDown', e => {
           e.consume();
-          sendEvent('seen', JSON.stringify(globalThis.state.pending));
+          events.emit({ name: "seen", payload: globalThis.state.pending });
         });
         return node;
       }
@@ -214,7 +285,10 @@ fn input_observes_pending_state_before_paint_and_reports_consumption() {
     };
     let result = ui.dispatch_mouse(10., 10., down).unwrap();
     assert!(result.consumed);
-    assert_eq!(events.try_recv().unwrap().payload, json!(42));
+    assert_eq!(
+        events.try_recv().unwrap().decode::<UiEvent>().unwrap(),
+        UiEvent::Seen(42)
+    );
 }
 
 #[test]

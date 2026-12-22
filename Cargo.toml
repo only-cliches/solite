@@ -57,7 +57,7 @@ wgpu = "30.0.1"
 web-time = "1"
 rquickjs = { version = "0.14", features = ["loader", "macro"] }
 tokio = { version = "1", features = ["sync"] }
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 data-url = "0.3"
@@ -101,6 +101,7 @@ oxc_span = "0.135.0"
 image = "0.25"
 stylo = "0.26"
 arboard = "3.4"
+ts-rs = "12.0.1"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dev-dependencies]
 muda = { version = "0.22.2", default-features = false }
@@ -124,6 +125,10 @@ required-features = ["winit", "capture", "jsx-compiler"]
 name = "kitchen_sink"
 path = "examples/kitchen_sink.rs"
 required-features = ["winit", "capture", "jsx-compiler"]
+
+[[example]]
+name = "typed_events"
+required-features = ["jsx-compiler"]
 
 [[example]]
 name = "todo"

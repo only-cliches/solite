@@ -1,5 +1,12 @@
-import { createSignal } from "solite-runtime";
+import { createEventBridge, createSignal } from "solite-runtime";
 import { Bar } from "./Bar";
+
+type DriveControl = "left" | "right" | "brake" | "throttle";
+type UiEvent =
+  | { name: "maxSpeed"; payload: number }
+  | { name: "driveControl"; payload: [DriveControl, boolean] };
+
+const events = createEventBridge<UiEvent>();
 
 type TelemetryKey =
   | "speedMph"
@@ -54,11 +61,11 @@ function valueFromLocalY(localY: number, height: number): number {
 function applyMaxSpeed(value: number): void {
   globalThis.state.maxSpeed = value;
   // Push the new cap back to the Rust simulation.
-  sendEvent("maxSpeed", JSON.stringify(value));
+  events.emit({ name: "maxSpeed", payload: value });
 }
 
 function DrivePad(props: {
-  control: "left" | "right" | "brake" | "throttle";
+  control: DriveControl;
   label: string;
   text: string;
 }) {
@@ -69,7 +76,7 @@ function DrivePad(props: {
     const active = pointers.size > 0;
     if (active === pressed()) return;
     setPressed(active);
-    sendEvent("driveControl", JSON.stringify([props.control, active]));
+    events.emit({ name: "driveControl", payload: [props.control, active] });
   };
 
   const press = (event: SolitePointerEvent) => {

@@ -57,4 +57,4 @@ The arrow keys also work in the browser.
 
 Drag the vertical slider in the top-right of the HUD to set the maximum speed
 (20–50 mph). The slider value is sent back to the Rust simulation via
-`sendEvent`, which clamps the car's top speed accordingly.
+`createEventBridge`. Rust decodes the event and clamps the car's top speed.

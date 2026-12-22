@@ -4,10 +4,9 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::events::Event;
 
-/// Install the `sendEvent(name, payloadJson)` global and the low-level
-/// `__sol_send_event` alias used by the runtime bridge.
 pub(crate) const MAX_SEND_EVENT_PAYLOAD_BYTES: usize = 256 * 1024;
 
+/// Install the private transport used by `createEventBridge`.
 pub(crate) fn install<'js>(
     ctx: Ctx<'js>,
     tx: UnboundedSender<Event>,
@@ -27,7 +26,7 @@ pub(crate) fn install<'js>(
             if payload_json.len() > MAX_SEND_EVENT_PAYLOAD_BYTES {
                 if let Ok(mut error_state) = last_error.lock() {
                     *error_state = Some(format!(
-                        "sendEvent payload too large: {} bytes (max {})",
+                        "UI event payload too large: {} bytes (max {})",
                         payload_json.len(),
                         MAX_SEND_EVENT_PAYLOAD_BYTES
                     ));
@@ -35,24 +34,25 @@ pub(crate) fn install<'js>(
                 return Ok(());
             }
 
-            let payload: serde_json::Value =
-                serde_json::from_str(&payload_json).unwrap_or_else(|err| {
+            let payload = match serde_json::from_str(&payload_json) {
+                Ok(payload) => payload,
+                Err(err) => {
                     if let Ok(mut error_state) = last_error.lock() {
                         *error_state = Some(err.to_string());
                     }
-                    serde_json::Value::Null
-                });
+                    return Ok(());
+                }
+            };
             if let Err(_err) = sender.send(Event { name, payload }) {
                 if let Ok(mut err_state) = last_error.lock() {
-                    *err_state = Some("sendEvent receiver was dropped".into());
+                    *err_state = Some("UI event receiver was dropped".into());
                 }
             }
             Ok(())
         },
     )?;
 
-    globals.set("__sol_send_event", send_fn.clone())?;
-    globals.set("sendEvent", send_fn)?;
+    globals.set("__sol_send_event", send_fn)?;
 
     Ok(())
 }
@@ -72,7 +72,7 @@ mod tests {
         ctx.with(|ctx| {
             install(ctx.clone(), tx, Arc::clone(&last_error)).unwrap();
             let _: rquickjs::Value = ctx
-                .eval(r#"sendEvent("click", JSON.stringify({x: 1}))"#)
+                .eval(r#"__sol_send_event("click", JSON.stringify({x: 1}))"#)
                 .unwrap();
         });
         let ev = rx.try_recv().unwrap();
@@ -86,11 +86,14 @@ mod tests {
         let rt = Runtime::new().unwrap();
         let ctx = Context::full(&rt).unwrap();
         let last_error = Arc::new(Mutex::new(None));
+        let (tx, mut rx) = mpsc::unbounded_channel::<Event>();
         ctx.with(|ctx| {
-            let (_tx, mut _rx) = mpsc::unbounded_channel::<Event>();
-            install(ctx.clone(), _tx, Arc::clone(&last_error)).unwrap();
-            let _: rquickjs::Value = ctx.eval(r#"sendEvent("invalid", "{invalid")"#).unwrap();
+            install(ctx.clone(), tx, Arc::clone(&last_error)).unwrap();
+            let _: rquickjs::Value = ctx
+                .eval(r#"__sol_send_event("invalid", "{invalid")"#)
+                .unwrap();
         });
+        assert!(rx.try_recv().is_err());
         let err = last_error.lock().unwrap().clone();
         assert!(err.is_some_and(|msg| !msg.is_empty()));
     }
@@ -102,7 +105,7 @@ mod tests {
         let last_error = Arc::new(Mutex::new(None));
         let (tx, mut rx) = mpsc::unbounded_channel::<Event>();
         let payload = " ".repeat(MAX_SEND_EVENT_PAYLOAD_BYTES + 1);
-        let code = format!(r#"sendEvent("oversize", "{}")"#, payload);
+        let code = format!(r#"__sol_send_event("oversize", "{}")"#, payload);
         ctx.with(|ctx| {
             install(ctx.clone(), tx, Arc::clone(&last_error)).unwrap();
             let _: rquickjs::Value = ctx.eval(code.as_str()).unwrap();
@@ -125,11 +128,11 @@ mod tests {
         drop(rx);
         ctx.with(|ctx| {
             install(ctx.clone(), tx, Arc::clone(&last_error)).unwrap();
-            let _: rquickjs::Value = ctx.eval(r#"sendEvent("click", "{}")"#).unwrap();
+            let _: rquickjs::Value = ctx.eval(r#"__sol_send_event("click", "{}")"#).unwrap();
         });
         assert_eq!(
             last_error.lock().unwrap().clone().as_deref(),
-            Some("sendEvent receiver was dropped")
+            Some("UI event receiver was dropped")
         );
     }
 }

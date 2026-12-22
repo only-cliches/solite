@@ -27,6 +27,24 @@ mod ui_bundle {
     include!(concat!(env!("OUT_DIR"), "/drive_game_bundle.rs"));
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum DriveControl {
+    Left,
+    Right,
+    Brake,
+    Throttle,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "name", content = "payload", rename_all = "camelCase")]
+enum UiEvent {
+    MaxSpeed(f32),
+    DriveControl((DriveControl, bool)),
+}
+
+impl solite::FromUiEvent for UiEvent {}
+
 pub struct Hud {
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
     watch: SourceProjectWatch,
@@ -98,27 +116,18 @@ impl Hud {
     /// Apply queued slider and pad updates before stepping the simulation.
     pub fn poll_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
-            match event.name.as_str() {
-                "maxSpeed" => {
-                    if let Some(value) = event.payload.as_f64() {
-                        // Keep this range in sync with the slider in ui/index.tsx.
-                        self.max_speed_mph = (value as f32).clamp(20.0, 50.0);
-                    }
+            match event.decode::<UiEvent>() {
+                Ok(UiEvent::MaxSpeed(value)) => {
+                    // Keep this range in sync with the slider in ui/index.tsx.
+                    self.max_speed_mph = value.clamp(20.0, 50.0);
                 }
-                "driveControl" => {
-                    if let Ok((control, pressed)) =
-                        serde_json::from_value::<(String, bool)>(event.payload)
-                    {
-                        match control.as_str() {
-                            "left" => self.pad_input.steer_left = pressed,
-                            "right" => self.pad_input.steer_right = pressed,
-                            "brake" => self.pad_input.brake = pressed,
-                            "throttle" => self.pad_input.throttle = pressed,
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
+                Ok(UiEvent::DriveControl((control, pressed))) => match control {
+                    DriveControl::Left => self.pad_input.steer_left = pressed,
+                    DriveControl::Right => self.pad_input.steer_right = pressed,
+                    DriveControl::Brake => self.pad_input.brake = pressed,
+                    DriveControl::Throttle => self.pad_input.throttle = pressed,
+                },
+                Err(error) => eprintln!("Invalid HUD event: {error}"),
             }
         }
     }

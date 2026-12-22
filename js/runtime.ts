@@ -278,19 +278,12 @@ declare const __sol_getFirstChild: (node: number | NodeHandle) => number | null;
 declare const __sol_getNextSibling: (node: number | NodeHandle) => number | null;
 declare const __sol_getParentNode: (node: number | NodeHandle) => number | null;
 declare const __sol_state_set: (path: string, valueJson: string) => void;
+declare const __sol_send_event: (name: string, payloadJson: string) => void;
 
 declare global {
   // Exported for host + app code.
   var __sol_apply_state_patch: ((path: string, valueJson: string) => void) | undefined;
 }
-
-type RuntimeEventListener = (event: {
-  type: string;
-  detail: unknown;
-  payload: unknown;
-  defaultPrevented: boolean;
-  preventDefault: () => void;
-}) => void;
 
 export interface SoliteBounds {
   readonly x: number; readonly y: number;
@@ -631,29 +624,45 @@ Object.assign(globalThis, {
   __sol_has_synced_writes: () => syncedWrites.size > 0,
 });
 
+type NamedEvent = { name: string };
+type PayloadOf<E> = E extends { payload: infer P } ? P : null;
+type RuntimeEventListener = (payload: unknown) => void;
+
 const runtimeEventListeners = new Map<string, Set<RuntimeEventListener>>();
 
-const addRuntimeEventListener = (
-  type: string,
-  listener: RuntimeEventListener,
-): void => {
-  if (typeof type !== "string" || typeof listener !== "function") {
-    return;
-  }
-  let listeners = runtimeEventListeners.get(type);
-  if (!listeners) {
-    listeners = new Set();
-    runtimeEventListeners.set(type, listeners);
-  }
-  listeners.add(listener);
-};
-
-const removeRuntimeEventListener = (
-  type: string,
-  listener: RuntimeEventListener,
-): void => {
-  runtimeEventListeners.get(type)?.delete(listener);
-};
+export function createEventBridge<
+  Ui extends NamedEvent = never,
+  Host extends NamedEvent = never,
+>() {
+  return {
+    emit(event: Ui): void {
+      const payload = JSON.stringify("payload" in event ? event.payload : null);
+      if (payload === undefined) {
+        throw new TypeError("Event payload must be JSON serializable");
+      }
+      __sol_send_event(event.name, payload);
+    },
+    on<Name extends Host["name"]>(
+      name: Name,
+      listener: (payload: PayloadOf<Extract<Host, { name: Name }>>) => void,
+    ): () => void {
+      const callback: RuntimeEventListener = payload =>
+        listener(payload as PayloadOf<Extract<Host, { name: Name }>>);
+      let listeners = runtimeEventListeners.get(name);
+      if (!listeners) {
+        listeners = new Set();
+        runtimeEventListeners.set(name, listeners);
+      }
+      const subscriptions = listeners;
+      subscriptions.add(callback);
+      return () => {
+        if (subscriptions.delete(callback) && subscriptions.size === 0) {
+          runtimeEventListeners.delete(name);
+        }
+      };
+    },
+  };
+}
 
 const dispatchRuntimeEvent = (type: string, payloadJson: string): number => {
   const listeners = runtimeEventListeners.get(type);
@@ -661,30 +670,11 @@ const dispatchRuntimeEvent = (type: string, payloadJson: string): number => {
     return 0;
   }
 
-  let detail: unknown = null;
-  try {
-    detail = JSON.parse(payloadJson);
-  } catch (_err) {
-    detail = payloadJson;
-  }
-
-  let defaultPrevented = false;
-  const event = {
-    type,
-    detail,
-    payload: detail,
-    get defaultPrevented() {
-      return defaultPrevented;
-    },
-    preventDefault() {
-      defaultPrevented = true;
-    },
-  };
-
+  const payload: unknown = JSON.parse(payloadJson);
   const snapshot = Array.from(listeners);
   for (const listener of snapshot) {
     try {
-      listener(event);
+      listener(payload);
     } catch (err) {
       (globalThis as any).__sol_last_runtime_event_error =
         err instanceof Error ? err.message : String(err);
@@ -693,15 +683,7 @@ const dispatchRuntimeEvent = (type: string, payloadJson: string): number => {
   return snapshot.length;
 };
 
-(globalThis as any).__sol_addEventListener = addRuntimeEventListener;
-(globalThis as any).__sol_removeEventListener = removeRuntimeEventListener;
 (globalThis as any).__sol_dispatch_runtime_event = dispatchRuntimeEvent;
-if (typeof (globalThis as any).addEventListener !== "function") {
-  (globalThis as any).addEventListener = addRuntimeEventListener;
-}
-if (typeof (globalThis as any).removeEventListener !== "function") {
-  (globalThis as any).removeEventListener = removeRuntimeEventListener;
-}
 
 const hyphenateStyleName = (name: string): string =>
   name.replace(/[A-Z]/g, (match) => `-${match.toLowerCase()}`);

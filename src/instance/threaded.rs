@@ -8,8 +8,8 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 
 use crate::events::{
-    ElementHandle, Event, InputError, InputResult, KeyboardEvent, MouseEvent, PointerEvent,
-    PointerId, TouchEvent,
+    ElementHandle, Event, HostEventEnvelope, HostEventError, InputError, InputResult,
+    KeyboardEvent, MouseEvent, PointerEvent, PointerId, ToUiEvent, TouchEvent,
 };
 use crate::js::TickResult;
 use crate::state::StateHandle;
@@ -660,16 +660,16 @@ impl Instance {
         self.state.clone()
     }
 
-    pub fn dispatch_runtime_event(
+    /// Serialize a typed event and queue it for delivery on the instance worker.
+    pub fn dispatch_host_event(
         &mut self,
-        name: impl Into<String>,
-        payload: serde_json::Value,
-    ) -> TickResult {
-        let name = name.into();
+        event: &impl ToUiEvent,
+    ) -> Result<TickResult, HostEventError> {
+        let event = HostEventEnvelope::encode(event)?;
         self.enqueue(move |core| {
-            let _ = core.dispatch_runtime_event(name, payload);
+            core.dispatch_event_envelope(event);
         });
-        Self::pending_result()
+        Ok(Self::pending_result())
     }
 
     #[cfg(feature = "a11y")]

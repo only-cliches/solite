@@ -28,6 +28,29 @@ const BIRDS_URL: &str = "solite-image://birds";
 // editable as normal TSX/CSS without embedding large inline strings.
 const KITCHEN_SINK_DIR: &str = "examples/kitchen_sink";
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "name", content = "payload", rename_all = "camelCase")]
+enum KitchenEvent {
+    Rows {
+        target: String,
+        count: u32,
+    },
+    Clear {
+        target: String,
+    },
+    Select {
+        target: String,
+        value: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Wheel {
+        target: String,
+        delta_y: f64,
+    },
+}
+
+impl solite::FromUiEvent for KitchenEvent {}
+
 struct DemoProject {
     source: SourceProject,
     birds_bytes: Vec<u8>,
@@ -194,10 +217,21 @@ impl App {
     fn drain_events(&mut self) {
         for surface in self.scene.surfaces_mut() {
             while let Ok(event) = surface.data.rx.try_recv() {
-                println!(
-                    "[{} {PROJECT_NAME}] {} {}",
-                    surface.data.label, event.name, event.payload
-                );
+                match event.decode::<KitchenEvent>() {
+                    Ok(KitchenEvent::Rows { target, count }) => {
+                        println!("[{target} {PROJECT_NAME}] rows {count}")
+                    }
+                    Ok(KitchenEvent::Clear { target }) => {
+                        println!("[{target} {PROJECT_NAME}] clear")
+                    }
+                    Ok(KitchenEvent::Select { target, value }) => {
+                        println!("[{target} {PROJECT_NAME}] select {value}")
+                    }
+                    Ok(KitchenEvent::Wheel { target, delta_y }) => {
+                        println!("[{target} {PROJECT_NAME}] wheel {delta_y}")
+                    }
+                    Err(error) => eprintln!("[{PROJECT_NAME}] Invalid UI event: {error}"),
+                }
             }
         }
     }

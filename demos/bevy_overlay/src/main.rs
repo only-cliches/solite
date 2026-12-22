@@ -8,12 +8,23 @@ use solite::bevy::{
     OverlayRect, SoliteCamera, SoliteEvent, SoliteLiveResizePlugin, SolitePlugin, SoliteUi,
 };
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "name", content = "payload", rename_all = "camelCase")]
+enum UiEvent {
+    Increment,
+}
+
+impl solite::FromUiEvent for UiEvent {}
+
 const UI: &str = r#"
+import { createEventBridge } from "solite-runtime";
+const events = createEventBridge();
+
 function App() {
   return <div class="panel">
     <h2>Solite + Bevy</h2>
     <p>Button presses: {() => globalThis.state.count}</p>
-    <button onClick={() => sendEvent("increment", "{}")}>Increment</button>
+    <button onClick={() => events.emit({ name: "increment" })}>Increment</button>
   </div>;
 }
 export default App;
@@ -75,7 +86,7 @@ fn update_count(
     mut count: Local<u32>,
 ) {
     for event in events.read() {
-        if event.0.name == "increment" {
+        if matches!(event.0.decode::<UiEvent>(), Ok(UiEvent::Increment)) {
             *count += 1;
             ui.state().set("count", serde_json::json!(*count));
         }

@@ -12,7 +12,7 @@ Solite renders desktop and mobile app interfaces, game HUDs, and interactive 3D 
 
 - **Cross-platform support.** Target Windows, macOS, Linux, iOS, iPadOS, Android, and browsers with WebGPU. [Platform support](docs/PLATFORMS.md)
 - **Rust toolchain.** Compile and bundle JSX, TSX, and CSS with Cargo, without Node.js or Bun. Reload edits instantly while your game runs.
-- **Bi-directional Reactive state.** Update from Rust and send UI events back to your game.
+- **Reactive state and typed events.** Share state and send typed messages between Rust and TypeScript. [Event bridge](docs/EVENTS.md)
 - **UI composition.** Render multiple independent UI instances in the same frame. Place each anywhere in the window or on a mesh in your 3D scene. [World-space UI guide](docs/WORLD.md)
 - **Input.** Drag items with a mouse, touch, or pen and [navigate menus](docs/NAVIGATION.md) with a keyboard or controller.
 - **Mobile keyboard support.** Text inputs and text areas use the native software keyboard on iOS, iPadOS, and Android, with IME composition, keyboard-aware caret scrolling, and Previous, Next, and Done controls. [Mobile keyboard integration](docs/MOBILE_KEYBOARD.md)
@@ -56,13 +56,16 @@ solite-build = { version = "0.4.0", default-features = false }
 Replace the scaffolded `ui/index.tsx` with your component. It can import other components and stylesheets.
 
 ```tsx
+import { createEventBridge } from "solite-runtime";
 import "./styles.css";
+
+const events = createEventBridge<{ name: "pause" }>();
 
 export default function Hud() {
   return (
     <div class="telemetry">
       <span>{() => Math.round(Number(globalThis.state.speedMph ?? 0))} mph</span>
-      <button onClick={() => sendEvent("pause", "{}")}>Pause</button>
+      <button onClick={() => events.emit({ name: "pause" })}>Pause</button>
     </div>
   );
 }
@@ -157,7 +160,7 @@ Solite accepts TTF, OTF, WOFF, and WOFF2. Use `ui.register_font_from_path("Cockp
 Input dispatch returns `Result<InputResult, InputError>`. Check `consumed` before passing an event to gameplay. See the [0.4 migration guide](docs/MIGRATION.md) for pointer capture, multitouch, and release-based clicks.
 
 - **Accessible controls and pointer interactions.** Use familiar HTML5-style text fields, sliders, checkboxes, radio buttons, and select menus, with form semantics exposed through AccessKit. Forward mouse and touch input for interactions such as dragging sliders, scrollbars, and custom UI elements. The optional `winit` bridge translates window events, and `a11y` connects the UI to screen readers. [Form controls](examples/kitchen_sink.rs) · [Accessibility and touch](examples/a11y_touch.rs)
-- **Game events.** The HUD above reads `speedMph` from the reactive state store. Clicking Pause calls `sendEvent`. Drain the receiver returned at mount with `events.try_recv()` and handle the event named `"pause"` in your game. [HUD state and event handling](demos/drive_game/src/hud.rs)
+- **Host and UI events.** Drain the receiver returned at mount with `events.try_recv()` and decode each event into your Rust enum. Use `dispatch_host_event` to send a typed event back to the UI. [Event bridge](docs/EVENTS.md)
 - **Shared settings.** Register a Serde value with `ui.register_synced(name, value, mode)?`. Choose `SyncMode::Rust`, `SyncMode::Js`, or `SyncMode::Shared` to control who can write after initialization. Each tick publishes queued Rust values first, then validates and commits JS replacements for Rust to read before the next tick. Use the Rust handle’s `get`, `set`, and `on_change` methods or import `synced` from `solite-runtime` for reactive `get`, `set`, and `onChange` in JS.
 
 See [Virtualized collections](docs/COLLECTIONS.md) for large lists, grids, trees, tables, measurement and scrolling.

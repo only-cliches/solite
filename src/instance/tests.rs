@@ -100,7 +100,7 @@ const WHEEL_SCROLL_COMPONENT: &str = r#"
           );
           __sol_setProperty(outer, "onWheel", (event) => {
             globalThis.state.wheel = (globalThis.state.wheel || 0) + 1;
-            sendEvent("wheel", JSON.stringify({ top: event.scrollTop, deltaY: event.deltaY }));
+            __sol_send_event("wheel", JSON.stringify({ top: event.scrollTop, deltaY: event.deltaY }));
           });
           __sol_setProperty(outer, "onScroll", (event) => {
             globalThis.state.scroll = (globalThis.state.scroll || 0) + 1;
@@ -300,7 +300,7 @@ fn take_send_event_error_clears_after_read() {
               const btn = __sol_createElement("button");
               __sol_setProperty(btn, "style", "display:block; width: 200px; height: 80px;");
               __sol_setProperty(btn, "onClick", () => {
-                sendEvent("invalid", "{invalid");
+                __sol_send_event("invalid", "{invalid");
               });
               return btn;
             }
@@ -3819,10 +3819,10 @@ const IMG_LOAD_COMPONENT: &str = r#"
                 function App() {
           const img = __sol_createElement("img");
           __sol_setProperty(img, "onLoad", function(ev) {
-            sendEvent("img:load", JSON.stringify({ target: ev.target }));
+            __sol_send_event("img:load", JSON.stringify({ target: ev.target }));
           });
           __sol_setProperty(img, "onError", function(ev) {
-            sendEvent("img:error", JSON.stringify({ target: ev.target }));
+            __sol_send_event("img:error", JSON.stringify({ target: ev.target }));
           });
           __sol_setProperty(img, "src", globalThis.__OX_IMG_SRC);
           return img;
@@ -3932,7 +3932,7 @@ fn dynamic_src_mutation_fires_load_for_each_new_url() {
             function App() {{
               const img = __sol_createElement("img");
               __sol_setProperty(img, "onLoad", function(ev) {{
-                sendEvent("img:load", JSON.stringify({{ src: __sol_getAttr(ev.target, "src") }}));
+                __sol_send_event("img:load", JSON.stringify({{ src: __sol_getAttr(ev.target, "src") }}));
               }});
               __sol_setProperty(img, "src", globalThis.__OX_FIRST);
               globalThis.__OX_IMG = img;
@@ -6351,7 +6351,7 @@ fn pointer_capture_is_independent_and_cancels_on_focus_loss() {
                 __sol_setProperty(pad, "style", "display:block;width:80px;height:40px");
                 __sol_setProperty(pad, "onPointerDown", e => e.currentTarget.setPointerCapture(e.pointerId));
                 for (const type of ["Move","Up","Cancel"]) {
-                    __sol_setProperty(pad, "onPointer"+type, e => sendEvent(label+type,JSON.stringify(e.pointerId)));
+                    __sol_setProperty(pad, "onPointer"+type, e => __sol_send_event(label+type,JSON.stringify(e.pointerId)));
                 }
                 __sol_insertNode(root, pad, null);
             }
@@ -6422,15 +6422,22 @@ fn pointer_input_reports_consumption_independently_of_paint() {
 #[test]
 fn removing_a_captured_element_invalidates_the_handle() {
     use crate::{TouchEvent, TouchPhase};
+    #[derive(serde::Serialize)]
+    #[serde(tag = "name", content = "payload", rename_all = "camelCase")]
+    enum HostEvent {
+        Remove,
+    }
+    impl crate::ToUiEvent for HostEvent {}
     let (mut ui, _) = make_instance_with(
         r#"
+        import { createEventBridge } from "solite-runtime";
         export default function App() {
             const parent = __sol_createElement("div");
             const node = __sol_createElement("div");
             __sol_setProperty(node,"style","display:block;width:80px;height:60px");
             __sol_setProperty(node,"onPointerDown", e => e.currentTarget.setPointerCapture(e.pointerId));
             __sol_insertNode(parent,node,null);
-            addEventListener("remove", () => __sol_removeNode(parent,node));
+            createEventBridge().on("remove", () => __sol_removeNode(parent,node));
             return parent;
         }"#,
         &[],
@@ -6445,7 +6452,7 @@ fn removing_a_captured_element_invalidates_the_handle() {
     })
     .unwrap();
     assert!(ui.has_pointer_capture(4));
-    ui.dispatch_runtime_event("remove", json!(null));
+    ui.dispatch_host_event(&HostEvent::Remove).unwrap();
     ui.tick();
     assert!(!ui.has_pointer_capture(4));
     assert!(!ui.is_element_valid(hit));

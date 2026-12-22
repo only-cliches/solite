@@ -60,12 +60,131 @@ pub struct TouchEvent {
     pub y: f32,
 }
 
-/// Event emitted from JS via `sendEvent(name, payload)` and received on the
-/// channel returned from [`crate::Instance::new`].
+/// An event received from the UI. Use [`Self::decode`] with your event enum.
 #[derive(Debug, Clone)]
 pub struct Event {
+    pub(crate) name: String,
+    pub(crate) payload: serde_json::Value,
+}
+
+/// A UI-to-host enum using `#[serde(tag = "name", content = "payload")]`.
+pub trait FromUiEvent: serde::de::DeserializeOwned {}
+
+/// A host-to-UI enum using `#[serde(tag = "name", content = "payload")]`.
+pub trait ToUiEvent: serde::Serialize {}
+
+impl Event {
+    /// Decode a queued event against the application's UI event contract.
+    pub fn decode<E: FromUiEvent>(&self) -> Result<E, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "name": self.name,
+            "payload": self.payload,
+        }))
+    }
+}
+
+/// A host event could not be serialized to the event wire format.
+#[derive(Debug)]
+pub enum HostEventError {
+    Serialize(serde_json::Error),
+    InvalidEnvelope(serde_json::Error),
+}
+
+impl std::fmt::Display for HostEventError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Serialize(error) => write!(f, "could not serialize host event: {error}"),
+            Self::InvalidEnvelope(error) => write!(f, "invalid host event envelope: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for HostEventError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Serialize(error) | Self::InvalidEnvelope(error) => Some(error),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HostEventEnvelope {
     pub name: String,
+    #[serde(default)]
     pub payload: serde_json::Value,
+}
+
+impl HostEventEnvelope {
+    pub(crate) fn encode(event: &impl ToUiEvent) -> Result<Self, HostEventError> {
+        let value = serde_json::to_value(event).map_err(HostEventError::Serialize)?;
+        serde_json::from_value(value).map_err(HostEventError::InvalidEnvelope)
+    }
+}
+
+#[cfg(test)]
+mod typed_event_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(tag = "name", content = "payload", rename_all = "camelCase")]
+    enum Ui {
+        Pause,
+        SetVolume { percent: u8 },
+    }
+    impl FromUiEvent for Ui {}
+
+    #[test]
+    fn typed_event_decoding_checks_the_name_and_payload() {
+        let event = |name: &str, payload| Event {
+            name: name.into(),
+            payload,
+        };
+        assert_eq!(
+            event("pause", json!(null)).decode::<Ui>().unwrap(),
+            Ui::Pause
+        );
+        assert_eq!(
+            event("setVolume", json!({"percent": 75}))
+                .decode::<Ui>()
+                .unwrap(),
+            Ui::SetVolume { percent: 75 },
+        );
+        assert!(event("unknown", json!(null)).decode::<Ui>().is_err());
+        assert!(
+            event("setVolume", json!({"percent": "75"}))
+                .decode::<Ui>()
+                .is_err()
+        );
+        assert!(event("setVolume", json!(null)).decode::<Ui>().is_err());
+    }
+
+    #[test]
+    fn typed_host_events_distinguish_bad_envelopes_and_serialization_errors() {
+        #[derive(serde::Serialize)]
+        struct MissingName {
+            payload: u8,
+        }
+        impl ToUiEvent for MissingName {}
+
+        struct Unserializable;
+        impl serde::Serialize for Unserializable {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("serialization failed"))
+            }
+        }
+        impl ToUiEvent for Unserializable {}
+
+        assert!(matches!(
+            HostEventEnvelope::encode(&MissingName { payload: 1 }),
+            Err(HostEventError::InvalidEnvelope(_))
+        ));
+        assert!(matches!(
+            HostEventEnvelope::encode(&Unserializable),
+            Err(HostEventError::Serialize(_))
+        ));
+    }
 }
 
 /// Keyboard event data forwarded from host into [`crate::Instance::dispatch_key`].

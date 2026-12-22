@@ -24,11 +24,14 @@ use solite::{
 };
 
 const DASHBOARD: &str = r##"
+import { createEventBridge } from "solite-runtime";
+const events = createEventBridge();
+
 function Gauge({ title, value, color, event }) {
   function change(n) {
     const next = Math.max(0, Math.min(100, Math.round(n)));
     globalThis.state[value] = next;
-    sendEvent(event, JSON.stringify({value:next}));
+    events.emit({ name: event, payload: { value: next } });
   }
   function drag(e) { change(100 * e.localX / e.currentTarget.getBoundingClientRect().width); }
   return <section class="gauge">
@@ -53,8 +56,8 @@ function App() {
       <Gauge title="Hull integrity" value="hull" color="#ffc56a" event="hull" />
     </div>
     <section class="actions"><div><small>FLIGHT MODE</small><div class="mode">{() => globalThis.state.mode}</div></div>
-      <button onClick={() => sendEvent("boost", "{}")}>Engage boost</button>
-      <button class="secondary" onClick={() => sendEvent("cycle_mode", "{}")}>Cycle mode</button>
+      <button onClick={() => events.emit({ name: "boost" })}>Engage boost</button>
+      <button class="secondary" onClick={() => events.emit({ name: "cycle_mode" })}>Cycle mode</button>
     </section>
     <p class="hint">Drag a gauge, click a control, or move the drone with WASD. A solid target blocks the panel and receives gameplay clicks.</p>
   </main>;
@@ -63,12 +66,15 @@ export default App;
 "##;
 
 const SETTINGS: &str = r##"
+import { createEventBridge } from "solite-runtime";
+const events = createEventBridge();
+
 function App() {
   function adjust(e) {
     const x = Math.max(0, Math.min(1, e.localX / e.currentTarget.getBoundingClientRect().width));
     const value = Math.round(5 + x * 25) / 10;
     globalThis.state.sensitivity = value;
-    sendEvent("sensitivity", JSON.stringify({value}));
+    events.emit({ name: "sensitivity", payload: { value } });
   }
   return <main class="screen settings">
     <header><small>ATLAS / CONFIGURATION</small><h1>Control settings</h1></header>
@@ -82,10 +88,10 @@ function App() {
     <button class="toggle" onClick={() => {
       const value = !globalThis.state.invertY;
       globalThis.state.invertY = value;
-      sendEvent("invert", JSON.stringify({value}));
+      events.emit({ name: "invert", payload: { value } });
     }}>{() => globalThis.state.invertY ? "Vertical controls inverted" : "Invert vertical controls"}</button>
     <div class="settings-readout"><span>Applied configurations</span><strong>{() => globalThis.state.applied}</strong></div>
-    <button onClick={() => sendEvent("apply_settings", "{}")}>Apply configuration</button>
+    <button onClick={() => events.emit({ name: "apply_settings" })}>Apply configuration</button>
     <small class="hint">This is an independent world-space UI instance.</small>
   </main>;
 }
@@ -93,6 +99,9 @@ export default App;
 "##;
 
 const HUD: &str = r##"
+import { createEventBridge } from "solite-runtime";
+const events = createEventBridge();
+
 function App() {
   return <div class="hud">
     <div><small>FLIGHT OPS</small><strong>ATLAS</strong></div>
@@ -100,7 +109,7 @@ function App() {
     <div class="hud-line"><span>Score</span><b>{() => globalThis.state.score}</b></div>
     <div class="hud-line"><span>Blocked clicks</span><b>{() => globalThis.state.occludedClicks}</b></div>
     <div class="hud-line"><span>UI passthrough</span><b>{() => globalThis.state.passthrough ? "ACTIVE" : "READY"}</b></div>
-    <button onClick={() => sendEvent("hud_ping", "{}")}>Ping host</button>
+    <button onClick={() => events.emit({ name: "hud_ping" })}>Ping host</button>
   </div>;
 }
 export default App;
@@ -342,6 +351,22 @@ fn setup(
     ));
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "name", content = "payload", rename_all = "snake_case")]
+enum DashboardEvent {
+    Throttle { value: f64 },
+    Shield { value: f64 },
+    Hull { value: f64 },
+    Boost,
+    CycleMode,
+    Sensitivity { value: f64 },
+    Invert { value: bool },
+    ApplySettings,
+    HudPing,
+}
+
+impl solite::FromUiEvent for DashboardEvent {}
+
 fn world_events(
     mut events: MessageReader<SoliteWorldEvent>,
     panels: Res<Panels>,
@@ -350,58 +375,65 @@ fn world_events(
     mut flight: ResMut<FlightState>,
 ) {
     for message in events.read() {
-        let payload = &message.event.payload;
-        match message.event.name.as_str() {
-            "throttle" | "shield" | "hull" => {
-                if let Some(value) = payload.get("value").and_then(serde_json::Value::as_f64) {
-                    if let Some(state) = registry.state(panels.dashboard) {
-                        state.set(message.event.name.as_str(), serde_json::json!(value));
-                    }
+        use DashboardEvent::*;
+        let event = match message.event.decode::<DashboardEvent>() {
+            Ok(event) => event,
+            Err(error) => {
+                eprintln!("Invalid dashboard event: {error}");
+                continue;
+            }
+        };
+        match event {
+            Throttle { value } | Shield { value } | Hull { value } => {
+                let key = match event {
+                    Throttle { .. } => "throttle",
+                    Shield { .. } => "shield",
+                    _ => "hull",
+                };
+                if let Some(state) = registry.state(panels.dashboard) {
+                    state.set(key, serde_json::json!(value));
                 }
             }
-            "boost" => {
+            Boost => {
                 flight.score += 25;
                 if let Some(state) = registry.state(panels.dashboard) {
                     state.set("score", serde_json::json!(flight.score));
                 }
                 hud.state().set("score", serde_json::json!(flight.score));
             }
-            "cycle_mode" => {
+            CycleMode => {
                 flight.mode = (flight.mode + 1) % MODES.len();
                 if let Some(state) = registry.state(panels.dashboard) {
                     state.set("mode", serde_json::json!(MODES[flight.mode]));
                 }
             }
-            "sensitivity" | "invert" => {
+            Sensitivity { value } => {
                 if let Some(state) = registry.state(panels.settings) {
-                    let key = if message.event.name == "invert" {
-                        "invertY"
-                    } else {
-                        "sensitivity"
-                    };
-                    state.set(
-                        key,
-                        payload
-                            .get("value")
-                            .cloned()
-                            .unwrap_or(serde_json::Value::Null),
-                    );
+                    state.set("sensitivity", serde_json::json!(value));
                 }
             }
-            "apply_settings" => {
+            Invert { value } => {
+                if let Some(state) = registry.state(panels.settings) {
+                    state.set("invertY", serde_json::json!(value));
+                }
+            }
+            ApplySettings => {
                 flight.applied += 1;
                 if let Some(state) = registry.state(panels.settings) {
                     state.set("applied", serde_json::json!(flight.applied));
                 }
             }
-            _ => {}
+            HudPing => {}
         }
     }
 }
 
 fn hud_events(mut events: MessageReader<SoliteEvent>, hud: NonSend<SoliteUi>) {
     for event in events.read() {
-        if event.0.name == "hud_ping" {
+        if matches!(
+            event.0.decode::<DashboardEvent>(),
+            Ok(DashboardEvent::HudPing)
+        ) {
             hud.state().set("passthrough", serde_json::json!(false));
         }
     }

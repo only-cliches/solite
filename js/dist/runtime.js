@@ -7210,62 +7210,49 @@ Object.assign(globalThis, {
   __sol_has_synced_writes: () => syncedWrites.size > 0
 });
 var runtimeEventListeners = /* @__PURE__ */ new Map();
-var addRuntimeEventListener = (type, listener) => {
-  if (typeof type !== "string" || typeof listener !== "function") {
-    return;
-  }
-  let listeners = runtimeEventListeners.get(type);
-  if (!listeners) {
-    listeners = /* @__PURE__ */ new Set();
-    runtimeEventListeners.set(type, listeners);
-  }
-  listeners.add(listener);
-};
-var removeRuntimeEventListener = (type, listener) => {
-  runtimeEventListeners.get(type)?.delete(listener);
-};
+function createEventBridge() {
+  return {
+    emit(event) {
+      const payload = JSON.stringify("payload" in event ? event.payload : null);
+      if (payload === void 0) {
+        throw new TypeError("Event payload must be JSON serializable");
+      }
+      __sol_send_event(event.name, payload);
+    },
+    on(name, listener) {
+      const callback = (payload) => listener(payload);
+      let listeners = runtimeEventListeners.get(name);
+      if (!listeners) {
+        listeners = /* @__PURE__ */ new Set();
+        runtimeEventListeners.set(name, listeners);
+      }
+      const subscriptions = listeners;
+      subscriptions.add(callback);
+      return () => {
+        if (subscriptions.delete(callback) && subscriptions.size === 0) {
+          runtimeEventListeners.delete(name);
+        }
+      };
+    }
+  };
+}
 var dispatchRuntimeEvent = (type, payloadJson) => {
   const listeners = runtimeEventListeners.get(type);
   if (!listeners || listeners.size === 0) {
     return 0;
   }
-  let detail = null;
-  try {
-    detail = JSON.parse(payloadJson);
-  } catch (_err) {
-    detail = payloadJson;
-  }
-  let defaultPrevented = false;
-  const event = {
-    type,
-    detail,
-    payload: detail,
-    get defaultPrevented() {
-      return defaultPrevented;
-    },
-    preventDefault() {
-      defaultPrevented = true;
-    }
-  };
+  const payload = JSON.parse(payloadJson);
   const snapshot2 = Array.from(listeners);
   for (const listener of snapshot2) {
     try {
-      listener(event);
+      listener(payload);
     } catch (err) {
       globalThis.__sol_last_runtime_event_error = err instanceof Error ? err.message : String(err);
     }
   }
   return snapshot2.length;
 };
-globalThis.__sol_addEventListener = addRuntimeEventListener;
-globalThis.__sol_removeEventListener = removeRuntimeEventListener;
 globalThis.__sol_dispatch_runtime_event = dispatchRuntimeEvent;
-if (typeof globalThis.addEventListener !== "function") {
-  globalThis.addEventListener = addRuntimeEventListener;
-}
-if (typeof globalThis.removeEventListener !== "function") {
-  globalThis.removeEventListener = removeRuntimeEventListener;
-}
 var hyphenateStyleName = (name) => name.replace(/[A-Z]/g, (match) => `-${match.toLowerCase()}`);
 var styleToString = (value) => {
   if (value == null || value === false) return "";
@@ -7446,6 +7433,7 @@ export {
   createComponent2 as createComponent,
   createEffect2 as createEffect,
   createElement,
+  createEventBridge,
   createMemo2 as createMemo,
   createSignal2 as createSignal,
   createStore2 as createStore,

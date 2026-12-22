@@ -7,4 +7,5 @@ publish = false
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["std", "async_executor", "bevy_asset", "bevy_log", "bevy_winit", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_ui", "bevy_ui_render", "bevy_text", "default_font", "multi_threaded", "x11"] }
 solite = { path = "../..", features = ["bevy", "jsx-compiler"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"

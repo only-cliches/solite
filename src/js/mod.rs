@@ -1026,9 +1026,7 @@ impl JsContext {
 
     /// Dispatch a custom event from Rust into the JS runtime.
     ///
-    /// JS code can subscribe with `addEventListener(type, listener)` or the
-    /// namespaced `__sol_addEventListener(type, listener)`. The listener receives
-    /// `{ type, detail, payload, defaultPrevented, preventDefault }`.
+    /// Dispatch to the callbacks registered by the typed JS bridge.
     pub(crate) fn dispatch_runtime_event(
         &self,
         event_name: &str,
@@ -2229,7 +2227,7 @@ mod tests {
                         function App() {
               const btn = __sol_createElement("button");
               __sol_setProperty(btn, "onKeyDown", (event) => {
-                sendEvent("down", JSON.stringify(event));
+                __sol_send_event("down", JSON.stringify(event));
               });
               return btn;
             }
@@ -2286,7 +2284,7 @@ mod tests {
                         function App() {
               const btn = __sol_createElement("button");
               __sol_setProperty(btn, "onWheel", (event) => {
-                sendEvent("wheel", JSON.stringify(event));
+                __sol_send_event("wheel", JSON.stringify(event));
               });
               return btn;
             }
@@ -2336,7 +2334,7 @@ mod tests {
               const parent = __sol_createElement("div");
               const child = __sol_createElement("div");
               __sol_setProperty(parent, "onScroll", (event) => {
-                sendEvent("scroll", JSON.stringify(event));
+                __sol_send_event("scroll", JSON.stringify(event));
                 globalThis.state.hit = (globalThis.state.hit || 0) + 1;
               });
               __sol_insertNode(parent, child, null);
@@ -2728,13 +2726,11 @@ mod tests {
 
         let _ = js.mount(
             r#"
-                        addEventListener("host:ping", (event) => {
-              globalThis.state.lastMessage = event.detail.message;
-              sendEvent("seen", JSON.stringify({
-                type: event.type,
-                message: event.payload.message,
-                defaultPrevented: event.defaultPrevented
-              }));
+            import { createEventBridge } from "solite-runtime";
+            const events = createEventBridge();
+            events.on("host:ping", (payload) => {
+              globalThis.state.lastMessage = payload.message;
+              events.emit({ name: "seen", payload });
             });
             function App() {
               const d = __sol_createElement("div");
@@ -2755,14 +2751,7 @@ mod tests {
         assert_eq!(state.get("lastMessage"), Some(json!("hello")));
         let event = rx.try_recv().expect("JS listener should emit event");
         assert_eq!(event.name, "seen");
-        assert_eq!(
-            event.payload,
-            json!({
-                "type": "host:ping",
-                "message": "hello",
-                "defaultPrevented": false
-            })
-        );
+        assert_eq!(event.payload, json!({"message": "hello"}));
     }
 
     #[test]
@@ -2773,12 +2762,16 @@ mod tests {
 
         let _ = js.mount(
             r#"
-                        globalThis.__runtimeEventCalls = 0;
+            import { createEventBridge } from "solite-runtime";
+            const events = createEventBridge();
+            globalThis.__runtimeEventCalls = 0;
             const listener = () => {
               globalThis.__runtimeEventCalls += 1;
             };
-            __sol_addEventListener("host:remove", listener);
-            __sol_removeEventListener("host:remove", listener);
+            const unsubscribe = events.on("host:remove", listener);
+            unsubscribe();
+            const keepListening = events.on("host:remove", listener);
+            unsubscribe();
             function App() {
               const d = __sol_createElement("div");
               __sol_insertNode(d, __sol_createTextNode("runtime remove"), null);
@@ -2798,8 +2791,8 @@ mod tests {
             .with(|ctx| ctx.eval("__runtimeEventCalls"))
             .unwrap();
 
-        assert!(!result.needs_paint);
-        assert_eq!(calls, 0);
+        assert!(result.needs_paint);
+        assert_eq!(calls, 1);
     }
 
     #[test]
@@ -2897,7 +2890,7 @@ mod tests {
               const parent = __sol_createElement("div");
               const child = __sol_createElement("button");
               __sol_setProperty(parent, "onMouseOver", (event) => {
-                sendEvent("over", JSON.stringify(event));
+                __sol_send_event("over", JSON.stringify(event));
               });
               __sol_insertNode(parent, child, null);
               return parent;
@@ -2950,7 +2943,7 @@ mod tests {
             r#"
                         function App() {
               const btn = __sol_createElement("button");
-              __sol_setProperty(btn, "onClick", () => sendEvent("clicked", "{}"));
+              __sol_setProperty(btn, "onClick", () => __sol_send_event("clicked", "{}"));
               return btn;
             }
             export default App;
@@ -3034,7 +3027,7 @@ mod tests {
             r#"
                         function App() {
               const parent = __sol_createElement("div");
-              __sol_setProperty(parent, "onClick", () => sendEvent("parent_clicked", "{}"));
+              __sol_setProperty(parent, "onClick", () => __sol_send_event("parent_clicked", "{}"));
               const child = __sol_createElement("span");
               __sol_insertNode(parent, child, null);
               return parent;

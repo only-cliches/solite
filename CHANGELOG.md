@@ -7,6 +7,8 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Changed
 
+- Replace the raw host and UI event APIs with typed Rust enums and a TypeScript
+  event bridge. See the [event migration guide](docs/MIGRATION.md#typed-events-in-041).
 - Upgrade the vendored Blitz engine to 0.3.0-beta.8. Solite now requires Rust
   1.96 or later. Rust APIs that accept or return DOM node IDs use
   `solite::NodeId`, which includes the node's generation.
