@@ -38,6 +38,15 @@ a bottom inset can use the scalar inset API. See
 [Mobile keyboard hosting](MOBILE_KEYBOARD.md) for focus sessions, IME
 composition, keyboard-aware layout, and device checks.
 
+### Reusing published state
+
+The fullscreen demo compares `Instance::document_revision()` before requesting
+editor or accessibility data. A caret blink can publish new pixels with the
+same revision. Check after worker publication, refresh on adapter activation
+or recreation, and always process pending edit acknowledgments and actions.
+A revision can change even when the serialized editor stays identical.
+Compare the editor fields before encoding them again.
+
 ### Screen readers
 
 The fullscreen demo enables Solite's `a11y` feature and uses AccessKit's
@@ -64,7 +73,9 @@ with its `NativeActivity` host.
   and generates QuickJS bindings at build time.
 - Solite paints UI with Skia on this target and uploads the result to the
   host's wgpu texture. The host can still render the scene and composite the
-  UI with wgpu.
+  UI with wgpu. Opaque pixels skip alpha conversion. Changed frames still
+  upload the full surface. See [performance checks](PERFORMANCE.md#mobile-checks)
+  for simulator timings and the limits of the damage prototype.
 - The Swift adapter uses UIKit for native text entry. The demo reads keyboard
   geometry from its view's keyboard layout guide so floating keyboards can
   report local occlusion without resizing the full window.

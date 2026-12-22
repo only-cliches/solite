@@ -354,3 +354,24 @@ fn synchronous_requests_from_redraw_callbacks_do_not_deadlock() {
         Err(solite::InputError::Reentrant)
     );
 }
+
+#[test]
+fn clean_ticks_and_composition_do_not_publish_new_frames() {
+    let (mut instance, _) = mount(r#"export default () => __sol_createElement("div");"#);
+    let initial = instance.document_revision();
+    let (notify, painted) = mpsc::channel();
+    instance.set_redraw_callback(move || {
+        let _ = notify.send(());
+    });
+    for _ in 0..8 {
+        instance.tick();
+        let _ = instance.render_draw(0, 0, 64, 64);
+    }
+    // This ordered worker barrier observes all preceding ticks without sleeps.
+    let _ = instance.next_wake_deadline();
+    assert_eq!(initial, instance.document_revision());
+    assert!(matches!(painted.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    instance.resize(80, 80);
+    painted.recv_timeout(TIMEOUT).unwrap();
+    assert_ne!(initial, instance.document_revision());
+}

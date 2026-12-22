@@ -149,11 +149,6 @@ impl super::InstanceCore {
                 break;
             }
         }
-        // Solite dispatches its own DOM events. Drop Blitz's queued notifications
-        // so they do not accumulate across layout passes.
-        let mut doc = self.doc.borrow_mut();
-        while doc.pop_pending_event().is_some() {}
-        drop(doc);
         self.collect_controls();
         self.needs_layout = false;
     }
@@ -213,6 +208,11 @@ impl super::InstanceCore {
     }
 
     fn collect_controls(&mut self) {
+        // Solite dispatches its own DOM events. Drop Blitz's queued notifications
+        // so they do not accumulate during scrolling.
+        let mut doc = self.doc.borrow_mut();
+        while doc.pop_pending_event().is_some() {}
+        drop(doc);
         self.document_revision = self.document_revision.wrapping_add(1);
         self.scrollbars = collect_scrollbar_regions(&self.doc.borrow());
         let number_input_ids: Vec<NodeId> = {

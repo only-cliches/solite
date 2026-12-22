@@ -7,6 +7,11 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Changed
 
+- Reduce CPU work for state patches, typed events, scrolling, image loading,
+  virtual lists and text editing. Caret blinking no longer requires layout.
+- Reuse the output texture view and expose `Instance::document_revision()`
+  so native hosts can skip unchanged editor and accessibility updates.
+  See [performance measurements](docs/PERFORMANCE.md#release-measurements).
 - Replace the raw host and UI event APIs with typed Rust enums and a TypeScript
   event bridge. See the [event migration guide](docs/MIGRATION.md#typed-events-in-041).
 - Upgrade the vendored Blitz engine to 0.3.0-beta.8. Solite now requires Rust

@@ -565,3 +565,39 @@ fn selection_and_repeated_hit_tests_reuse_layout() {
     assert_eq!(ui.layout_passes, resized);
     assert!(!ui.tick().needs_paint);
 }
+
+#[test]
+fn blink_damage_matches_full_repaint() {
+    // Prototype a bounded upload only for the app-owned rectangular caret.
+    // Any document change requires full damage, including clipped/transformed
+    // content, shadows, scroll offsets or changes to the surface itself.
+    let (mut ui, id) = field("input", "value:'test'");
+    let visible = ui.read_pixels();
+    let revision = ui.document_revision();
+    let rect = ui.collect_input_carets()[0];
+    let (width, height) = ui.size();
+    let x0 = (rect.x.floor() as usize).saturating_sub(1);
+    let y0 = (rect.y.floor() as usize).saturating_sub(1);
+    let x1 = ((rect.x + rect.width).ceil() as usize + 1).min(width as usize);
+    let y1 = ((rect.y + rect.height).ceil() as usize + 1).min(height as usize);
+    ui.js
+        .inputs
+        .borrow_mut()
+        .get_mut(&id)
+        .unwrap()
+        .force_blink_for_test(std::time::Duration::from_millis(600));
+    ui.tick();
+    let hidden = ui.read_pixels();
+    assert_eq!(revision, ui.document_revision());
+    assert_ne!(visible, hidden);
+    // The old bounds matter when hiding and the new bounds when showing.
+    for (old, new) in [(&visible, &hidden), (&hidden, &visible)] {
+        let mut patched = old.clone();
+        for y in y0..y1 {
+            let row = y * width as usize;
+            let range = (row + x0) * 4..(row + x1) * 4;
+            patched[range.clone()].copy_from_slice(&new[range]);
+        }
+        assert!(patched == *new, "damage missed a changed pixel");
+    }
+}

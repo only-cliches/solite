@@ -3,10 +3,11 @@
 //!
 //! This drives `globalThis.state.phase` from Rust each frame and lets the
 //! Solid component derive every child's position/color from that one value.
-//! The worker publishes one frame per update. Use SOLITE_WAIT_GPU=1 to
+//! The worker may publish intermediate frames. Use SOLITE_WAIT_GPU=1 to
 //! wait for device idle after each composite instead of pipelining frames.
 //! SOLITE_WORKLOAD selects animate (default), text, forms, static or patches.
-//! SOLITE_INSTANCES sets the number of independent panels.
+//! SOLITE_INSTANCES sets the number of independent panels. SOLITE_ACTIVE
+//! limits how many update each frame while all panels are composited.
 //!
 //! Usage:
 //! `cargo run --example perf_animate_elements --release --features jsx-compiler -- <elements> <frames> <width> <height> <warmup_frames>`
@@ -64,6 +65,7 @@ fn build_component(item_count: usize, width: usize, height: usize) -> String {
     let y_limit = (height.saturating_sub(12)).max(1);
     let component = r#"
 
+import { createEffect } from "solite-runtime";
 const ITEM_COUNT = __ITEM_COUNT__;
 const ITEMS = Array.from({ length: ITEM_COUNT }, (_, i) => i);
 
@@ -77,6 +79,9 @@ function style(i) {
 }
 
 function App() {
+    createEffect(() => globalThis.state.phase, phase => {
+        if (phase != null) __sol_state_set("applied", String(phase));
+    });
     return <div style="position:relative;width:__WIDTH__px;height:__HEIGHT__px;overflow:hidden;background:#091021;">
         {ITEMS.map(i => __ITEM__)}
     </div>;
@@ -120,6 +125,9 @@ fn run_benchmark(
     let count = std::env::var("SOLITE_INSTANCES")
         .map_or(1, |s| s.parse::<usize>().unwrap())
         .max(1);
+    let active = std::env::var("SOLITE_ACTIVE")
+        .map_or(count, |s| s.parse::<usize>().unwrap())
+        .min(count);
     let wait = std::env::var_os("SOLITE_WAIT_GPU").is_some();
     let component_source = compile_component_source_or_identity(&build_component(
         if patches { 1 } else { element_count },
@@ -146,8 +154,11 @@ fn run_benchmark(
         )
         .expect("create instance");
         let (tx, rx) = std::sync::mpsc::channel();
+        let applied = instance.state();
         instance.set_redraw_callback(move || {
-            let _ = tx.send(Instant::now());
+            let now = Instant::now();
+            let sequence = applied.get("applied").and_then(|v| v.as_u64());
+            let _ = tx.send((sequence, now));
         });
         panels.push((instance.state(), instance, rx));
     }
@@ -169,10 +180,14 @@ fn run_benchmark(
     });
     let drain = || device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     drain();
-    println!("panels={count} init={:?} wait_gpu={wait}", init.elapsed());
+    println!(
+        "panels={count} active={active} init={:?} wait_gpu={wait}",
+        init.elapsed()
+    );
     let mut published = Vec::new();
     let mut composition = Vec::new();
     let mut completions = Vec::new();
+    let mut extra = 0;
     let mut total = Instant::now();
     let mut draws = Vec::with_capacity(count);
     for frame in 0..(frames + warmup_frames) {
@@ -181,24 +196,36 @@ fn run_benchmark(
             total = Instant::now();
         }
         let start = Instant::now();
-        for (state, instance, _) in &mut panels {
+        for (state, instance, _) in &mut panels[..active] {
             if patches {
-                for i in 0..element_count {
-                    state.set("phase", json!(frame * element_count + i));
+                for i in 1..element_count {
+                    state.set("score", json!(frame * element_count + i));
                 }
-            } else {
-                state.set("phase", json!(frame + 1));
             }
+            // The final patch is acknowledged by the component, so another
+            // worker wake cannot make a partially applied batch look complete.
+            state.set("phase", json!(frame + 1));
             instance.tick();
         }
         draws.clear();
         let mut ready = start;
-        for (_, instance, rx) in &panels {
-            let timestamp = rx
-                .recv_timeout(Duration::from_secs(60))
-                .expect("worker failed to publish");
-            assert!(timestamp >= start, "stale worker notification");
-            ready = ready.max(timestamp);
+        for (_, _, rx) in &panels[..active] {
+            loop {
+                let (sequence, timestamp) = rx
+                    .recv_timeout(Duration::from_secs(60).saturating_sub(start.elapsed()))
+                    .expect("worker failed to publish");
+                if sequence == Some((frame + 1) as u64) {
+                    ready = ready.max(timestamp);
+                    break;
+                }
+                extra += 1;
+                assert!(
+                    start.elapsed() < Duration::from_secs(60),
+                    "phase was never applied"
+                );
+            }
+        }
+        for (_, instance, _) in &panels {
             draws.push(instance.render_draw(0, 0, width as u32, height as u32));
         }
         let compose = Instant::now();
@@ -224,11 +251,18 @@ fn run_benchmark(
         }
     }
     drain();
+    extra += panels
+        .iter()
+        .map(|(_, _, rx)| rx.try_iter().count())
+        .sum::<usize>();
+    println!("additional publications={extra}");
     let elapsed = total.elapsed().as_secs_f64() * 1000.;
     println!(
         "benchmark: elements={element_count} viewport={width}x{height} frames={frames} warmup={warmup_frames}"
     );
-    println!("{}", bench_stats("publish", &published, elapsed));
+    if active > 0 {
+        println!("{}", bench_stats("publish", &published, elapsed));
+    }
     println!("{}", bench_stats("composition", &composition, elapsed));
     if wait {
         println!("{}", bench_stats("complete", &completions, elapsed));

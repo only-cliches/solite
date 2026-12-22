@@ -49,7 +49,10 @@ pub(crate) fn js_value<'js>(
     match value {
         Value::Null => Ok(rquickjs::Value::new_null(ctx.clone())),
         Value::Bool(b) => b.into_js(ctx),
-        Value::Number(n) => n.as_f64().expect("JSON number").into_js(ctx),
+        Value::Number(n) => match n.as_f64() {
+            Some(number) => number.into_js(ctx),
+            None => ctx.json_parse(n.to_string()),
+        },
         Value::String(s) => s.as_str().into_js(ctx),
         Value::Array(_) | Value::Object(_) => ctx.json_parse(value.to_string()),
     }

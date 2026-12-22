@@ -64,7 +64,11 @@ Scale is 1. The worker callback timestamps texture publication. One update per
 panel is in flight, with GPU execution pipelined across frames. FPS includes
 composition and a final device drain. Set SOLITE_WAIT_GPU to include a device
 drain per frame and measure latency. A static workload submits state unrelated
-to the document. The patches workload writes the same key in order.
+to the document. The patches workload submits N−1 ordered writes to
+`score` and one final `phase` marker. A component effect acknowledges the marker.
+Only callbacks with the matching sequence complete a sample. Additional
+publications are counted separately, including warm-up. Set `SOLITE_ACTIVE`
+to 0 or 1 to composite every panel with zero or one receiving updates.
 
 ```sh
 cargo build --locked --release --features jsx-compiler --example perf_animate_elements
@@ -84,3 +88,120 @@ Linux. For per-operation counts and durations, set SOLITE_PROFILE=1 **at
 compile time**. Each stderr record gives the stage and elapsed nanoseconds.
 Spans nest, so do not sum them. Logging perturbs timing. Compare throughput
 with profiling disabled, using the same adapter and warm-up on both builds.
+
+## Release measurements
+
+Apple M1 Max, macOS arm64, headless wgpu Metal, release, default features
+plus `jsx-compiler`, scale 1. Compare `42e335d` and the optimized library
+using the **same** current benchmark source in both checkouts. The old
+example timed requests before the worker finished. The table shows the
+median of three run medians in milliseconds, 100 frames per run after
+10 warm-ups at 640 × 480, including submission of state through publication.
+
+| Workload | Before | After |
+|---|---:|---:|
+| 1,000 patches | 7.437 | 5.103 |
+| 100 animated elements | 1.343 | 1.312 |
+| 100 text blocks | 0.643 | 0.503 |
+| 50 inputs | 0.552 | 0.564 |
+| 100 static nodes with unrelated state writes | 0.492 | 0.515 |
+
+Patch latency decreased 31.4%. Median run p95 moved from 8.006 to 5.500 ms,
+p99 from 9.267 to 6.645 ms and throughput from 131 to 191 frames/s.
+Large batches still produced intermediate publications, about one per batch.
+Reversing the build order for five more runs of 200 frames after 20 warm-ups
+gave 0.551 → 0.493 ms for forms and 0.473 → 0.469 ms for static nodes.
+Small differences were sensitive to run order. Clean ticks without writes
+are checked separately in CI for zero publications and unchanged revision.
+
+With a GPU drain each frame, 100 animated elements took 1.261 ms to publish,
+0.032 ms for host composition submission and 2.362 ms end to end at p50
+(2.829 ms p95, 3.186 ms p99). Short scaling checks with 15 samples after
+three warm-ups gave 10.022 and 51.913 ms to publish 1,000 and 5,000 animated
+elements respectively. 10,000 static nodes with unrelated writes took 4.663 ms.
+Avoid writing unrelated state every frame. JavaScript can still invalidate
+layout conservatively. Reuse `render_draw` for clean surfaces instead of
+forcing a synchronous render.
+
+### Stage comparisons
+
+The isolated Rust benchmark measures QuickJS ticks after queuing 1,000
+numeric writes, with 100 samples after five warm-ups. The other columns use
+the editor and world workloads above in release mode. All values are medians
+in milliseconds. These single runs had varying machine load. Use paired
+runs for conclusions about speed and deterministic tests for skipped work.
+
+| Through stage | Patch dispatch | Editor layout | Editor paint | Three surfaces |
+|---|---:|---:|---:|---:|
+| 1 · Measurement | 7.924 | 0.038 | 0.969 | 3.123 |
+| 2 · Bridge and resources | 6.464 | 0.123 | 1.131 | 3.754 |
+| 3 · Invalidation | 4.848 | 0.044 | 1.198 | 2.359 |
+| 4 · Collections and input | 4.903 | 0.028 | 0.648 | 2.068 |
+| 5 · Mobile | 5.303 | 0.067 | 1.068 | 2.070 |
+
+Dispatch improved 33.1% overall. At 100 patches the median fell from 703 to
+464 µs. Searching for an unchanged key behind 1,000 writes took 4.25 µs,
+so the ordered queue remains linear. An isolated Node 24 experiment deferred
+the bundled runtime's flush until the last of 1,000 writes. Median time over
+40 batches after 10 warm-ups fell from 594 to 195 µs, but an effect saw one
+update instead of 1,000. Production keeps per-write notifications.
+
+A 100-input profile recorded 100 editor synchronizations across 71 paints.
+A clean pointer round trip took 13 µs at p50 and 56 µs at p99. Behind a
+state update it took 365 µs and 2,361 µs respectively. Avoid synchronous
+worker queries while submitting large updates. Pointer delivery stays ordered.
+
+### Stage 6 · Composition and damage
+
+For each panel count below run the following with 0, 1 and all panels active.
+
+```sh
+for n in 1 4 16 64; do
+  for k in 0 1 "$n"; do
+    SOLITE_INSTANCES=$n SOLITE_ACTIVE=$k /usr/bin/time -l "$bench" 10 24 320 180 4
+  done
+done
+```
+
+Times are medians in ms. Initialization and peak process RSS include all
+panels in the fully active run. Cached composition includes host submission.
+
+| Panels | Cached composition | Publish one | Publish all | Init (s) | Peak MiB |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 0.032 | 0.631 | 0.631 | 0.089 | 59 |
+| 4 | 0.036 | 0.697 | 1.791 | 0.232 | 252 |
+| 16 | 0.056 | 0.657 | 19.627 | 0.874 | 886 |
+| 64 | 0.103 | 0.624 | 50.325 | 3.600 | 1193 |
+
+Update only panels whose data changed. At 64 simultaneous updates throughput
+was 18.9 frames/s. In a separate instrumented 16-panel run, median scene
+construction took 12 µs, bind group creation 1.8 µs and renderer submission
+9,775 µs per panel. With one panel and 100 animated elements, JavaScript
+took 1,355 µs, layout 482 µs, scene construction 59 µs and submission
+1,012 µs. Logging and concurrent builds affected these profiles. Investigate
+concurrent submission before adding retained scenes, bind group caches or
+draw batching.
+
+`blink_damage_matches_full_repaint` copies only the affected pixel rectangle
+between full readbacks and verifies both blink directions byte for byte.
+This tests the bounds of a simple caret. Transforms, clips, shadows and
+overlapping changes still need coverage and a measured total cost win before
+partial uploads can ship. Production repaints the full surface on damage.
+
+### Mobile checks
+
+On the iPhone 17 simulator, an instrumented fullscreen dashboard recorded
+116 paints in 255 ticks. Median Skia painting took 1.242 ms, alpha conversion
+1.937 ms and texture upload submission 1.601 ms. Total CPU paint took
+4.987 ms at p50. These exclude GPU completion. Keep the CPU backend until
+physical hardware comparisons justify a change.
+
+The mobile demo and a separate touch fixture exercised rotation, keyboard
+editing, four-direction scrolling, inertia and accepted/rejected drops on
+iPhone 17 and iPad mini A17 Pro (26.5), iPad mini 6 (17.5), Android 13
+(API 33, three buttons) and Android 17 (API 37, gestures). Native automation
+checked accessibility focus and actions. On Android 17, 125 ms swipes
+occasionally failed under concurrent load and passed in isolation. Android
+13 dropped characters in rapid adb text injection on both revisions.
+Gboard taps passed. Emulator results do not establish physical frame pacing,
+battery use, spoken screen-reader behavior or GPU cost.
