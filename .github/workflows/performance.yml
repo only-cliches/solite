@@ -26,8 +26,8 @@ jobs:
           npm ci
           ./node_modules/.bin/esbuild collections.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/collections.test.mjs"
           node --test "$RUNNER_TEMP/collections.test.mjs"
-      - name: Install headless Vulkan driver
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - name: Install Linux build dependencies and headless Vulkan driver
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev mesa-vulkan-drivers
       - name: Check layout, damage, image and publication invariants
         run: |
           cargo test --locked --lib --test instance_worker -- \

@@ -22,6 +22,8 @@ jobs:
           node-version: '24'
       - run: node --test platform/web/text_input.test.mjs
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Install Fontconfig development files
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
       - run: cargo run --locked --example typed_events --features jsx-compiler -- --check
       - run: npm ci
         working-directory: js
