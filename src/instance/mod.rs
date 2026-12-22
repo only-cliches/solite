@@ -265,6 +265,7 @@ pub struct InstanceCore {
     text_context_menu_request: Option<crate::TextContextMenu>,
     needs_paint: bool,
     needs_layout: bool,
+    blink_only: bool,
     document_revision: u64,
     #[cfg(test)]
     layout_passes: usize,

@@ -568,18 +568,42 @@ fn selection_and_repeated_hit_tests_reuse_layout() {
 
 #[test]
 fn blink_damage_matches_full_repaint() {
-    // Prototype a bounded upload only for the app-owned rectangular caret.
-    // Any document change requires full damage, including clipped/transformed
-    // content, shadows, scroll offsets or changes to the surface itself.
-    let (mut ui, id) = field("input", "value:'test'");
-    let visible = ui.read_pixels();
-    let revision = ui.document_revision();
-    let rect = ui.collect_input_carets()[0];
-    let (width, height) = ui.size();
-    let x0 = (rect.x.floor() as usize).saturating_sub(1);
-    let y0 = (rect.y.floor() as usize).saturating_sub(1);
-    let x1 = ((rect.x + rect.width).ceil() as usize + 1).min(width as usize);
-    let y1 = ((rect.y + rect.height).ceil() as usize + 1).min(height as usize);
+    let (mut ui, id) = field(
+        "input",
+        "value:'test', style:'margin: 47px 22px; background: #3388aa88; transform: rotate(4deg); box-shadow: 0 0 8px #f40a;'",
+    );
+    ui.resize_with_scale_factor(220, 160, 1.5);
+    while ui.tick().jobs_pending {}
+    ui.render();
+    let mut reference = Vec::new();
+    for iteration in 0..4 {
+        let revision = ui.document_revision();
+        ui.js
+            .inputs
+            .borrow_mut()
+            .get_mut(&id)
+            .unwrap()
+            .force_blink_for_test(std::time::Duration::from_millis(600));
+        assert!(ui.tick().needs_paint);
+        ui.render();
+        assert_eq!(ui.document_revision(), revision);
+        let pixels = ui.read_painted_pixels();
+        if iteration < 2 {
+            reference.push(pixels);
+        } else {
+            // Metal can round blended shadow pixels differently across full
+            // submissions. Allow one channel step at those seams.
+            let max_error = pixels
+                .iter()
+                .zip(&reference[iteration - 2])
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(max_error <= 1, "blink {iteration} differs by {max_error}");
+        }
+    }
+    assert!(reference[0] != reference[1]);
+    assert_eq!(ui.painter.partial_paints, 2);
     ui.js
         .inputs
         .borrow_mut()
@@ -587,17 +611,39 @@ fn blink_damage_matches_full_repaint() {
         .unwrap()
         .force_blink_for_test(std::time::Duration::from_millis(600));
     ui.tick();
-    let hidden = ui.read_pixels();
-    assert_eq!(revision, ui.document_revision());
-    assert_ne!(visible, hidden);
-    // The old bounds matter when hiding and the new bounds when showing.
-    for (old, new) in [(&visible, &hidden), (&hidden, &visible)] {
-        let mut patched = old.clone();
-        for y in y0..y1 {
-            let row = y * width as usize;
-            let range = (row + x0) * 4..(row + x1) * 4;
-            patched[range.clone()].copy_from_slice(&new[range]);
+    ui.set_scrollbar_theme(None);
+    ui.render();
+    assert_eq!(ui.painter.partial_paints, 2);
+}
+
+#[test]
+#[ignore = "performance measurement"]
+fn measure_caret_damage() {
+    let (mut ui, id) = field("input", "value:'test'");
+    ui.resize(1280, 720);
+    for partial in [false, true] {
+        let mut samples = Vec::new();
+        for frame in 0..110 {
+            ui.js
+                .inputs
+                .borrow_mut()
+                .get_mut(&id)
+                .unwrap()
+                .force_blink_for_test(std::time::Duration::from_millis(600));
+            ui.tick();
+            ui.blink_only &= partial;
+            let start = web_time::Instant::now();
+            ui.render();
+            ui.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            if frame >= 10 {
+                samples.push(start.elapsed());
+            }
         }
-        assert!(patched == *new, "damage missed a changed pixel");
+        samples.sort_unstable();
+        eprintln!(
+            "partial={partial} p50 {:?} p95 {:?} p99 {:?}",
+            samples[49], samples[94], samples[98]
+        );
     }
+    assert_eq!(ui.painter.partial_paints, 108);
 }

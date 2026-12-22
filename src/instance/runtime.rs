@@ -55,6 +55,7 @@ impl super::InstanceCore {
         // `tick()` more often.
         let blink_flipped = self.advance_input_blink();
         if blink_flipped {
+            self.blink_only |= !self.needs_paint;
             self.needs_paint = true;
         }
 
@@ -133,11 +134,13 @@ impl super::InstanceCore {
     }
 
     pub(super) fn invalidate_layout(&mut self) {
+        self.blink_only = false;
         self.needs_layout = true;
         self.needs_paint = true;
     }
 
     pub(super) fn resolve_layout(&mut self) {
+        self.blink_only = false;
         // Resolve subscribers in the same frame as scrolling. Bound feedback
         // when a callback continually changes its own measured size.
         for pass in 0..5 {
@@ -257,7 +260,7 @@ impl super::InstanceCore {
                 &self.spinners,
                 self.scrollbar_theme,
                 self.scale_factor,
-                #[cfg(target_os = "ios")]
+                std::mem::take(&mut self.blink_only),
                 &self.texture,
                 #[cfg(not(target_os = "ios"))]
                 &self.texture_view,
@@ -291,7 +294,11 @@ impl super::InstanceCore {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_pixels(&mut self) -> Vec<u8> {
         let _ = self.render();
+        self.read_painted_pixels()
+    }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn read_painted_pixels(&self) -> Vec<u8> {
         let width = self.texture.width();
         let height = self.texture.height();
         let queue = self.painter.queue();
@@ -1287,6 +1294,7 @@ impl super::InstanceCore {
     }
 
     fn refresh_scroll(&mut self) {
+        self.blink_only = false;
         // A scroll observer may adjust the mounted rows or change other styles.
         if self.needs_layout || self.keyboard_frame().visible || self.js.notify_layout() {
             self.invalidate_layout();
@@ -2742,6 +2750,7 @@ impl super::InstanceCore {
     /// Full CSS scrollbar theming (`scrollbar-color`, `::-webkit-scrollbar`)
     /// awaits a stylo build that exposes the property in servo mode.
     pub fn set_scrollbar_theme(&mut self, theme: Option<ScrollbarTheme>) {
+        self.blink_only = false;
         self.scrollbar_theme = theme.map(|t| t.to_colors());
         self.needs_paint = true;
     }

@@ -6467,3 +6467,18 @@ mod data;
 mod editor;
 mod navigation;
 mod world;
+
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn submission_schedules_follow_device_identity() {
+    use crate::renderer_schedule::DeviceSchedule;
+    let (device, _) = pollster::block_on(try_make_test_device()).unwrap();
+    let clone = Arc::clone(&device);
+    let (other, _) = pollster::block_on(try_make_test_device()).unwrap();
+    let first = DeviceSchedule::for_device(&device);
+    assert!(Arc::ptr_eq(&first, &DeviceSchedule::for_device(&clone)));
+    assert!(!Arc::ptr_eq(&first, &DeviceSchedule::for_device(&other)));
+    let weak = Arc::downgrade(&first);
+    drop(first);
+    assert!(weak.upgrade().is_none());
+}

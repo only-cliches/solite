@@ -225,6 +225,7 @@ impl super::InstanceCore {
             editor_gesture: Default::default(),
             needs_paint: true,
             needs_layout: true,
+            blink_only: false,
             document_revision: 0,
             #[cfg(test)]
             layout_passes: 0,
@@ -416,6 +417,7 @@ impl super::InstanceCore {
             editor_gesture: Default::default(),
             needs_paint: true,
             needs_layout: true,
+            blink_only: false,
             document_revision: 0,
             #[cfg(test)]
             layout_passes: 0,
@@ -621,6 +623,7 @@ impl super::InstanceCore {
             editor_gesture: Default::default(),
             needs_paint: true,
             needs_layout: true,
+            blink_only: false,
             document_revision: 0,
             #[cfg(test)]
             layout_passes: 0,

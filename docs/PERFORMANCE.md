@@ -182,11 +182,58 @@ took 1,355 µs, layout 482 µs, scene construction 59 µs and submission
 concurrent submission before adding retained scenes, bind group caches or
 draw batching.
 
-`blink_damage_matches_full_repaint` copies only the affected pixel rectangle
-between full readbacks and verifies both blink directions byte for byte.
-This tests the bounds of a simple caret. Transforms, clips, shadows and
-overlapping changes still need coverage and a measured total cost win before
-partial uploads can ship. Production repaints the full surface on damage.
+A follow-up prototype put a process-wide mutex around Vello submission. On
+the same Mac with 24 frames and four warm-ups, three runs at 16 active panels
+had median publication times of 15.106 ms without the mutex and 8.091 ms
+with it. At 64 panels the medians were 51.202 ms and 52.735 ms, respectively.
+The 64-panel mutex run also reached 174 ms p99. This suggests contention
+matters at 16 panels, but a global lock is not a consistent improvement and
+would serialize unrelated devices. It was removed after the experiment.
+The native Vello path now limits concurrent submissions to two for groups
+of up to 32 painters sharing the same `Arc<wgpu::Device>`. Scene construction
+remains parallel, and the permit is released after submission without a
+device wait. Unrelated devices get independent schedules. Groups above 32
+keep parallel submission because bounds of two and eight both slowed the
+64-panel workload. Skia uploads and single-threaded WASM use their existing
+submission paths.
+
+The final scheduler was compared with the previous implementation in three
+alternating runs per case, using the same settings as the table above. Values
+are medians across runs in milliseconds.
+
+| Active panels | p50 before → after | p95 before → after | p99 before → after |
+|---:|---:|---:|---:|
+| 1 | 0.705 → 0.639 | 0.937 → 0.869 | 1.054 → 0.999 |
+| 16 | 13.876 → 9.430 | 19.828 → 16.579 | 21.503 → 23.913 |
+| 64 | 54.117 → 52.342 | 78.952 → 76.553 | 86.132 → 82.170 |
+
+The 16-panel median improved by 32%, while p99 varied and increased in this
+comparison. The 64-panel case runs without the limit, so its numbers show
+run-to-run variation. These measurements cover Metal.
+
+### Caret damage
+
+A blink can change only the Solite-owned caret overlay. Solite takes the
+union of its previous and current bounds in physical pixels and captures the
+region from a full render of each blink state. Subsequent blinks copy the
+matching pixels into the output texture. The copied pixels retain the original renderer output, including transparency,
+clipping, transforms and shadows. A comparison between two full Metal passes
+can vary by one channel step at blended shadow edges. It skips
+scene construction, rasterization and layout on a cache hit.
+
+The cache holds at most two regions, each at most one eighth of the surface.
+Resize, layout, scrolling, resource changes and other paint requests drop the
+cache. The first two blinks on a stable document still require full paints.
+Document changes continue to repaint the whole surface.
+
+```sh
+cargo test --locked --release --lib measure_caret_damage -- --ignored --nocapture
+```
+
+At 1280 × 720 on M1 Max Metal, 100 samples after ten warm-ups measured
+1.487 ms p50, 1.822 ms p95 and 4.644 ms p99 for full paints. Warm cached
+paints took 0.219 ms p50, 0.270 ms p95 and 0.310 ms p99. Both paths include
+a device wait. The benchmark excludes the initial captures.
 
 ### Mobile checks
 

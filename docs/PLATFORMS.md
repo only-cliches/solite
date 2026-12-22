@@ -38,6 +38,13 @@ a bottom inset can use the scalar inset API. See
 [Mobile keyboard hosting](MOBILE_KEYBOARD.md) for focus sessions, IME
 composition, keyboard-aware layout, and device checks.
 
+### GPU submission
+
+Share the same `Arc<wgpu::Device>` across instances on a native Vello host
+so their submissions use the same device schedule. The schedule limits
+parallel submissions in groups of up to 32 painters. Larger groups keep
+parallel submission. See [composition benchmarks](PERFORMANCE.md#stage-6--composition-and-damage).
+
 ### Reusing published state
 
 The fullscreen demo compares `Instance::document_revision()` before requesting
@@ -73,9 +80,9 @@ with its `NativeActivity` host.
   and generates QuickJS bindings at build time.
 - Solite paints UI with Skia on this target and uploads the result to the
   host's wgpu texture. The host can still render the scene and composite the
-  UI with wgpu. Opaque pixels skip alpha conversion. Changed frames still
-  upload the full surface. See [performance checks](PERFORMANCE.md#mobile-checks)
-  for simulator timings and the limits of the damage prototype.
+  UI with wgpu. Opaque pixels skip alpha conversion. Stable caret blinks can
+  reuse a cached region through a GPU texture copy. Other changes still upload
+  the full surface. See [performance checks](PERFORMANCE.md#caret-damage).
 - The Swift adapter uses UIKit for native text entry. The demo reads keyboard
   geometry from its view's keyboard layout guide so floating keyboards can
   report local occlusion without resizing the full window.

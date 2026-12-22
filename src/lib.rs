@@ -17,6 +17,8 @@ mod navigation;
 mod net;
 mod profile;
 mod renderer;
+#[cfg(all(not(target_os = "ios"), not(target_arch = "wasm32")))]
+mod renderer_schedule;
 mod scene;
 mod scrollbar;
 mod select;

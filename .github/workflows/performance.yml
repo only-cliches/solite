@@ -32,6 +32,6 @@ jobs:
         run: |
           cargo test --locked --lib --test instance_worker -- \
             blink_damage blink_toggles selection_and_repeated img::tests \
-            patches_preserve_json clean_ticks_and_composition --test-threads=1
+            patches_preserve_json clean_ticks_and_composition submission_schedules_follow_device_identity --test-threads=1
       - name: Check editor snapshot reuse
         run: cargo test --manifest-path demos/mobile_fullscreen/Cargo.toml --lib unchanged_snapshots_are_reused

@@ -7,6 +7,9 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Changed
 
+- Repaint only the caret region on repeated blinks over a stable document.
+- Limit concurrent Vello submissions for instances that share a GPU device
+  handle when the group has up to 32 painters.
 - Reduce CPU work for state patches, typed events, scrolling, image loading,
   virtual lists and text editing. Caret blinking no longer requires layout.
 - Reuse the output texture view and expose `Instance::document_revision()`

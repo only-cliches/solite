@@ -13,7 +13,7 @@ use anyrender_skia::{SkiaSceneCache, SkiaScenePainter};
 #[cfg(target_os = "ios")]
 use skia_safe::{AlphaType, Color, ColorType, ImageInfo, SurfaceProps, surfaces};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct InputCaret {
     pub x: f32,
     pub y: f32,
@@ -30,11 +30,22 @@ pub(crate) struct InputSelection {
     pub height: f32,
 }
 
+struct CaretPatch {
+    carets: Vec<InputCaret>,
+    region: (u32, u32, u32, u32),
+    texture: wgpu::Texture,
+}
+
 /// Renderer: blitz-dom layout + paint via the platform-selected backend.
 pub(crate) struct Painter {
     width: u32,
     height: u32,
-    #[cfg(not(target_os = "ios"))]
+    previous_carets: Vec<InputCaret>,
+    patches: Vec<CaretPatch>,
+    #[cfg(test)]
+    pub(crate) partial_paints: usize,
+    #[cfg(all(not(target_os = "ios"), not(target_arch = "wasm32")))]
+    schedule: Arc<crate::renderer_schedule::DeviceSchedule>,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     #[cfg(not(target_os = "ios"))]
@@ -72,7 +83,12 @@ impl Painter {
         Self {
             width,
             height,
-            #[cfg(not(target_os = "ios"))]
+            previous_carets: Vec::new(),
+            patches: Vec::new(),
+            #[cfg(test)]
+            partial_paints: 0,
+            #[cfg(all(not(target_os = "ios"), not(target_arch = "wasm32")))]
+            schedule: crate::renderer_schedule::DeviceSchedule::for_device(&_device),
             device: _device,
             queue,
             #[cfg(not(target_os = "ios"))]
@@ -104,11 +120,46 @@ impl Painter {
         number_spinners: &[NumberSpinner],
         theme_override: Option<ScrollbarColors>,
         scale: f64,
-        #[cfg(target_os = "ios")] target: &wgpu::Texture,
+        blink_only: bool,
+        target: &wgpu::Texture,
         #[cfg(not(target_os = "ios"))] view: &wgpu::TextureView,
     ) {
         if self.width == 0 || self.height == 0 {
             return;
+        }
+
+        // Only blink-only paints can reuse bytes from previous frames. Both
+        // states are captured from full paints to preserve backend pixel output.
+        let region = blink_only
+            .then(|| {
+                caret_damage(
+                    &self.previous_carets,
+                    input_carets,
+                    scale,
+                    self.width,
+                    self.height,
+                )
+            })
+            .flatten();
+        self.previous_carets.clear();
+        self.previous_carets.extend_from_slice(input_carets);
+        if let Some(region) = region {
+            if let Some(patch) = self
+                .patches
+                .iter()
+                .find(|patch| patch.region == region && patch.carets == input_carets)
+            {
+                let _span = crate::profile::span("caret_patch");
+                let (surface, patch_copy, size) = patch_copies(target, patch);
+                self.copy_pixels(patch_copy, surface, size);
+                #[cfg(test)]
+                {
+                    self.partial_paints += 1;
+                }
+                return;
+            }
+        } else {
+            self.patches.clear();
         }
 
         #[cfg(not(target_os = "ios"))]
@@ -137,6 +188,11 @@ impl Painter {
             // Rasterize straight into the host texture on the host device. No CPU
             // readback, no re-upload. `target` must be `Rgba8Unorm` with
             // `STORAGE_BINDING` (see `Instance` texture allocation).
+            #[cfg(not(target_arch = "wasm32"))]
+            let _permit = {
+                let _wait = crate::profile::span("submission_wait");
+                self.schedule.enter()
+            };
             let _span = crate::profile::span("submission");
             self.vello
                 .render_to_texture(
@@ -218,13 +274,107 @@ impl Painter {
             );
             self.skia_cache.next_gen();
         }
+        if let Some(region) = region {
+            let (_, _, width, height) = region;
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("solite caret patch"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let patch = CaretPatch {
+                carets: input_carets.to_vec(),
+                region,
+                texture,
+            };
+            let (surface, patch_copy, size) = patch_copies(target, &patch);
+            self.copy_pixels(surface, patch_copy, size);
+            if self.patches.len() == 2 {
+                self.patches.remove(0);
+            }
+            self.patches.push(patch);
+        }
+    }
+
+    fn copy_pixels(
+        &self,
+        source: wgpu::TexelCopyTextureInfo<'_>,
+        destination: wgpu::TexelCopyTextureInfo<'_>,
+        size: wgpu::Extent3d,
+    ) {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(source, destination, size);
+        self.queue.submit([encoder.finish()]);
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
         // The output texture is reallocated by the caller.
+        self.patches.clear();
+        self.previous_carets.clear();
         self.width = width;
         self.height = height;
     }
+}
+
+fn patch_copies<'a>(
+    target: &'a wgpu::Texture,
+    patch: &'a CaretPatch,
+) -> (
+    wgpu::TexelCopyTextureInfo<'a>,
+    wgpu::TexelCopyTextureInfo<'a>,
+    wgpu::Extent3d,
+) {
+    let (x, y, width, height) = patch.region;
+    (
+        wgpu::TexelCopyTextureInfo {
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            ..target.as_image_copy()
+        },
+        patch.texture.as_image_copy(),
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    )
+}
+
+fn caret_damage(
+    previous: &[InputCaret],
+    next: &[InputCaret],
+    scale: f64,
+    width: u32,
+    height: u32,
+) -> Option<(u32, u32, u32, u32)> {
+    let mut bounds: Option<Rect> = None;
+    for caret in previous.iter().chain(next) {
+        let [x, y, w, h] = [caret.x, caret.y, caret.width, caret.height];
+        if ![x, y, w, h].iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let rect = Affine::scale(scale).transform_rect_bbox(Rect::new(
+            x.into(),
+            y.into(),
+            (x + w).into(),
+            (y + h).into(),
+        ));
+        bounds = Some(bounds.map_or(rect, |bounds| bounds.union(rect)));
+    }
+    let bounds = bounds?.inflate(1.0, 1.0);
+    let x = bounds.x0.floor().clamp(0.0, width.into()) as u32;
+    let y = bounds.y0.floor().clamp(0.0, height.into()) as u32;
+    let w = bounds.x1.ceil().clamp(x.into(), width.into()) as u32 - x;
+    let h = bounds.y1.ceil().clamp(y.into(), height.into()) as u32 - y;
+    (w > 0 && h > 0 && u64::from(w) * u64::from(h) <= u64::from(width) * u64::from(height) / 8)
+        .then_some((x, y, w, h))
 }
 
 #[cfg(any(target_os = "ios", test))]
