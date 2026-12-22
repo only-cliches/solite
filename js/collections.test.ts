@@ -51,3 +51,17 @@ test("stable keys preserve measured heights through insertion and filtering", ()
   assert.equal(filtered.heightAt(1), 30);
   assert.equal(filtered.offset(2), 42);
 });
+
+test("linear construction matches prefix sums across bucket boundaries", () => {
+  for (const count of [0, 1, 7, 8, 9, 1025, 100_000]) {
+    const keys = Array.from({ length: count }, (_, i) => i);
+    const index = new HeightIndex(keys, (_, i) => i % 9 + 1);
+    let sum = 0;
+    for (const i of keys) {
+      assert.equal(index.offset(i), sum);
+      assert.equal(index.indexAt(sum), i);
+      sum += i % 9 + 1;
+    }
+    assert.equal(index.total, sum);
+  }
+});

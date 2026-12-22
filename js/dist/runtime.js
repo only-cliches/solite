@@ -5707,9 +5707,9 @@ var HeightIndex = class {
   measured = /* @__PURE__ */ new Map();
   tree;
   positions;
-  constructor(keys, estimate, previous) {
+  constructor(keys, estimate, previous, positions = makeIndex(keys)) {
     this.keys = [...keys];
-    this.positions = makeIndex(keys);
+    this.positions = positions;
     this.heights = keys.map((key, index) => {
       const prior = previous?.measured.get(key);
       const height = prior ?? estimate(key, index);
@@ -5717,7 +5717,11 @@ var HeightIndex = class {
       return finitePositive(height, "row height");
     });
     this.tree = Array(this.heights.length + 1).fill(0);
-    for (let i = 0; i < this.heights.length; i++) this.add(i, this.heights[i]);
+    for (let i = 1; i < this.tree.length; i++) {
+      this.tree[i] += this.heights[i - 1];
+      const parent = i + (i & -i);
+      if (parent < this.tree.length) this.tree[parent] += this.tree[i];
+    }
   }
   indexOf(key) {
     return this.positions.get(key);
@@ -5782,8 +5786,9 @@ var mergeStyle = (style, required) => {
   return { ...style || {}, ...required };
 };
 var readItems = (source) => typeof source === "function" ? source() : source;
-var itemKeys = (items, key) => {
+var itemKeys = (items, key, previous) => {
   const keys = items.map((item, index) => key ? key(item, index) : index);
+  if (previous && previous.length === keys.length && keys.every((k, i) => k === previous[i])) return previous;
   if (new Set(keys).size !== keys.length) {
     throw new RangeError("Virtual collection keys must be unique");
   }
@@ -5842,7 +5847,8 @@ function VirtualList(props) {
   let heightIndex = new HeightIndex([], () => defaultEstimate);
   let initialized = false;
   const items = createMemo2(() => readItems(props.items));
-  const keys = createMemo2(() => itemKeys(items(), props.key));
+  let previousKeys;
+  const keys = createMemo2(() => previousKeys = itemKeys(items(), props.key, previousKeys));
   const indexByKey = createMemo2(() => makeIndex(keys()));
   const estimate = (index) => {
     const source = props.itemHeight;
@@ -5856,7 +5862,7 @@ function VirtualList(props) {
     const anchorIndex = previous.keys.length ? previous.indexAt(oldTop) : 0;
     const anchorOffset = previous.keys.length ? oldTop - previous.offset(anchorIndex) : 0;
     const oldAnchorKey = previous.keys[anchorIndex];
-    heightIndex = new HeightIndex(nextKeys, (_key, index) => estimate(index), previous);
+    heightIndex = new HeightIndex(nextKeys, (_key, index) => estimate(index), previous, indexByKey());
     if (initialized && oldAnchorKey !== void 0) {
       let anchorKey = oldAnchorKey;
       let nextAnchorIndex = heightIndex.indexOf(anchorKey);
@@ -6085,7 +6091,8 @@ function VirtualGrid(props) {
   const cellHandles = /* @__PURE__ */ new Map();
   let viewport;
   const items = createMemo2(() => readItems(props.items));
-  const keys = createMemo2(() => itemKeys(items(), props.key));
+  let previousKeys;
+  const keys = createMemo2(() => previousKeys = itemKeys(items(), props.key, previousKeys));
   const indexByKey = createMemo2(() => makeIndex(keys()));
   createEffect2(() => {
     const validKeys = indexByKey();

@@ -105,11 +105,16 @@ export class HeightIndex {
   readonly heights: number[];
   readonly measured = new Map<ItemKey, number>();
   private readonly tree: number[];
-  private readonly positions: Map<ItemKey, number>;
+  private readonly positions: ReadonlyMap<ItemKey, number>;
 
-  constructor(keys: readonly ItemKey[], estimate: (key: ItemKey, index: number) => number, previous?: HeightIndex) {
+  constructor(
+    keys: readonly ItemKey[],
+    estimate: (key: ItemKey, index: number) => number,
+    previous?: HeightIndex,
+    positions = makeIndex(keys),
+  ) {
     this.keys = [...keys];
-    this.positions = makeIndex(keys);
+    this.positions = positions;
     this.heights = keys.map((key, index) => {
       const prior = previous?.measured.get(key);
       const height = prior ?? estimate(key, index);
@@ -117,7 +122,12 @@ export class HeightIndex {
       return finitePositive(height, "row height");
     });
     this.tree = Array(this.heights.length + 1).fill(0);
-    for (let i = 0; i < this.heights.length; i++) this.add(i, this.heights[i]);
+    // Each Fenwick bucket forwards its complete sum to its parent once.
+    for (let i = 1; i < this.tree.length; i++) {
+      this.tree[i] += this.heights[i - 1];
+      const parent = i + (i & -i);
+      if (parent < this.tree.length) this.tree[parent] += this.tree[i];
+    }
   }
 
   indexOf(key: ItemKey): number | undefined { return this.positions.get(key); }
@@ -184,8 +194,9 @@ const mergeStyle = (style: CollectionStyle | undefined, required: Record<string,
 const readItems = <T>(source: VirtualListProps<T>["items"]): readonly T[] =>
   typeof source === "function" ? (source as () => readonly T[])() : source;
 
-const itemKeys = <T>(items: readonly T[], key: VirtualListProps<T>["key"]): ItemKey[] => {
+const itemKeys = <T>(items: readonly T[], key: VirtualListProps<T>["key"], previous?: ItemKey[]): ItemKey[] => {
   const keys = items.map((item, index) => key ? key(item, index) : index);
+  if (previous && previous.length === keys.length && keys.every((k, i) => k === previous[i])) return previous;
   if (new Set(keys).size !== keys.length) {
     throw new RangeError("Virtual collection keys must be unique");
   }
@@ -263,7 +274,8 @@ export function VirtualList<T>(props: VirtualListProps<T>): NodeHandle {
   let initialized = false;
 
   const items = createMemo(() => readItems(props.items));
-  const keys = createMemo(() => itemKeys(items(), props.key));
+  let previousKeys: ItemKey[] | undefined;
+  const keys = createMemo(() => previousKeys = itemKeys(items(), props.key, previousKeys));
   const indexByKey = createMemo(() => makeIndex(keys()));
   const estimate = (index: number): number => {
     const source = props.itemHeight;
@@ -277,7 +289,7 @@ export function VirtualList<T>(props: VirtualListProps<T>): NodeHandle {
     const anchorIndex = previous.keys.length ? previous.indexAt(oldTop) : 0;
     const anchorOffset = previous.keys.length ? oldTop - previous.offset(anchorIndex) : 0;
     const oldAnchorKey = previous.keys[anchorIndex];
-    heightIndex = new HeightIndex(nextKeys, (_key, index) => estimate(index), previous);
+    heightIndex = new HeightIndex(nextKeys, (_key, index) => estimate(index), previous, indexByKey());
     if (initialized && oldAnchorKey !== undefined) {
       let anchorKey: ItemKey | undefined = oldAnchorKey;
       let nextAnchorIndex = heightIndex.indexOf(anchorKey);
@@ -495,7 +507,8 @@ export function VirtualGrid<T>(props: VirtualGridProps<T>): NodeHandle {
   let viewport: MeasuredNode | undefined;
 
   const items = createMemo(() => readItems(props.items));
-  const keys = createMemo(() => itemKeys(items(), props.key));
+  let previousKeys: ItemKey[] | undefined;
+  const keys = createMemo(() => previousKeys = itemKeys(items(), props.key, previousKeys));
   const indexByKey = createMemo(() => makeIndex(keys()));
   createEffect(() => {
     const validKeys = indexByKey();

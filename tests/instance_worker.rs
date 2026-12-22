@@ -302,24 +302,31 @@ fn measure_synchronous_input_latency() {
             return node;
         }"#,
     );
-    let mut samples = Vec::new();
-    for i in 0..210 {
-        let x = (i % 64) as f32;
-        let start = Instant::now();
-        let result = instance
-            .dispatch_mouse(x, 16., MouseEvent::Move { x, y: 16. })
-            .unwrap();
-        let elapsed = start.elapsed();
-        assert!(!result.consumed);
-        if i >= 10 {
-            samples.push(elapsed);
+    let state = instance.state();
+    for busy in [false, true] {
+        let mut samples = Vec::new();
+        for i in 0..210 {
+            let x = (i % 64) as f32;
+            if busy {
+                state.set("counter", json!(i));
+                instance.tick();
+            }
+            let start = Instant::now();
+            let result = instance
+                .dispatch_mouse(x, 16., MouseEvent::Move { x, y: 16. })
+                .unwrap();
+            let elapsed = start.elapsed();
+            assert!(!result.consumed);
+            if i >= 10 {
+                samples.push(elapsed);
+            }
         }
+        samples.sort_unstable();
+        eprintln!(
+            "200 pointer moves 64×64, preceding update={busy}, median {:?}, p95 {:?}, p99 {:?}",
+            samples[99], samples[189], samples[197]
+        );
     }
-    samples.sort_unstable();
-    eprintln!(
-        "200 pointer moves over a static 64×64 surface, median {:?}, p95 {:?}",
-        samples[99], samples[189]
-    );
 }
 
 #[test]
