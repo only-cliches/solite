@@ -2150,9 +2150,26 @@ impl super::InstanceCore {
             let Some(dom_node) = doc.get_node(id) else {
                 continue;
             };
-            if dom_node.element_data().is_some()
-                && let Some(rect) = doc.get_client_bounding_rect(id)
-            {
+            // Standalone DOM text supplies accessible names. Editable text runs
+            // are synthesized separately below for selection and navigation.
+            let text = dom_node.is_text_node();
+            if text {
+                node.set_role(Role::Label);
+                if node.value().is_none_or(|text| text.trim().is_empty()) {
+                    node.set_hidden();
+                }
+            }
+            let bounds_id = if text {
+                // shortcut: use the parent box until Blitz exposes text node fragment bounds.
+                dom_node.parent.filter(|parent| {
+                    doc.get_node(*parent)
+                        .is_some_and(|node| node.element_data().is_some())
+                })
+            } else {
+                dom_node.element_data().map(|_| id)
+            };
+            let rect = bounds_id.and_then(|id| doc.get_client_bounding_rect(id));
+            if let Some(rect) = rect {
                 let scale = self.scale_factor;
                 node.set_bounds(accesskit::Rect::new(
                     rect.x * scale,
@@ -2164,9 +2181,63 @@ impl super::InstanceCore {
             if crate::focus::is_hidden_node(dom_node) {
                 node.set_hidden();
             }
+            if dom_node.is_scroll_container() && dom_node.try_layout_data().is_some() {
+                node.set_clips_children();
+                let (horizontal, vertical) = (
+                    (dom_node.scroll_width() - dom_node.client_width()).max(0.0) as f64,
+                    (dom_node.scroll_height() - dom_node.client_height()).max(0.0) as f64,
+                );
+                if (horizontal > 0.0 || vertical > 0.0) && node.role() == Role::GenericContainer {
+                    node.set_role(Role::ScrollView);
+                }
+                let reversed = dom_node
+                    .final_layout()
+                    .scrollable_overflow_rect
+                    .is_reversed();
+                let offsets = dom_node.scroll_offset();
+                if horizontal > 0.0 {
+                    let (min, max) = if reversed.x {
+                        (-horizontal, 0.0)
+                    } else {
+                        (0.0, horizontal)
+                    };
+                    node.set_scroll_x(offsets.x);
+                    node.set_scroll_x_min(min);
+                    node.set_scroll_x_max(max);
+                    if offsets.x > min {
+                        node.add_action(Action::ScrollLeft);
+                    }
+                    if offsets.x < max {
+                        node.add_action(Action::ScrollRight);
+                    }
+                }
+                if vertical > 0.0 {
+                    let (min, max) = if reversed.y {
+                        (-vertical, 0.0)
+                    } else {
+                        (0.0, vertical)
+                    };
+                    node.set_scroll_y(offsets.y);
+                    node.set_scroll_y_min(min);
+                    node.set_scroll_y_max(max);
+                    if offsets.y > min {
+                        node.add_action(Action::ScrollUp);
+                    }
+                    if offsets.y < max {
+                        node.add_action(Action::ScrollDown);
+                    }
+                }
+            }
 
             if let Some(element) = dom_node.element_data() {
                 enrich_a11y_node_from_attrs(node, element);
+                if &*element.name.local == "label" {
+                    let mut value = String::new();
+                    write_a11y_label_text(dom_node, &mut value);
+                    if node.label().is_none() && !value.trim().is_empty() {
+                        node.set_label(value.trim());
+                    }
+                }
                 if inputs.contains_key(&id) || selects.contains_key(&id) {
                     // Synthetic display text is the control's value, never its name.
                     node.clear_labelled_by();
@@ -2280,6 +2351,24 @@ impl super::InstanceCore {
                 _ => TickResult::default(),
             },
             Action::Click => self.activate_node_via_a11y(node_id, cx, cy),
+            Action::ScrollUp | Action::ScrollDown | Action::ScrollLeft | Action::ScrollRight => {
+                let size = self
+                    .doc
+                    .borrow()
+                    .get_node(node_id)
+                    .filter(|node| node.is_scroll_container() && node.try_layout_data().is_some())
+                    .map(|node| (node.client_width(), node.client_height()));
+                let Some((width, height)) = size else {
+                    return TickResult::default();
+                };
+                let (dx, dy) = match req.action {
+                    Action::ScrollUp => (0.0, height),
+                    Action::ScrollDown => (0.0, -height),
+                    Action::ScrollLeft => (width, 0.0),
+                    _ => (-width, 0.0),
+                };
+                self.scroll_from(node_id, (cx, cy), (dx, dy), &mut false, false)
+            }
             Action::Expand | Action::Collapse => {
                 let open = req.action == Action::Expand;
                 let tree_item = self.doc.borrow().get_node(node_id).is_some_and(|n| {
@@ -2347,7 +2436,18 @@ impl super::InstanceCore {
         if self.js.selects.borrow().contains_key(&node_id) {
             return self.handle_select_click(node_id);
         }
-        let result = self.js.dispatch_event(node_id, "click", cx, cy);
+        let editable = self
+            .js
+            .inputs
+            .borrow()
+            .get(&node_id)
+            .is_some_and(|state| state.is_text_like() && !state.readonly());
+        let mut result = TickResult::default();
+        if editable {
+            self.text_input_activation = self.text_input_activation.wrapping_add(1);
+            result = self.set_focused_node(Some(node_id), cx, cy);
+        }
+        let result = combine_tick_result(result, self.js.dispatch_event(node_id, "click", cx, cy));
         self.needs_paint |= result.needs_paint;
         result
     }
@@ -2850,6 +2950,8 @@ fn enrich_input_a11y_node(node: &mut A11yNode, state: &crate::input::InputState)
         ] {
             node.remove_action(action);
         }
+    } else if state.is_text_like() {
+        node.add_action(Action::Click);
     }
 }
 
@@ -2873,6 +2975,25 @@ fn a11y_target_unavailable(doc: &BaseDocument, id: NodeId) -> bool {
         current = node.parent.and_then(|parent| doc.get_node(parent));
     }
     false
+}
+
+#[cfg(feature = "a11y")]
+fn write_a11y_label_text(node: &blitz_dom::Node, value: &mut String) {
+    if crate::focus::is_hidden_node(node)
+        || node.element_data().is_some_and(|element| {
+            matches!(&*element.name.local, "input" | "textarea" | "select")
+                || element.attr(LocalName::from("aria-hidden")) == Some("true")
+        })
+    {
+        return;
+    }
+    if node.is_text_node() {
+        value.push_str(&node.text_content());
+    } else {
+        for &child in &node.children {
+            write_a11y_label_text(node.with(child), value);
+        }
+    }
 }
 
 /// Apply DOM-derived ARIA semantics (attributes + intrinsic element role) onto
@@ -2932,7 +3053,9 @@ fn enrich_a11y_node_from_attrs(node: &mut A11yNode, element: &blitz_dom::Element
         "a" if has_href && element.attr(LocalName::from("role")).is_none() => {
             node.set_role(Role::Link);
         }
-        "label" => node.set_role(Role::Label),
+        // A label can wrap an input. Treat it as a container so the native
+        // adapter exposes the input while still resolving the label by ID.
+        "label" => node.set_role(Role::GenericContainer),
         _ => {}
     }
     if node.role() == Role::TreeItem

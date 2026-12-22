@@ -15,6 +15,8 @@ history before this changelog was introduced; the repository has no release tags
 
 ### Added
 
+- Expose the mobile fullscreen demo's controls to VoiceOver on iOS and iPadOS
+  and to TalkBack on Android through AccessKit.
 - Add surface-local native keyboard frames, focus sessions for asynchronous IME
   edits, and Solid helpers for keyboard avoidance and chat scroll anchoring.
 - Add native editor, toolbar, form, and chat examples to the mobile fullscreen demo.

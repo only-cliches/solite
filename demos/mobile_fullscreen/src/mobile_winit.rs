@@ -255,6 +255,8 @@ impl MobileApp {
         }
         #[cfg(any(target_os = "ios", target_os = "android"))]
         crate::native_keyboard::drain(instance);
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        crate::mobile_accessibility::drain(instance);
         instance.tick();
         #[cfg(any(target_os = "ios", target_os = "android"))]
         crate::native_keyboard::update_editor(instance);
@@ -266,6 +268,8 @@ impl MobileApp {
             window.set_ime_allowed(false);
         }
         let _retry = present_frame(gpu, demo.car(), instance);
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        crate::mobile_accessibility::publish(instance);
     }
 }
 
@@ -292,6 +296,8 @@ impl ApplicationHandler for MobileApp {
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         #[cfg(any(target_os = "ios", target_os = "android"))]
         crate::native_keyboard::reset();
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        crate::mobile_accessibility::reset();
         self.instance = None;
         self.gpu = None;
         self.clear_controls();

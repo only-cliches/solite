@@ -38,6 +38,25 @@ a bottom inset can use the scalar inset API. See
 [Mobile keyboard hosting](MOBILE_KEYBOARD.md) for focus sessions, IME
 composition, keyboard-aware layout, and device checks.
 
+### Screen readers
+
+The fullscreen demo enables Solite's `a11y` feature and uses AccessKit's
+native adapters to expose the same roles, labels, values, and actions to
+VoiceOver on iOS and iPadOS and to TalkBack on Android 10 and later. The
+adapters expose focus and activation separately so exploring controls with a
+screen reader does not change the text input session. Keyboard accessories
+remain native controls. Text entry goes through the native keyboard. The
+virtual fields currently lack direct TalkBack set-text actions and a
+VoiceOver handoff to the underlying UIKit text responder.
+
+Custom hosts can use `Instance::accessibility_tree` after layout and send
+requests back to `Instance::perform_accessibility_action` on the instance's
+owning thread. Pass the tree in physical pixels to both adapters. The iOS
+adapter converts positions to UIKit points using the host view's scale.
+Attach the Android adapter to an app-owned view that covers the drawable
+surface. The fullscreen demo uses AccessKit's embedded Android delegate
+with its `NativeActivity` host.
+
 ### iOS and iPadOS
 
 - The fullscreen demo uses an XcodeGen project that links a Rust static

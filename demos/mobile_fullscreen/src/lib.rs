@@ -7,6 +7,8 @@
 
 use serde_json::json;
 #[cfg(any(target_os = "ios", target_os = "android"))]
+mod mobile_accessibility;
+#[cfg(any(target_os = "ios", target_os = "android"))]
 mod native_keyboard;
 
 use solite::{FullscreenViewport, Insets, StateHandle, ViewportColorScheme, ViewportEnvironment};
@@ -59,6 +61,8 @@ function App() {
   const open = el("button", "keyboard-toggle", "Keyboard demo");
   __sol_insertNode(header, open, null);
   const panel = el("section", "keyboard-demo");
+  __sol_setProperty(panel, "role", "dialog");
+  __sol_setProperty(panel, "aria-label", "Keyboard lab");
   const actions = el("div", "keyboard-actions");
   const title = el("strong", "", "Keyboard lab");
   const close = el("button", "", "Close");
@@ -120,8 +124,14 @@ function App() {
   display(overlay, false);
   __sol_setProperty(overlayButton, "onClick", () => display(overlay, true));
   __sol_setProperty(overlayClose, "onClick", () => display(overlay, false));
-  __sol_setProperty(open, "onClick", () => display(panel, true, "flex"));
-  __sol_setProperty(close, "onClick", () => { display(panel, false); display(overlay, false); });
+  const showKeyboardLab = visible => {
+    display(panel, visible, "flex");
+    for (const node of [header, dashboard, meters, controls, hint]) {
+      __sol_setProperty(node, "aria-hidden", visible ? "true" : "false");
+    }
+  };
+  __sol_setProperty(open, "onClick", () => showKeyboardLab(true));
+  __sol_setProperty(close, "onClick", () => { showKeyboardLab(false); display(overlay, false); });
   __sol_setProperty(mode, "onClick", () => {
     isChat = !isChat;
     __sol_setText(__sol_getFirstChild(mode), isChat ? "Form" : "Chat");
@@ -539,6 +549,50 @@ mod android_jni {
         errors::ThrowRuntimeExAndDefault,
         objects::{JObject, JString},
     };
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_solite_mobilefullscreen_SoliteActivity_soliteMobileAccessibilityAttach<
+        'a,
+    >(
+        mut env: EnvUnowned<'a>,
+        _this: JObject<'a>,
+        view: JObject<'a>,
+    ) -> i64 {
+        use super::mobile_accessibility::{Activate, AndroidAccessibility, QueueAction};
+        env.with_env(|env| -> jni::errors::Result<i64> {
+            let adapter =
+                accesskit_android::InjectingAdapter::new(env, &view, Activate, QueueAction);
+            Ok(Box::into_raw(Box::new(AndroidAccessibility {
+                adapter,
+                revision: 0,
+            })) as i64)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn Java_dev_solite_mobilefullscreen_SoliteActivity_soliteMobileAccessibilityUpdate(
+        _env: *mut c_void,
+        _this: *mut c_void,
+        handle: i64,
+    ) {
+        let handle =
+            unsafe { &mut *(handle as *mut super::mobile_accessibility::AndroidAccessibility) };
+        super::mobile_accessibility::update(&mut handle.revision, |tree| {
+            handle.adapter.update_if_active(|| tree);
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn Java_dev_solite_mobilefullscreen_SoliteActivity_soliteMobileAccessibilityDetach(
+        _env: *mut c_void,
+        _this: *mut c_void,
+        handle: i64,
+    ) {
+        drop(unsafe {
+            Box::from_raw(handle as *mut super::mobile_accessibility::AndroidAccessibility)
+        });
+    }
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_solite_mobilefullscreen_SoliteActivity_soliteMobileImeEdit<

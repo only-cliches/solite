@@ -6165,7 +6165,9 @@ fn accessibility_form_labels_values_and_actions_follow_live_controls() {
           add("email", "input", {
             id: "email", value: "old", onInput: (event) => { state.typed = event.value; }
           });
-          add("password", "input", { type: "password", value: "secret", "aria-label": "Password" });
+          const passwordLabel = add("passwordLabel", "label", {}, "Password");
+          const password = add("password", "input", { type: "password", value: "secret" });
+          __sol_insertNode(passwordLabel, password, null);
           add("locked", "input", { type: "number", value: "4", readonly: true });
           add("disabled", "input", { type: "radio", disabled: true });
           add("range", "input", { type: "range", value: "20", "aria-labelledby": "email" });
@@ -6189,9 +6191,14 @@ fn accessibility_form_labels_values_and_actions_follow_live_controls() {
     let tree = instance.accessibility_tree();
     let node = |id| &tree.nodes.iter().find(|(key, _)| *key == id).unwrap().1;
     assert_eq!(node(email).labelled_by(), &[label]);
+    assert_eq!(node(label).label(), Some("Email address"));
     assert_eq!(node(email).value(), Some("old"));
     assert!(node(email).bounds().unwrap().width() > 0.0);
     assert_eq!(node(password).role(), Role::PasswordInput);
+    let password_label = id("passwordLabel");
+    assert_eq!(node(password).labelled_by(), &[password_label]);
+    assert_eq!(node(password_label).role(), Role::GenericContainer);
+    assert_eq!(node(password_label).label(), Some("Password"));
     assert_eq!(node(password).value(), None);
     assert!(
         !tree
@@ -6217,6 +6224,13 @@ fn accessibility_form_labels_values_and_actions_follow_live_controls() {
         })
     };
     assert!(request(&mut instance, email, Action::Focus, None).needs_paint);
+    let activation = instance.text_input_state().unwrap().unwrap().activation;
+    assert!(node(email).supports_action(Action::Click));
+    request(&mut instance, email, Action::Click, None);
+    assert_eq!(
+        instance.text_input_state().unwrap().unwrap().activation,
+        activation + 1
+    );
     request(&mut instance, disabled, Action::Focus, None);
     request(&mut instance, disabled, Action::Click, None);
     request(&mut instance, locked, Action::Increment, None);
@@ -6246,6 +6260,56 @@ fn accessibility_form_labels_values_and_actions_follow_live_controls() {
     assert_eq!(node(choice).is_expanded(), Some(true));
     assert!(request(&mut instance, choice, Action::Collapse, None).needs_paint);
     assert!(!request(&mut instance, choice, Action::Collapse, None).needs_paint);
+}
+
+#[cfg(feature = "a11y")]
+#[test]
+fn accessibility_exposes_button_names_and_pages_scrollports() {
+    use accesskit::{Action, ActionRequest, NodeId, Role, TreeId};
+
+    let (mut instance, _) = make_instance_with(
+        r#"
+        export default function App() {
+          const scroll = globalThis.__sol_scroll = __sol_createElement("div");
+          const button = globalThis.__sol_button = __sol_createElement("button");
+          __sol_setProperty(scroll, "style:overflow", "auto");
+          __sol_setProperty(scroll, "style:height", "80px");
+          __sol_setProperty(button, "style:height", "320px");
+          __sol_insertNode(button, __sol_createTextNode("Open form"), null);
+          __sol_insertNode(scroll, button, null);
+          return scroll;
+        }
+        "#,
+        &[],
+    );
+    instance.render();
+    let scroll = NodeId(js_node_id(&instance, "scroll").as_u64());
+    let button = NodeId(js_node_id(&instance, "button").as_u64());
+    let tree = instance.accessibility_tree();
+    let node = |id| &tree.nodes.iter().find(|(key, _)| *key == id).unwrap().1;
+    let label = node(node(button).labelled_by()[0]);
+    assert_eq!(label.role(), Role::Label);
+    assert_eq!(label.value(), Some("Open form"));
+    assert!(label.bounds().unwrap().width() > 0.0);
+    assert_eq!(node(scroll).role(), Role::ScrollView);
+    assert_eq!(node(scroll).scroll_y(), Some(0.0));
+    assert!(node(scroll).supports_action(Action::ScrollDown));
+    assert!(!node(scroll).supports_action(Action::ScrollUp));
+
+    assert!(
+        instance
+            .perform_accessibility_action(&ActionRequest {
+                action: Action::ScrollDown,
+                target_tree: TreeId::ROOT,
+                target_node: scroll,
+                data: None,
+            })
+            .needs_paint
+    );
+    let tree = instance.accessibility_tree();
+    let node = &tree.nodes.iter().find(|(id, _)| *id == scroll).unwrap().1;
+    assert_eq!(node.scroll_y(), Some(80.0));
+    assert!(node.supports_action(Action::ScrollUp));
 }
 
 #[test]

@@ -16,7 +16,7 @@ Solite renders desktop and mobile app interfaces, game HUDs, and interactive 3D 
 - **UI composition.** Render multiple independent UI instances in the same frame. Place each anywhere in the window or on a mesh in your 3D scene. [World-space UI guide](docs/WORLD.md)
 - **Input.** Drag items with a mouse, touch, or pen and [navigate menus](docs/NAVIGATION.md) with a keyboard or controller.
 - **Mobile keyboard support.** Text inputs and text areas use the native software keyboard on iOS, iPadOS, and Android, with IME composition, keyboard-aware caret scrolling, and Previous, Next, and Done controls. [Mobile keyboard integration](docs/MOBILE_KEYBOARD.md)
-- **Accessible controls.** Expose [text fields](docs/EDITING.md), sliders, checkboxes, and other HTML-style controls to screen readers through AccessKit.
+- **Accessible controls.** Expose text fields, sliders, checkboxes, and other HTML-style controls to screen readers through AccessKit. The native demo integrates with VoiceOver and TalkBack. [Platform support](docs/PLATFORMS.md)
 - **[Virtualized collections](docs/COLLECTIONS.md).** Display large inventories, skill trees, and tables without rendering every item at once.
 - **[Small Binary size](#release-binary-size).** The library only adds ~20-26 MB to application binaries, dependong in features.
 

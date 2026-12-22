@@ -11,6 +11,7 @@ import android.view.WindowManager
 import android.view.Choreographer
 import android.view.Gravity
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import dev.solite.textinput.SoliteInputPurpose
@@ -30,10 +31,14 @@ class SoliteActivity : NativeActivity(), SoliteTextInputListener {
     private var toolbar: LinearLayout? = null
     private var toolbarWindow: PopupWindow? = null
     private var keyboardBottom = 0f
+    private var accessibilityHandle = 0L
     private val frameCallback = Choreographer.FrameCallback { syncEditor() }
 
     external fun soliteMobileImeEdit(session: Long, message: String)
     external fun soliteMobileImeSnapshot(): String
+    external fun soliteMobileAccessibilityAttach(view: View): Long
+    external fun soliteMobileAccessibilityUpdate(handle: Long)
+    external fun soliteMobileAccessibilityDetach(handle: Long)
     external fun soliteMobileKeyboardFrame(x: Float, y: Float, width: Float, height: Float,
         visible: Boolean, docked: Boolean, phase: Int, transition: Long, sample: Long)
     companion object {
@@ -75,7 +80,21 @@ class SoliteActivity : NativeActivity(), SoliteTextInputListener {
             publishSurface(view)
             positionToolbar()
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val accessibilityView = View(this).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            }
+            addContentView(accessibilityView,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            accessibilityHandle = soliteMobileAccessibilityAttach(accessibilityView)
+        }
         publishConfiguration(resources.configuration)
+    }
+
+    override fun onDestroy() {
+        if (accessibilityHandle != 0L) soliteMobileAccessibilityDetach(accessibilityHandle)
+        accessibilityHandle = 0L
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -114,6 +133,7 @@ class SoliteActivity : NativeActivity(), SoliteTextInputListener {
     private fun syncEditor() {
         val adapter = editor ?: return
         Choreographer.getInstance().postFrameCallback(frameCallback)
+        if (accessibilityHandle != 0L) soliteMobileAccessibilityUpdate(accessibilityHandle)
         val raw = soliteMobileImeSnapshot()
         if (lastSnapshot == raw) return
         lastSnapshot = raw

@@ -20,6 +20,15 @@ func soliteMobileImeEdit(_ session: UInt64, _ message: UnsafePointer<CChar>) -> 
 @_silgen_name("solite_mobile_ime_snapshot")
 func soliteMobileImeSnapshot(_ bytes: UnsafeMutablePointer<UInt8>?, _ capacity: Int) -> Int
 
+@_silgen_name("solite_mobile_accessibility_attach")
+func soliteMobileAccessibilityAttach(_ view: UnsafeMutableRawPointer) -> OpaquePointer
+
+@_silgen_name("solite_mobile_accessibility_update")
+func soliteMobileAccessibilityUpdate(_ handle: OpaquePointer)
+
+@_silgen_name("solite_mobile_accessibility_detach")
+func soliteMobileAccessibilityDetach(_ handle: OpaquePointer)
+
 @_silgen_name("solite_mobile_set_dark_mode")
 func soliteMobileSetDarkMode(_ enabled: UInt8)
 
@@ -54,6 +63,7 @@ public func soliteMobileInstallViewportReporter() {
 
 final class SoliteViewportReporter: UIViewController, SoliteTextInputSink {
     private var adapter: SoliteTextInputAdapter?
+    private var accessibility: OpaquePointer?
     private var displayLink: CADisplayLink?
     private var probe = UIView()
     private var session: UInt64 = 0
@@ -69,6 +79,7 @@ final class SoliteViewportReporter: UIViewController, SoliteTextInputSink {
     private func installKeyboardReporter() {
         guard displayLink == nil, let surface = view.superview else { return }
         adapter = SoliteTextInputAdapter(surface: surface, sink: self, observeKeyboardInsets: false)
+        accessibility = soliteMobileAccessibilityAttach(Unmanaged.passUnretained(surface).toOpaque())
         probe.isUserInteractionEnabled = false
         probe.isAccessibilityElement = false
         probe.translatesAutoresizingMaskIntoConstraints = false
@@ -90,6 +101,8 @@ final class SoliteViewportReporter: UIViewController, SoliteTextInputSink {
         super.viewDidDisappear(animated)
         displayLink?.invalidate()
         displayLink = nil
+        if let accessibility { soliteMobileAccessibilityDetach(accessibility) }
+        accessibility = nil
         adapter?.detach()
         adapter = nil
         probe.removeFromSuperview()
@@ -183,6 +196,7 @@ final class SoliteViewportReporter: UIViewController, SoliteTextInputSink {
             sendFrame()
         }
         syncEditor()
+        if let accessibility { soliteMobileAccessibilityUpdate(accessibility) }
     }
 
     private func sendFrame() {

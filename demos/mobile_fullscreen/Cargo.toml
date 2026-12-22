@@ -28,13 +28,19 @@ winit = "0.30"
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+accesskit = "=0.25.2"
+solite = { path = "../..", default-features = false, features = ["a11y"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
+accesskit_android = { version = "0.10.0", features = ["embedded-dex"] }
 jni = "0.22"
 winit = { version = "0.30", features = ["android-native-activity"] }
 # rquickjs does not ship bindings for Android's Rust target triples.
 rquickjs = { version = "0.14", features = ["bindgen"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
+accesskit_ios = "0.3.0"
 # rquickjs ships bindings for iOS devices but not the simulator triple.
 # Generate the same QuickJS bindings for the simulator when cross-compiling.
 rquickjs = { version = "0.14", features = ["bindgen"] }
