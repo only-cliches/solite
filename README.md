@@ -1,21 +1,25 @@
 # Solite
 
-**[Play the driving game in your browser](https://only-cliches.github.io/solite/)**
+**Build native app interfaces with Rust, TSX/JSX, and CSS.**
 
-Solite is a lightweight alternative to embedding Chromium for game UI. Write a HUD, inventory, or menu in JSX/HTML and CSS, then draw it over your 3D scene with the same wgpu device your game already uses. Your game owns the window, input, and frame loop.
+Solite renders desktop and mobile app interfaces, game HUDs, and interactive 3D panels directly through wgpu. Use it for a full application window or embed it in an existing renderer. Your app owns the window, input, and frame loop.
+
+![Solite driving demo with a live HUD over a 3D road scene](demo.gif)
+
+**[Play the driving demo in your browser](https://only-cliches.github.io/solite/)**
 
 ## Features
 
-- **Rust toolchain.** Compile and bundle JSX, TSX, and CSS with Cargo, without Node.js or Bun. Reload edits while your game runs.
+- **Cross-platform support.** Target Windows, macOS, Linux, iOS, iPadOS, Android, and browsers with WebGPU. [Platform support](docs/PLATFORMS.md)
+- **Rust toolchain.** Compile and bundle JSX, TSX, and CSS with Cargo, without Node.js or Bun. Reload edits instantly while your game runs.
 - **Bi-directional Reactive state.** Update from Rust and send UI events back to your game.
-- **Overlays and [world-space UI](docs/WORLD.md).** Draw a HUD over the scene or put interactive controls on a 3D mesh in Bevy or your own engine.
+- **UI composition.** Render multiple independent UI instances in the same frame. Place each anywhere in the window or on a mesh in your 3D scene. [World-space UI guide](docs/WORLD.md)
 - **Input.** Drag items with a mouse, touch, or pen and [navigate menus](docs/NAVIGATION.md) with a keyboard or controller.
+- **Mobile keyboard support.** Text inputs and text areas use the native software keyboard on iOS, iPadOS, and Android, with IME composition, keyboard-aware caret scrolling, and Previous, Next, and Done controls. [Mobile keyboard integration](docs/MOBILE_KEYBOARD.md)
 - **Accessible controls.** Expose [text fields](docs/EDITING.md), sliders, checkboxes, and other HTML-style controls to screen readers through AccessKit.
 - **[Virtualized collections](docs/COLLECTIONS.md).** Display large inventories, skill trees, and tables without rendering every item at once.
-- **Cross-platform support.** Target Windows, macOS, Linux, iOS, iPadOS, Android, and [WebAssembly with WebGPU](#webassembly-with-webgpu).
-- **[Small Binary size](#release-binary-size).** Precompiled UI added about 20 MiB to our Linux wgpu test application.
+- **[Small Binary size](#release-binary-size).** The library only adds ~20-26 MB to application binaries, dependong in features.
 
-![Solite driving demo with a live HUD over a 3D road scene](demo.gif)
 
 ## Try the driving demo
 
@@ -27,16 +31,6 @@ cargo run -p solite-drive-game
 
 Drive with the arrow keys. The speedometer reads from the Rust simulation, and dragging the speed-limit slider sends a new cap back to the car. You can edit the HUD’s TSX and CSS while the debug build is running. [Driving demo](demos/drive_game)
 
-### WebAssembly with WebGPU
-
-[Play the driving demo on GitHub Pages](https://only-cliches.github.io/solite/) to see the same Rust simulation, shaders, and TSX HUD share one canvas. You can also [build and serve it locally](demos/drive_game#build-locally).
-
-For your own game, target `wasm32-unknown-unknown` and use the build script and `Instance::new_from_virtual_files` from the quickstart below. Initialize your WebGPU device asynchronously. Solite runs QuickJS, Blitz, and Vello inside the Wasm application. The browser DOM plays no part in UI layout, input hit testing, or rendering.
-
-- **Composition.** Call `ui.tick()` and `ui.render()` on the host thread. The returned `wgpu::TextureView` can be sampled on 3D geometry or composited in any pass. For the overlay helper, call `ui.render_draw(...)` in place of `ui.render()`. Web rendering is synchronous, so cache the result between updates.
-- **Input.** Forward events in logical pixels as on desktop. The optional `winit` bridge works on the web.
-- **Fonts and assets.** The web build includes [Fira Mono](assets/FiraMono-LICENSE) for generic CSS font families. Register custom fonts and images from bytes. Set `InstanceConfig::base_url` to an absolute HTTP(S) URL to resolve relative remote resources. Browser Fetch permissions apply.
-- **Native-only workflows.** Filesystem mounting, watching, and blocking GPU readback are unavailable in the browser. Use precompiled bundles and keep calling `tick()` for pending jobs, animation, and asynchronous resources.
 
 ## Quickstart: Add a HUD to your game
 
@@ -49,7 +43,7 @@ solite-build init ui
 
 This creates `ui/index.tsx`, `ui/styles.css`, `ui/tsconfig.json`, and `ui/runtime.d.ts` for editor/type-checking support.
 
-Use Solite as a runtime dependency and its JSX/TSX compiler as a Cargo build dependency. This compiles your JSX/CSS at build time and saves the files into your binary. For the optional workflow that links the compiler into your game and loads TSX/CSS files dynamically, see [runtime compilation](#optional-compile-jsxtsx-from-files-at-runtime) below.
+Use Solite as a runtime dependency and its JSX/TSX compiler as a Cargo build dependency. This compiles your JSX/CSS at build time and saves the files into your binary. For the optional workflow that links the compiler into your game and loads JSX/CSS files dynamically, see [runtime compilation](#optional-compile-jsxtsx-from-files-at-runtime) below.
 
 ```toml
 [dependencies]
@@ -199,14 +193,7 @@ For Bevy, add `SolitePlugin` after `DefaultPlugins` and mark a 3D camera with `S
 
 For interactive meshes, see [World-space UI](docs/WORLD.md). Run the dashboard and settings example with `cargo run --release --example world_dashboard --features bevy-world-demo`. Custom engines can use `solite::world` without enabling Bevy.
 
-### Mobile fullscreen and desktop driving demo
-
-[`demos/mobile_fullscreen`](demos/mobile_fullscreen) shows how Android and iOS
-hosts feed fullscreen platform values into Solite: physical surface size, device
-scale, safe-area insets, virtual keyboard occlusion, color scheme, and text
-scale. It also runs the same driving game, wgpu scene, and transparent Solite HUD
-in a resizable macOS, Windows, or Linux window. Run it with
-`cargo run --manifest-path demos/mobile_fullscreen/Cargo.toml --features desktop`.
+See [Platform support](docs/PLATFORMS.md) for desktop, mobile, and WebAssembly host setup and demo build instructions.
 
 The CLI includes TypeScript declarations, CSS, and templates for live mounting and release bundles. The Solid 2 runtime ships prebuilt, and the Rust-based JSX compiler handles TSX without a Node.js build step. [Project templates](solite-build/templates)
 
@@ -254,4 +241,4 @@ let project = SourceProject::new("ui");
 let (mut ui, mut events) = project.mount_live(config)?;
 ```
 
-Solite is in alpha. The core crate requires Rust 1.87+ and wgpu 30. The `jsx-compiler` feature and `solite-build` require Rust 1.95+; the Bevy feature requires Rust 1.97.1+. [Examples](examples) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+Solite is in alpha. The core crate requires Rust 1.96+ and wgpu 30. The standalone `solite-build` crate requires Rust 1.95+; the Bevy feature requires Rust 1.97.1+. [Examples](examples) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

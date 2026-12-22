@@ -123,7 +123,7 @@ impl Painter {
                 blitz_paint::paint_scene(
                     &mut scene,
                     document,
-                    scale,
+                    1.0,
                     self.width,
                     self.height,
                     0,
@@ -257,7 +257,7 @@ fn paint_document(
     width: u32,
     height: u32,
 ) {
-    blitz_paint::paint_scene(scene, document, scale, width, height, 0, 0);
+    blitz_paint::paint_scene(scene, document, 1.0, width, height, 0, 0);
     paint_input_selections(scene, input_selections, scale);
     paint_input_carets(scene, input_carets, scale);
     crate::scrollbar::paint_scrollbars(scene, document, scrollbars, scale, theme_override);
@@ -287,7 +287,14 @@ fn paint_input_selections<S: PaintScene>(scene: &mut S, selections: &[InputSelec
             (selection.x + selection.width) as f64,
             (selection.y + selection.height) as f64,
         );
-        scene.fill(Fill::NonZero, Affine::scale(scale), color, None, &rect);
+        scene.fill(
+            Fill::NonZero,
+            Affine::scale(scale),
+            color,
+            None,
+            &rect,
+            anyrender::AntiAliasing::Enabled,
+        );
     }
 }
 
@@ -305,6 +312,7 @@ fn paint_input_carets<S: PaintScene>(scene: &mut S, carets: &[InputCaret], scale
             caret.color,
             None,
             &rect,
+            anyrender::AntiAliasing::Enabled,
         );
     }
 }

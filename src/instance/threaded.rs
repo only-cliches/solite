@@ -1,5 +1,6 @@
 //! Public, thread-safe handle to a worker-owned Solite instance.
 
+use blitz_dom::NodeId;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -42,7 +43,8 @@ pub struct Instance {
     wake: Arc<tokio::sync::Notify>,
     tick_queued: Arc<AtomicBool>,
     viewport: ViewportEnvironment,
-    container_id: usize,
+    keyboard_frame: Option<crate::KeyboardFrame>,
+    container_id: NodeId,
     worker_gate: Arc<WorkerGate>,
     redraw_callback: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 }
@@ -62,7 +64,7 @@ struct Ready {
     state: StateHandle,
     wake: Arc<tokio::sync::Notify>,
     viewport: ViewportEnvironment,
-    container_id: usize,
+    container_id: NodeId,
     events: tokio::sync::mpsc::UnboundedReceiver<Event>,
 }
 
@@ -251,6 +253,7 @@ impl Instance {
                 wake: ready.wake,
                 tick_queued,
                 viewport: ready.viewport,
+                keyboard_frame: None,
                 container_id: ready.container_id,
                 worker_gate,
                 redraw_callback,
@@ -459,7 +462,10 @@ impl Instance {
     }
 
     pub fn set_viewport_environment(&mut self, environment: ViewportEnvironment) {
-        let environment = environment.normalized();
+        let mut environment = environment.normalized();
+        if let Some(frame) = self.keyboard_frame {
+            environment.keyboard_inset = frame.normalized(environment).bottom_inset();
+        }
         if self.viewport == environment {
             return;
         }
@@ -477,6 +483,26 @@ impl Instance {
 
     pub fn viewport_environment(&self) -> ViewportEnvironment {
         self.viewport
+    }
+
+    pub fn set_keyboard_frame(&mut self, frame: crate::KeyboardFrame) -> Result<bool, InputError> {
+        let accepted = self.input_call(move |core| Ok(core.set_keyboard_frame(frame)))?;
+        if accepted {
+            self.keyboard_frame = Some(frame);
+            self.viewport.keyboard_inset = frame.normalized(self.viewport).bottom_inset();
+        }
+        Ok(accepted)
+    }
+
+    pub fn clear_keyboard_frame(&mut self) {
+        if self.keyboard_frame.take().is_some() {
+            self.viewport.keyboard_inset = 0.;
+            self.enqueue(move |core| core.clear_keyboard_frame());
+        }
+    }
+
+    pub fn keyboard_frame(&self) -> Result<crate::KeyboardFrame, InputError> {
+        self.input_call(|core| Ok(core.keyboard_frame()))
     }
 
     // Input observes earlier tasks in FIFO order. Unlike a GPU barrier it
@@ -566,6 +592,14 @@ impl Instance {
         event: crate::TextInputEvent,
     ) -> Result<InputResult, InputError> {
         self.input_call(move |core| core.dispatch_text_input(event))
+    }
+
+    pub fn dispatch_text_input_for_session(
+        &mut self,
+        session: u64,
+        event: crate::TextInputEvent,
+    ) -> Result<InputResult, InputError> {
+        self.input_call(move |core| core.dispatch_text_input_for_session(session, event))
     }
 
     pub fn text_input_state(&self) -> Result<Option<crate::TextInputState>, InputError> {
@@ -749,11 +783,11 @@ impl Instance {
             .unwrap_or(false)
     }
 
-    pub fn input_value(&self, node_id: usize) -> Option<String> {
+    pub fn input_value(&self, node_id: NodeId) -> Option<String> {
         self.call(move |core| core.input_value(node_id)).flatten()
     }
 
-    pub fn set_input_value(&mut self, node_id: usize, value: impl Into<String>) -> bool {
+    pub fn set_input_value(&mut self, node_id: NodeId, value: impl Into<String>) -> bool {
         let value = value.into();
         self.call(move |core| core.set_input_value(node_id, value))
             .unwrap_or(false)
@@ -767,15 +801,15 @@ impl Instance {
         (self.viewport.logical_width, self.viewport.logical_height)
     }
 
-    pub fn container_id(&self) -> usize {
+    pub fn container_id(&self) -> NodeId {
         self.container_id
     }
 
-    pub fn select_node_ids(&self) -> Vec<usize> {
+    pub fn select_node_ids(&self) -> Vec<NodeId> {
         self.call(|core| core.select_node_ids()).unwrap_or_default()
     }
 
-    pub fn set_select_dropdown_open(&mut self, select_id: usize, open: bool) {
+    pub fn set_select_dropdown_open(&mut self, select_id: NodeId, open: bool) {
         self.enqueue(move |core| core.set_select_dropdown_open(select_id, open));
     }
 

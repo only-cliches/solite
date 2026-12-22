@@ -8,6 +8,7 @@
 //! Type-ahead, Alt+Down to open, Alt+Up to close, and PageUp/PageDown step
 //! are supported.
 
+use blitz_dom::NodeId;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -96,12 +97,12 @@ pub struct SelectState {
     pub active_index: Option<usize>,
     /// Node id of the popup overlay `<div>` while the dropdown is open.
     /// `None` while closed.
-    pub popup_root_id: Option<usize>,
+    pub popup_root_id: Option<NodeId>,
     /// One slot per entry in `options`, in the same order. `Some(node_id)`
     /// is the popup option div for that entry; `None` means the option is
     /// hidden (no div mounted) but still occupies its slot so
     /// `selected_index` stays valid and form submission keeps seeing it.
-    pub option_node_ids: Vec<Option<usize>>,
+    pub option_node_ids: Vec<Option<NodeId>>,
     /// Buffer of characters typed in rapid succession for type-ahead
     /// option search. Reset when [`TYPE_AHEAD_TIMEOUT`] elapses between
     /// keystrokes.
@@ -357,7 +358,7 @@ impl SelectState {
 /// Map of node-id → SelectState, shared between the bridge (where selects are
 /// created and option children are managed) and the Instance (where key events
 /// are intercepted and event payloads are built).
-pub(crate) type SelectRegistry = Rc<RefCell<HashMap<usize, SelectState>>>;
+pub(crate) type SelectRegistry = Rc<RefCell<HashMap<NodeId, SelectState>>>;
 
 pub(crate) fn new_registry() -> SelectRegistry {
     Rc::new(RefCell::new(HashMap::new()))

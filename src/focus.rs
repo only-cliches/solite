@@ -12,9 +12,11 @@
 //!    sequential navigation; click/JS-driven focus still works (out of
 //!    scope for the Tab traversal here).
 //!
-//! The collector returns the tab order as a flat `Vec<usize>` so
+//! The collector returns the tab order as a flat `Vec<NodeId>` so
 //! `Instance::focus_adjacent_control` can index into it.
 
+use blitz_dom::CopyStyleGetters;
+use blitz_dom::NodeId;
 use blitz_dom::node::SpecialElementData;
 use blitz_dom::{BaseDocument, LocalName};
 
@@ -42,23 +44,23 @@ pub(crate) fn collect_tab_order(
     doc: &BaseDocument,
     inputs: &InputRegistry,
     selects: &SelectRegistry,
-) -> Vec<usize> {
+) -> Vec<NodeId> {
     let inputs = inputs.borrow();
     let selects = selects.borrow();
-    let mut entries: Vec<(usize, TabSlot, usize)> = Vec::new();
+    let mut entries: Vec<(NodeId, TabSlot, usize)> = Vec::new();
     let mut doc_index = 0usize;
     doc.visit(|node_id, node| {
         let Some(elem) = node.element_data() else {
             return;
         };
-        let tag = elem.name.local.as_ref();
+        let tag = &*elem.name.local;
 
         // Attribute lookups — uses `Attribute::iter` since we don't have a
         // typed accessor for `tabindex`.
         let tabindex_attr: Option<&str> = elem
             .attrs
             .iter()
-            .find(|a| a.name.local.as_ref() == "tabindex")
+            .find(|a| &*a.name.local == "tabindex")
             .map(|a| a.value.as_ref());
         if is_disabled_control(node) || is_hidden_in_document(doc, node_id) {
             return;
@@ -74,7 +76,7 @@ pub(crate) fn collect_tab_order(
             _ if inputs.get(&node_id).is_some_and(|s| !s.disabled()) => true,
             _ if selects.get(&node_id).is_some_and(|s| !s.disabled()) => true,
             "button" => true,
-            "a" => elem.attrs.iter().any(|a| a.name.local.as_ref() == "href"),
+            "a" => elem.attrs.iter().any(|a| &*a.name.local == "href"),
             // <textarea> doesn't exist in solite yet; left out
             // intentionally rather than mismodelled.
             _ => false,
@@ -118,7 +120,7 @@ pub(crate) fn collect_tab_order(
 pub(crate) fn is_disabled_control(node: &blitz_dom::Node) -> bool {
     node.element_data().is_some_and(|elem| {
         matches!(
-            elem.name.local.as_ref(),
+            &*elem.name.local,
             "input" | "select" | "button" | "textarea" | "option"
         ) && elem.attr(LocalName::from("disabled")).is_some()
     })
@@ -129,14 +131,14 @@ pub(crate) fn is_hidden_node(node: &blitz_dom::Node) -> bool {
         .is_some_and(|style| style.clone_display().is_none())
         || node.element_data().is_some_and(|elem| {
             elem.attr(LocalName::from("hidden")).is_some()
-                || (elem.name.local.as_ref() == "input"
+                || (&*elem.name.local == "input"
                     && elem
                         .attr(LocalName::from("type"))
                         .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden")))
         })
 }
 
-pub(crate) fn is_hidden_in_document(doc: &BaseDocument, mut id: usize) -> bool {
+pub(crate) fn is_hidden_in_document(doc: &BaseDocument, mut id: NodeId) -> bool {
     while let Some(node) = doc.get_node(id) {
         if is_hidden_node(node) {
             return true;
@@ -156,7 +158,7 @@ fn is_special_invisible(node: &blitz_dom::Node) -> bool {
     let Some(elem) = node.element_data() else {
         return false;
     };
-    let tag = elem.name.local.as_ref();
+    let tag = &*elem.name.local;
     if matches!(tag, "style" | "script" | "head" | "title" | "link" | "meta") {
         return true;
     }
@@ -164,7 +166,7 @@ fn is_special_invisible(node: &blitz_dom::Node) -> bool {
 }
 
 /// Last visible modal wins, including nested dialogs.
-pub(crate) fn active_modal(doc: &BaseDocument) -> Option<usize> {
+pub(crate) fn active_modal(doc: &BaseDocument) -> Option<NodeId> {
     let mut top = None;
     doc.visit(|id, node| {
         if node.element_data().is_some_and(|elem| {
@@ -179,7 +181,7 @@ pub(crate) fn active_modal(doc: &BaseDocument) -> Option<usize> {
     top
 }
 
-pub(crate) fn is_within(doc: &BaseDocument, mut id: usize, ancestor: usize) -> bool {
+pub(crate) fn is_within(doc: &BaseDocument, mut id: NodeId, ancestor: NodeId) -> bool {
     loop {
         if id == ancestor {
             return true;

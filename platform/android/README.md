@@ -48,3 +48,5 @@ Manual device checks: Gboard composition and candidate selection, emoji and
 supplementary Unicode, selection handles, password entry, multiline newline,
 keyboard show/hide, and inset updates while rotating. This source is intended
 to be added to an Android Gradle module with compile SDK 30 or newer.
+
+The fullscreen demo wires this adapter through a focus-session mailbox. See [mobile keyboard hosting](../../docs/MOBILE_KEYBOARD.md) for frame geometry, native accessory and overlay slots, and fallback behavior.

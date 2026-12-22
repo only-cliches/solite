@@ -10,6 +10,8 @@
 //! `scrollbar-color` is layered on top.
 
 use anyrender::PaintScene;
+use blitz_dom::CopyStyleGetters;
+use blitz_dom::NodeId;
 use blitz_dom::{BaseDocument, Node};
 use kurbo::{Affine, RoundedRect};
 use peniko::{Color, Fill};
@@ -74,7 +76,7 @@ pub(crate) enum ScrollAxis {
 /// Geometry + state for one scrollbar on one scrollable node.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScrollbarRegion {
-    pub node_id: usize,
+    pub node_id: NodeId,
     pub axis: ScrollAxis,
     /// Track rect: x, y, width, height (in document coordinates).
     pub track: (f32, f32, f32, f32),
@@ -112,10 +114,9 @@ pub(crate) fn collect_scrollbar_regions(doc: &BaseDocument) -> Vec<ScrollbarRegi
 }
 
 fn axis_content_size(node: &Node, axis: ScrollAxis, scale: f32) -> f32 {
-    let layout = &node.final_layout;
     let mut content_size = match axis {
-        ScrollAxis::Horizontal => layout.content_size.width,
-        ScrollAxis::Vertical => layout.content_size.height,
+        ScrollAxis::Horizontal => node.scroll_width(),
+        ScrollAxis::Vertical => node.scroll_height(),
     };
 
     let Some(element_data) = node.element_data() else {
@@ -146,24 +147,27 @@ fn axis_content_size(node: &Node, axis: ScrollAxis, scale: f32) -> f32 {
 fn max_scroll_distance(node: &Node, axis: ScrollAxis, scale: f32) -> f32 {
     let content = axis_content_size(node, axis, scale);
     let visible = match axis {
-        ScrollAxis::Horizontal => node.final_layout.size.width,
-        ScrollAxis::Vertical => node.final_layout.size.height,
+        ScrollAxis::Horizontal => node.final_layout().size.width,
+        ScrollAxis::Vertical => node.final_layout().size.height,
     };
     (content - visible).max(0.0)
 }
 
 fn collect_recursive(
     doc: &BaseDocument,
-    node_id: usize,
+    node_id: NodeId,
     parent_origin: (f32, f32),
     viewport_offset: (f32, f32),
     viewport: (f32, f32),
     out: &mut Vec<ScrollbarRegion>,
 ) {
-    let Some(node) = doc.get_node(node_id) else {
+    let Some(node) = doc
+        .get_node(node_id)
+        .filter(|node| node.element_data().is_some())
+    else {
         return;
     };
-    let layout = &node.final_layout;
+    let layout = &node.final_layout();
     let abs_x = parent_origin.0 + layout.location.x;
     let abs_y = parent_origin.1 + layout.location.y;
     let size = layout.size;
@@ -203,7 +207,7 @@ fn collect_recursive(
                 let thumb_len = (visible_h / content_h * track_h)
                     .max(MIN_THUMB_LENGTH)
                     .min(track_h);
-                let scroll_ratio = (node.scroll_offset.y as f32 / max_scroll_y).clamp(0.0, 1.0);
+                let scroll_ratio = (node.scroll_offset().y as f32 / max_scroll_y).clamp(0.0, 1.0);
                 let thumb_y = track_y + (track_h - thumb_len) * scroll_ratio;
                 out.push(ScrollbarRegion {
                     node_id,
@@ -231,7 +235,7 @@ fn collect_recursive(
                 let thumb_len = (visible_w / content_w * track_w)
                     .max(MIN_THUMB_LENGTH)
                     .min(track_w);
-                let scroll_ratio = (node.scroll_offset.x as f32 / max_scroll_x).clamp(0.0, 1.0);
+                let scroll_ratio = (node.scroll_offset().x as f32 / max_scroll_x).clamp(0.0, 1.0);
                 let thumb_x = track_x + (track_w - thumb_len) * scroll_ratio;
                 out.push(ScrollbarRegion {
                     node_id,
@@ -245,8 +249,8 @@ fn collect_recursive(
     }
 
     let child_origin = (
-        abs_x - node.scroll_offset.x as f32,
-        abs_y - node.scroll_offset.y as f32,
+        abs_x - node.scroll_offset().x as f32,
+        abs_y - node.scroll_offset().y as f32,
     );
     for child in node.children.iter().copied() {
         collect_recursive(doc, child, child_origin, viewport_offset, viewport, out);
@@ -283,6 +287,7 @@ pub(crate) fn paint_scrollbars<S: PaintScene>(
             colors.track,
             None,
             &track_rect,
+            anyrender::AntiAliasing::Enabled,
         );
 
         let (hx, hy, hw, hh) = region.thumb;
@@ -301,11 +306,12 @@ pub(crate) fn paint_scrollbars<S: PaintScene>(
             colors.thumb,
             None,
             &thumb_rect,
+            anyrender::AntiAliasing::Enabled,
         );
     }
 }
 
-fn resolve_colors(doc: &BaseDocument, node_id: usize) -> ScrollbarColors {
+fn resolve_colors(doc: &BaseDocument, node_id: NodeId) -> ScrollbarColors {
     // CSS `scrollbar-color` is gecko-gated in stylo so we can't read it
     // directly from servo-mode computed styles. As a useful approximation,
     // tint the scrollbar from the scroll container's `color` (foreground)
@@ -320,7 +326,8 @@ fn resolve_colors(doc: &BaseDocument, node_id: usize) -> ScrollbarColors {
     let fg = styles.clone_color();
     let fg_srgb = fg.to_color_space(style::color::ColorSpace::Srgb);
     let bg_srgb = styles
-        .clone_background_color()
+        .get_background()
+        .background_color
         .resolve_to_absolute(&fg)
         .to_color_space(style::color::ColorSpace::Srgb);
 
@@ -408,7 +415,7 @@ pub(crate) fn hit_scrollbar(regions: &[ScrollbarRegion], x: f32, y: f32) -> Opti
 /// [`ScrollAxis`] tells the caller which pointer coordinate to feed in.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScrollbarDrag {
-    pub node_id: usize,
+    pub node_id: NodeId,
     pub axis: ScrollAxis,
     /// Distance from the thumb's leading edge to the pointer at MouseDown,
     /// so the thumb's leading edge tracks `pointer - grab_offset`.

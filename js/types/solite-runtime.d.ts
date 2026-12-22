@@ -324,6 +324,26 @@ export interface DataGridProps<T> {
 }
 
 declare module "solite-runtime" {
+  export interface KeyboardFrame {
+    readonly occlusion: Readonly<{ x: number; y: number; width: number; height: number }> | null;
+    readonly visible: boolean;
+    readonly docked: boolean;
+    readonly phase: "idle" | "opening" | "closing" | "interactive";
+    readonly transition: number;
+    readonly capabilities: Readonly<{ nativeAccessory: boolean; overlayAboveKeyboard: boolean; interactiveDismissal: boolean }>;
+  }
+  export function useKeyboard(): Accessor<KeyboardFrame>;
+  export function keyboardStyle(mode: "resize" | "padding" | "sticky", offset?: number): Record<string, string>;
+  export function bindKeyboardChat(scrollport: NodeHandle, options?: {
+    lift?: "always" | "whenAtEnd" | "never"; inverted?: boolean;
+  }): {
+    onScroll(): void;
+    onPointerDown(event: { pointerId: number }): void;
+    onPointerUp(event: { pointerId: number }): void;
+    onPointerCancel(event: { pointerId: number }): void;
+    dispose(): void;
+  };
+
   export type { DataKey, TreeViewProps, DataGridColumn, DataGridSort, DataGridProps };
   export function TreeView<T>(props: TreeViewProps<T>): JSX.Element;
   export function DataGrid<T>(props: DataGridProps<T>): JSX.Element;

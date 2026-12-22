@@ -1,177 +1,65 @@
-//! Enable the dom to participate in styling by servo
-//!
+//! Stylo's DOM traits, implemented for Blitz's nodes.
 
 use std::ptr::NonNull;
 use std::sync::atomic::Ordering;
 
-use crate::StyleThreading;
 use crate::layout::damage::compute_layout_damage;
 use crate::node::Node;
 use crate::node::NodeData;
 use markup5ever::{LocalName, LocalNameStaticSet, Namespace, NamespaceStaticSet, local_name};
 use selectors::bloom::BLOOM_HASH_MASK;
 use selectors::{
-    Element, OpaqueElement,
+    OpaqueElement,
     attr::{AttrSelectorOperation, NamespaceConstraint},
-    matching::{ElementSelectorFlags, MatchingContext, VisitedHandlingMode},
+    matching::{ElementSelectorFlags, MatchingContext},
     sink::Push,
 };
 use style::CaseSensitivityExt;
 use style::animation::AnimationSetKey;
-use style::animation::AnimationState;
 use style::applicable_declarations::ApplicableDeclarationBlock;
 use style::bloom::each_relevant_element_hash;
-use style::color::AbsoluteColor;
 use style::data::{ElementDataMut, ElementDataRef};
-use style::dom::AttributeProvider;
-use style::global_style_data::STYLE_THREAD_POOL;
-use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::ComputedValues;
-use style::properties::{Importance, PropertyDeclaration};
-use style::rule_tree::CascadeLevel;
-use style::rule_tree::CascadeOrigin;
 use style::selector_parser::PseudoElement;
 use style::selector_parser::RestyleDamage;
-use style::stylesheets::layer_rule::LayerOrder;
 use style::stylesheets::scope_rule::ImplicitScopeRoot;
 use style::values::AtomString;
-use style::values::computed::Percentage;
 use style::{
-    Atom,
-    context::{
-        QuirksMode, RegisteredSpeculativePainter, RegisteredSpeculativePainters,
-        SharedStyleContext, StyleContext,
-    },
+    context::{QuirksMode, SharedStyleContext},
     dom::{LayoutIterator, NodeInfo, OpaqueNode, TDocument, TElement, TNode, TShadowRoot},
-    global_style_data::GLOBAL_STYLE_DATA,
     properties::PropertyDeclarationBlock,
     selector_parser::{NonTSPseudoClass, SelectorImpl},
     servo_arc::{Arc, ArcBorrow},
-    shared_lock::{Locked, SharedRwLock, StylesheetGuards},
-    thread_state::ThreadState,
-    traversal::{DomTraversal, PerLevelTraversalData},
-    traversal_flags::TraversalFlags,
+    shared_lock::{Locked, SharedRwLock},
     values::{AtomIdent, GenericAtomIdent},
 };
 use style_dom::ElementState;
-
-use style::values::computed::text::TextAlign as StyloTextAlign;
-
-impl crate::document::BaseDocument {
-    pub fn resolve_stylist(&mut self, now: f64) {
-        style::thread_state::enter(ThreadState::LAYOUT);
-
-        let guard = &self.guard;
-        let guards = StylesheetGuards {
-            author: &guard.read(),
-            ua_or_user: &guard.read(),
-        };
-
-        let root = TDocument::as_node(&&self.nodes[0])
-            .first_element_child()
-            .unwrap()
-            .as_element()
-            .unwrap();
-
-        self.stylist
-            .flush(&guards)
-            .process_style(root, Some(&self.snapshots));
-
-        // Mark actively animating nodes as dirty
-        let mut sets = self.animations.sets.write();
-        for (key, set) in sets.iter_mut() {
-            let node_id = key.node.id();
-            self.nodes[node_id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
-
-            for animation in set.animations.iter_mut() {
-                if animation.state == AnimationState::Pending && animation.started_at <= now {
-                    animation.state = AnimationState::Running;
-                }
-                animation.iterate_if_necessary(now);
-
-                if animation.state == AnimationState::Running && animation.has_ended(now) {
-                    animation.state = AnimationState::Finished;
-                }
-            }
-
-            for transition in set.transitions.iter_mut() {
-                if transition.state == AnimationState::Pending && transition.start_time <= now {
-                    transition.state = AnimationState::Running;
-                }
-                if transition.state == AnimationState::Running && transition.has_ended(now) {
-                    transition.state = AnimationState::Finished;
-                }
-            }
-        }
-        drop(sets);
-
-        // Build the style context used by the style traversal
-        let context = SharedStyleContext {
-            traversal_flags: TraversalFlags::empty(),
-            stylist: &self.stylist,
-            options: GLOBAL_STYLE_DATA.options.clone(),
-            guards,
-            visited_styles_enabled: false,
-            animations: self.animations.clone(),
-            current_time_for_animations: now,
-            snapshot_map: &self.snapshots,
-            registered_speculative_painters: &RegisteredPaintersImpl,
-        };
-
-        // components/layout_2020/lib.rs:983
-        let root = self.root_element();
-        // dbg!(root);
-        let token = RecalcStyle::pre_traverse(root, &context);
-
-        if token.should_traverse() {
-            // Style the elements, resolving their data
-            let traverser = RecalcStyle::new(context);
-            // `Sequential` bypasses Stylo's global pool. See `StyleThreading`.
-            let pool_guard = matches!(self.style_threading, StyleThreading::Parallel)
-                .then(|| STYLE_THREAD_POOL.pool());
-            let rayon_pool = pool_guard.as_ref().and_then(|g| g.as_ref());
-            style::driver::traverse_dom(&traverser, token, rayon_pool);
-        }
-
-        for opaque in self.snapshots.keys() {
-            let id = opaque.id();
-            if let Some(node) = self.nodes.get_mut(id) {
-                node.has_snapshot = false;
-            }
-        }
-        self.snapshots.clear();
-
-        let mut sets = self.animations.sets.write();
-        for set in sets.values_mut() {
-            set.clear_canceled_animations();
-            for animation in set.animations.iter_mut() {
-                animation.is_new = false;
-            }
-            for transition in set.transitions.iter_mut() {
-                transition.is_new = false;
-            }
-        }
-        sets.retain(|_, state| !state.is_empty());
-        self.has_active_animations = sets.values().any(|state| state.needs_animation_ticks());
-
-        // Maybe run garbage collection. Stylo has internal to determine whether to run or not.
-        self.stylist.rule_tree().maybe_gc();
-
-        style::thread_state::exit(ThreadState::LAYOUT);
-    }
-}
 
 /// A handle to a node that Servo's style traits are implemented against
 ///
 /// Since BlitzNodes are not persistent (IE we don't keep the pointers around between frames), we choose to just implement
 /// the tree structure in the nodes themselves, and temporarily give out pointers during the layout phase.
-type BlitzNode<'a> = &'a Node;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BlitzNode<'a>(pub(crate) &'a Node);
+
+impl std::ops::Deref for BlitzNode<'_> {
+    type Target = Node;
+    fn deref(&self) -> &Node {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for BlitzNode<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 impl<'a> TDocument for BlitzNode<'a> {
     type ConcreteNode = BlitzNode<'a>;
 
     fn as_node(&self) -> Self::ConcreteNode {
-        self
+        *self
     }
 
     fn is_html_document(&self) -> bool {
@@ -183,7 +71,7 @@ impl<'a> TDocument for BlitzNode<'a> {
     }
 
     fn shared_lock(&self) -> &SharedRwLock {
-        &self.guard
+        self.guard()
     }
 }
 
@@ -201,7 +89,7 @@ impl<'a> TShadowRoot for BlitzNode<'a> {
     type ConcreteNode = BlitzNode<'a>;
 
     fn as_node(&self) -> Self::ConcreteNode {
-        self
+        *self
     }
 
     fn host(&self) -> <Self::ConcreteNode as TNode>::ConcreteElement {
@@ -223,27 +111,27 @@ impl<'a> TNode for BlitzNode<'a> {
     type ConcreteShadowRoot = BlitzNode<'a>;
 
     fn parent_node(&self) -> Option<Self> {
-        self.parent.map(|id| self.with(id))
+        self.0.parent_node().map(BlitzNode)
     }
 
     fn first_child(&self) -> Option<Self> {
-        self.children.first().map(|id| self.with(*id))
+        self.children.first().map(|id| BlitzNode(self.0.with(*id)))
     }
 
     fn last_child(&self) -> Option<Self> {
-        self.children.last().map(|id| self.with(*id))
+        self.children.last().map(|id| BlitzNode(self.0.with(*id)))
     }
 
     fn prev_sibling(&self) -> Option<Self> {
-        self.backward(1)
+        self.0.backward(1).map(BlitzNode)
     }
 
     fn next_sibling(&self) -> Option<Self> {
-        self.forward(1)
+        self.0.forward(1).map(BlitzNode)
     }
 
     fn owner_doc(&self) -> Self::ConcreteDocument {
-        self.with(1)
+        BlitzNode(self.0.owner_doc())
     }
 
     fn is_in_document(&self) -> bool {
@@ -259,23 +147,23 @@ impl<'a> TNode for BlitzNode<'a> {
     }
 
     fn opaque(&self) -> OpaqueNode {
-        OpaqueNode(self.id)
+        Node::opaque(self)
     }
 
     fn debug_id(self) -> usize {
-        self.id
+        self.id.as_u64() as usize
     }
 
     fn as_element(&self) -> Option<Self::ConcreteElement> {
         match self.data {
-            NodeData::Element { .. } => Some(self),
+            NodeData::Element { .. } => Some(*self),
             _ => None,
         }
     }
 
     fn as_document(&self) -> Option<Self::ConcreteDocument> {
         match self.data {
-            NodeData::Document => Some(self),
+            NodeData::Document(_) => Some(*self),
             _ => None,
         }
     }
@@ -283,13 +171,6 @@ impl<'a> TNode for BlitzNode<'a> {
     fn as_shadow_root(&self) -> Option<Self::ConcreteShadowRoot> {
         // TODO: implement shadow DOM
         None
-    }
-}
-
-impl AttributeProvider for BlitzNode<'_> {
-    fn get_attr(&self, attr: &style::LocalName, _ns: &style::Namespace) -> Option<String> {
-        // TODO: filter by namespace
-        self.attr(attr.0.clone()).map(|s| s.to_string())
     }
 }
 
@@ -304,8 +185,9 @@ impl selectors::Element for BlitzNode<'_> {
         // We should see if selectors will accept a PR that allows us to use 128bits for the OpaqueElement. Or
         // find some other solution that will enable "rehydration". This is required to enable and use the
         // Shadow DOM functionality in Stylo.
-        let non_null = NonNull::new((self.id + 1) as *mut ()).unwrap();
-        OpaqueElement::from_non_null_ptr(non_null)
+        let non_null =
+            NonNull::new((self.id.as_u64() as usize).wrapping_add(1) as *mut ()).unwrap();
+        OpaqueElement::from_ptr(non_null)
     }
 
     fn parent_element(&self) -> Option<Self> {
@@ -328,9 +210,9 @@ impl selectors::Element for BlitzNode<'_> {
     // we should try and use `find` instead of this foward/backward stuff since its ugly and slow
     fn prev_sibling_element(&self) -> Option<Self> {
         let mut n = 1;
-        while let Some(node) = self.backward(n) {
+        while let Some(node) = self.0.backward(n) {
             if node.is_element() {
-                return Some(node);
+                return Some(BlitzNode(node));
             }
             n += 1;
         }
@@ -340,9 +222,9 @@ impl selectors::Element for BlitzNode<'_> {
 
     fn next_sibling_element(&self) -> Option<Self> {
         let mut n = 1;
-        while let Some(node) = self.forward(n) {
+        while let Some(node) = self.0.forward(n) {
             if node.is_element() {
-                return Some(node);
+                return Some(BlitzNode(node));
             }
             n += 1;
         }
@@ -351,8 +233,7 @@ impl selectors::Element for BlitzNode<'_> {
     }
 
     fn first_element_child(&self) -> Option<Self> {
-        let mut children = self.dom_children();
-        children.find(|child| child.is_element())
+        self.0.first_element_child().map(BlitzNode)
     }
 
     fn is_html_element_in_html_document(&self) -> bool {
@@ -373,14 +254,21 @@ impl selectors::Element for BlitzNode<'_> {
 
     fn attr_matches(
         &self,
-        _ns: &NamespaceConstraint<&GenericAtomIdent<NamespaceStaticSet>>,
+        ns: &NamespaceConstraint<&GenericAtomIdent<NamespaceStaticSet>>,
         local_name: &GenericAtomIdent<LocalNameStaticSet>,
         operation: &AttrSelectorOperation<&AtomString>,
     ) -> bool {
-        match self.data.attr(local_name.0.clone()) {
-            None => false,
-            Some(attr_value) => operation.eval_str(attr_value),
-        }
+        let Some(attrs) = self.data.attrs() else {
+            return false;
+        };
+        attrs.iter().any(|attr| {
+            attr.name.local == local_name.0
+                && match ns {
+                    NamespaceConstraint::Any => true,
+                    NamespaceConstraint::Specific(ns) => attr.name.ns == ns.0,
+                }
+                && operation.eval_str(&attr.value)
+        })
     }
 
     fn match_non_ts_pseudo_class(
@@ -389,45 +277,31 @@ impl selectors::Element for BlitzNode<'_> {
         _context: &mut MatchingContext<Self::Impl>,
     ) -> bool {
         match *pseudo_class {
-            NonTSPseudoClass::Active => self.element_state.contains(ElementState::ACTIVE),
+            NonTSPseudoClass::Active => self.element_state().contains(ElementState::ACTIVE),
             NonTSPseudoClass::AnyLink => self
-                .data
-                .downcast_element()
-                .map(|elem| {
-                    (elem.name.local == local_name!("a") || elem.name.local == local_name!("area"))
-                        && elem.attr(local_name!("href")).is_some()
-                })
-                .unwrap_or(false),
-            NonTSPseudoClass::Checked => self
-                .data
-                .downcast_element()
-                .and_then(|elem| elem.checkbox_input_checked())
-                .unwrap_or(false),
+                .element_state()
+                .intersects(ElementState::VISITED_OR_UNVISITED),
+            NonTSPseudoClass::Checked => self.element_state().contains(ElementState::CHECKED),
             NonTSPseudoClass::Valid => false,
             NonTSPseudoClass::Invalid => false,
             NonTSPseudoClass::Defined => false,
-            NonTSPseudoClass::Disabled => self.element_state.contains(ElementState::DISABLED),
-            NonTSPseudoClass::Enabled => self.element_state.contains(ElementState::ENABLED),
-            NonTSPseudoClass::Focus => self.element_state.contains(ElementState::FOCUS),
-            NonTSPseudoClass::FocusWithin => false,
+            NonTSPseudoClass::Disabled => self.element_state().contains(ElementState::DISABLED),
+            NonTSPseudoClass::Enabled => self.element_state().contains(ElementState::ENABLED),
+            NonTSPseudoClass::Focus => self.element_state().contains(ElementState::FOCUS),
+            NonTSPseudoClass::FocusWithin => {
+                self.element_state().contains(ElementState::FOCUS_WITHIN)
+            }
             NonTSPseudoClass::FocusVisible => false,
             NonTSPseudoClass::Fullscreen => false,
-            NonTSPseudoClass::Hover => self.element_state.contains(ElementState::HOVER),
+            NonTSPseudoClass::Hover => self.element_state().contains(ElementState::HOVER),
             NonTSPseudoClass::Indeterminate => false,
             NonTSPseudoClass::Lang(_) => false,
             NonTSPseudoClass::CustomState(_) => false,
-            NonTSPseudoClass::Link => self
-                .data
-                .downcast_element()
-                .map(|elem| {
-                    (elem.name.local == local_name!("a") || elem.name.local == local_name!("area"))
-                        && elem.attr(local_name!("href")).is_some()
-                })
-                .unwrap_or(false),
+            NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
             NonTSPseudoClass::PlaceholderShown => false,
             NonTSPseudoClass::ReadWrite => false,
             NonTSPseudoClass::ReadOnly => false,
-            NonTSPseudoClass::ServoNonZeroBorder => false,
+            NonTSPseudoClass::MozTableBorderNonzero => false,
             NonTSPseudoClass::Target => false,
             NonTSPseudoClass::Visited => false,
             NonTSPseudoClass::Autofill => false,
@@ -435,11 +309,13 @@ impl selectors::Element for BlitzNode<'_> {
 
             NonTSPseudoClass::InRange => false,
             NonTSPseudoClass::Modal => false,
-            NonTSPseudoClass::Open => false,
-            NonTSPseudoClass::Optional => false,
+            NonTSPseudoClass::MozTopmostModal => false,
+            NonTSPseudoClass::MozInert => self.element_state().contains(ElementState::INERT),
+            NonTSPseudoClass::Open => self.element_state().contains(ElementState::OPEN),
+            NonTSPseudoClass::Optional => self.element_state().contains(ElementState::OPTIONAL_),
             NonTSPseudoClass::OutOfRange => false,
             NonTSPseudoClass::PopoverOpen => false,
-            NonTSPseudoClass::Required => false,
+            NonTSPseudoClass::Required => self.element_state().contains(ElementState::REQUIRED),
             NonTSPseudoClass::UserInvalid => false,
             NonTSPseudoClass::UserValid => false,
             NonTSPseudoClass::MozMeterOptimum => false,
@@ -453,27 +329,33 @@ impl selectors::Element for BlitzNode<'_> {
         pe: &PseudoElement,
         _context: &mut MatchingContext<Self::Impl>,
     ) -> bool {
-        match self.data {
-            NodeData::AnonymousBlock(_) => *pe == PseudoElement::ServoAnonymousBox,
-            _ => false,
-        }
+        let pseudo = match self.try_stylo_element_data().and_then(|s| s.get()) {
+            Some(el) => el
+                .styles
+                .get_primary()
+                .and_then(|s| s.pseudo())
+                .or(match &self.data {
+                    NodeData::AnonymousBlock(_) => Some(PseudoElement::ServoAnonymousBox),
+                    _ => None,
+                }),
+            None => None,
+        };
+
+        pseudo.is_some_and(|psuedo| psuedo == *pe)
     }
 
     fn apply_selector_flags(&self, flags: ElementSelectorFlags) {
         // Handle flags that apply to the element.
         let self_flags = flags.for_self();
         if !self_flags.is_empty() {
-            self.selector_flags
-                .set(self.selector_flags.get() | self_flags);
+            self.selector_flags().insert(self_flags);
         }
 
         // Handle flags that apply to the parent.
         let parent_flags = flags.for_parent();
         if !parent_flags.is_empty() {
             if let Some(parent) = self.parent_node() {
-                parent
-                    .selector_flags
-                    .set(parent.selector_flags.get() | parent_flags);
+                parent.selector_flags().insert(parent_flags);
             }
         }
     }
@@ -502,18 +384,11 @@ impl selectors::Element for BlitzNode<'_> {
         search_name: &<Self::Impl as selectors::SelectorImpl>::Identifier,
         case_sensitivity: selectors::attr::CaseSensitivity,
     ) -> bool {
-        let class_attr = self.data.attr(local_name!("class"));
-        if let Some(class_attr) = class_attr {
-            // split the class attribute
-            for pheme in class_attr.split_ascii_whitespace() {
-                let atom = Atom::from(pheme);
-                if case_sensitivity.eq_atom(&atom, search_name) {
-                    return true;
-                }
-            }
-        }
-
-        false
+        self.element_data().is_some_and(|data| {
+            data.classes
+                .iter()
+                .any(|class| case_sensitivity.eq_atom(class, search_name))
+        })
     }
 
     fn imported_part(
@@ -528,7 +403,11 @@ impl selectors::Element for BlitzNode<'_> {
     }
 
     fn is_empty(&self) -> bool {
-        self.dom_children().next().is_none()
+        !self.dom_children().any(|child| match &child.data {
+            NodeData::Element(_) => true,
+            NodeData::Text(text) => !text.content.is_empty(),
+            _ => false,
+        })
     }
 
     fn is_root(&self) -> bool {
@@ -556,7 +435,7 @@ impl<'a> TElement for BlitzNode<'a> {
     type TraversalChildrenIterator = Traverser<'a>;
 
     fn as_node(&self) -> Self::ConcreteNode {
-        self
+        *self
     }
 
     fn implicit_scope_for_sheet_in_shadow_root(
@@ -573,7 +452,7 @@ impl<'a> TElement for BlitzNode<'a> {
     fn traversal_children(&self) -> style::dom::LayoutIterator<Self::TraversalChildrenIterator> {
         LayoutIterator(Traverser {
             // dom: self.tree(),
-            parent: self,
+            parent: *self,
             child_index: 0,
         })
     }
@@ -601,7 +480,7 @@ impl<'a> TElement for BlitzNode<'a> {
     }
 
     fn state(&self) -> ElementState {
-        self.element_state
+        *self.element_state()
     }
 
     fn has_part_attr(&self) -> bool {
@@ -620,12 +499,9 @@ impl<'a> TElement for BlitzNode<'a> {
     where
         F: FnMut(&style::values::AtomIdent),
     {
-        let class_attr = self.data.attr(local_name!("class"));
-        if let Some(class_attr) = class_attr {
-            // split the class attribute
-            for pheme in class_attr.split_ascii_whitespace() {
-                let atom = Atom::from(pheme); // interns the string
-                callback(AtomIdent::cast(&atom));
+        if let Some(data) = self.element_data() {
+            for class in &data.classes {
+                callback(AtomIdent::cast(class));
             }
         }
     }
@@ -636,7 +512,7 @@ impl<'a> TElement for BlitzNode<'a> {
     {
         if let Some(attrs) = self.data.attrs() {
             for attr in attrs.iter() {
-                callback(&GenericAtomIdent(attr.name.local.clone()));
+                callback(GenericAtomIdent::cast(&attr.name.local));
             }
         }
     }
@@ -646,20 +522,25 @@ impl<'a> TElement for BlitzNode<'a> {
     }
 
     fn has_snapshot(&self) -> bool {
-        self.has_snapshot
+        Node::has_snapshot(self)
     }
 
     fn handled_snapshot(&self) -> bool {
-        self.snapshot_handled.load(Ordering::SeqCst)
+        self.snapshot_handled().load(Ordering::SeqCst)
     }
 
     unsafe fn set_handled_snapshot(&self) {
-        self.snapshot_handled.store(true, Ordering::SeqCst);
+        self.snapshot_handled().store(true, Ordering::SeqCst);
     }
 
+    // Stylo calls this on elements it is already traversing (or has already
+    // reached via invalidation), so the ancestor chain must not be re-marked:
+    // ancestors visited earlier in the preorder traversal have had their bits
+    // cleared, and re-flagging them leaves stale `dirty_descendants` bits that
+    // break the early-out invariant of `Node::mark_ancestors_dirty` (a set bit
+    // implies all ancestors are set).
     unsafe fn set_dirty_descendants(&self) {
         Node::set_dirty_descendants(self);
-        Node::mark_ancestors_dirty(self);
     }
 
     unsafe fn unset_dirty_descendants(&self) {
@@ -676,24 +557,24 @@ impl<'a> TElement for BlitzNode<'a> {
 
     unsafe fn ensure_data(&self) -> ElementDataMut<'_> {
         // SAFETY: stylo traversal has exclusive access to nodes
-        unsafe { self.stylo_element_data.ensure_init() }
+        unsafe { self.stylo_element_data().ensure_init() }
     }
 
     unsafe fn clear_data(&self) {
         // SAFETY: stylo traversal has exclusive access to nodes
-        unsafe { self.stylo_element_data.clear() }
+        unsafe { self.stylo_element_data().clear() }
     }
 
     fn has_data(&self) -> bool {
-        self.stylo_element_data.has_data()
+        self.try_stylo_element_data().is_some_and(|s| s.has_data())
     }
 
     fn borrow_data(&self) -> Option<ElementDataRef<'_>> {
-        self.stylo_element_data.get()
+        self.try_stylo_element_data().and_then(|s| s.get())
     }
 
     fn mutate_data(&self) -> Option<ElementDataMut<'_>> {
-        unsafe { self.stylo_element_data.unsafe_stylo_only_mut() }
+        unsafe { self.stylo_element_data().unsafe_stylo_only_mut() }
     }
 
     fn skip_item_display_fixup(&self) -> bool {
@@ -701,11 +582,24 @@ impl<'a> TElement for BlitzNode<'a> {
     }
 
     fn may_have_animations(&self) -> bool {
-        true
+        self.element_data()
+            .is_some_and(|data| data.may_have_animations.load(Ordering::Relaxed))
+    }
+
+    fn set_may_have_animations(&self) {
+        if let Some(data) = self.element_data() {
+            data.may_have_animations.store(true, Ordering::Relaxed);
+        }
     }
 
     fn has_animations(&self, context: &SharedStyleContext) -> bool {
-        self.has_css_animations(context, None) || self.has_css_transitions(context, None)
+        if !self.may_have_animations() {
+            return false;
+        }
+        let key = AnimationSetKey::new_for_non_pseudo(TNode::opaque(&TElement::as_node(self)));
+        context
+            .animations
+            .has_active_animations_or_transitions(&key)
     }
 
     fn has_css_animations(
@@ -713,6 +607,9 @@ impl<'a> TElement for BlitzNode<'a> {
         context: &SharedStyleContext,
         pseudo_element: Option<PseudoElement>,
     ) -> bool {
+        if !self.may_have_animations() {
+            return false;
+        }
         let key = AnimationSetKey::new(TNode::opaque(&TElement::as_node(self)), pseudo_element);
         context.animations.has_active_animations(&key)
     }
@@ -722,6 +619,9 @@ impl<'a> TElement for BlitzNode<'a> {
         context: &SharedStyleContext,
         pseudo_element: Option<PseudoElement>,
     ) -> bool {
+        if !self.may_have_animations() {
+            return false;
+        }
         let key = AnimationSetKey::new(TNode::opaque(&TElement::as_node(self)), pseudo_element);
         context.animations.has_active_transitions(&key)
     }
@@ -734,7 +634,7 @@ impl<'a> TElement for BlitzNode<'a> {
         context.animations.get_animation_declarations(
             &AnimationSetKey::new_for_non_pseudo(opaque),
             context.current_time_for_animations,
-            &self.guard,
+            self.guard(),
         )
     }
 
@@ -746,7 +646,7 @@ impl<'a> TElement for BlitzNode<'a> {
         context.animations.get_transition_declarations(
             &AnimationSetKey::new_for_non_pseudo(opaque),
             context.current_time_for_animations,
-            &self.guard,
+            self.guard(),
         )
     }
 
@@ -756,6 +656,14 @@ impl<'a> TElement for BlitzNode<'a> {
 
     fn containing_shadow(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
         None
+    }
+
+    fn get_attr(&self, attr: &style::LocalName, ns: &style::Namespace) -> Option<String> {
+        // TODO: case-insensitive matching for HTML-ns attrs
+        self.attrs()?
+            .iter()
+            .find(|a| a.name.local == attr.0 && a.name.ns == ns.0)
+            .map(|a| a.value.clone())
     }
 
     fn lang_attr(&self) -> Option<style::selector_parser::AttrValue> {
@@ -780,148 +688,16 @@ impl<'a> TElement for BlitzNode<'a> {
         }
 
         // If it is then check if it is a child of the root (<html>) element
-        let root_node = &self.tree()[0];
-        let root_element = TDocument::as_node(&root_node)
-            .first_element_child()
-            .unwrap();
+        let root_element = self.0.owner_doc().first_element_child().unwrap();
         root_element.children.contains(&self.id)
     }
 
-    fn synthesize_presentational_hints_for_legacy_attributes<V>(
-        &self,
-        _visited_handling: VisitedHandlingMode,
-        hints: &mut V,
-    ) where
-        V: Push<style::applicable_declarations::ApplicableDeclarationBlock>,
+    fn synthesize_presentational_hints_for_legacy_attributes<'h, V>(&self, hints: &mut V)
+    where
+        V: Push<ApplicableDeclarationBlock<'h>>,
+        Self: 'h,
     {
-        let Some(elem) = self.data.downcast_element() else {
-            return;
-        };
-
-        let tag = &elem.name.local;
-
-        let mut push_style = |decl: PropertyDeclaration| {
-            hints.push(ApplicableDeclarationBlock::from_declarations(
-                Arc::new(
-                    self.guard
-                        .wrap(PropertyDeclarationBlock::with_one(decl, Importance::Normal)),
-                ),
-                CascadeLevel::new(CascadeOrigin::PresHints),
-                LayerOrder::root(),
-            ));
-        };
-
-        fn parse_color_attr(value: &str) -> Option<(u8, u8, u8, f32)> {
-            if !value.starts_with('#') {
-                return None;
-            }
-
-            let value = &value[1..];
-            if value.len() == 3 {
-                let r = u8::from_str_radix(&value[0..1], 16).ok()?;
-                let g = u8::from_str_radix(&value[1..2], 16).ok()?;
-                let b = u8::from_str_radix(&value[2..3], 16).ok()?;
-                return Some((r, g, b, 1.0));
-            }
-
-            if value.len() == 6 {
-                let r = u8::from_str_radix(&value[0..2], 16).ok()?;
-                let g = u8::from_str_radix(&value[2..4], 16).ok()?;
-                let b = u8::from_str_radix(&value[4..6], 16).ok()?;
-                return Some((r, g, b, 1.0));
-            }
-
-            None
-        }
-
-        fn parse_size_attr(
-            value: &str,
-            filter_fn: impl FnOnce(&f32) -> bool,
-        ) -> Option<style::values::specified::LengthPercentage> {
-            use style::values::specified::{AbsoluteLength, LengthPercentage, NoCalcLength};
-            if let Some(value) = value.strip_suffix("px") {
-                let val: f32 = value.parse().ok()?;
-                return Some(LengthPercentage::Length(NoCalcLength::Absolute(
-                    AbsoluteLength::Px(val),
-                )));
-            }
-
-            if let Some(value) = value.strip_suffix("%") {
-                let val: f32 = value.parse().ok()?;
-                return Some(LengthPercentage::Percentage(Percentage(val / 100.0)));
-            }
-
-            let val: f32 = value.parse().ok().filter(filter_fn)?;
-            Some(LengthPercentage::Length(NoCalcLength::Absolute(
-                AbsoluteLength::Px(val),
-            )))
-        }
-
-        for attr in elem.attrs() {
-            let name = &attr.name.local;
-            let value = attr.value.as_str();
-
-            if *name == local_name!("align") {
-                use style::values::specified::TextAlign;
-                let keyword = match value {
-                    "left" => Some(StyloTextAlign::MozLeft),
-                    "right" => Some(StyloTextAlign::MozRight),
-                    "center" => Some(StyloTextAlign::MozCenter),
-                    _ => None,
-                };
-
-                if let Some(keyword) = keyword {
-                    push_style(PropertyDeclaration::TextAlign(TextAlign::Keyword(keyword)));
-                }
-            }
-
-            // https://html.spec.whatwg.org/multipage/rendering.html#dimRendering
-            if *name == local_name!("width")
-                && (*tag == local_name!("table")
-                    || *tag == local_name!("col")
-                    || *tag == local_name!("tr")
-                    || *tag == local_name!("td")
-                    || *tag == local_name!("th")
-                    || *tag == local_name!("hr"))
-            {
-                let is_table = *tag == local_name!("table");
-                if let Some(width) = parse_size_attr(value, |v| !is_table || *v != 0.0) {
-                    use style::values::generics::{NonNegative, length::Size};
-
-                    push_style(PropertyDeclaration::Width(Size::LengthPercentage(
-                        NonNegative(width),
-                    )));
-                }
-            }
-
-            if *name == local_name!("height")
-                && (*tag == local_name!("table")
-                    || *tag == local_name!("thead")
-                    || *tag == local_name!("tbody")
-                    || *tag == local_name!("tfoot"))
-            {
-                if let Some(height) = parse_size_attr(value, |_| true) {
-                    use style::values::generics::{NonNegative, length::Size};
-                    push_style(PropertyDeclaration::Height(Size::LengthPercentage(
-                        NonNegative(height),
-                    )));
-                }
-            }
-
-            if *name == local_name!("bgcolor") {
-                use style::values::specified::Color;
-                if let Some((r, g, b, a)) = parse_color_attr(value) {
-                    push_style(PropertyDeclaration::BackgroundColor(
-                        Color::from_absolute_color(AbsoluteColor::srgb_legacy(r, g, b, a)),
-                    ));
-                }
-            }
-
-            if *name == local_name!("hidden") {
-                use style::values::specified::Display;
-                push_style(PropertyDeclaration::Display(Display::None));
-            }
-        }
+        super::presentational_hints::synthesize(self.0, hints);
     }
 
     fn local_name(&self) -> &LocalName {
@@ -948,11 +724,11 @@ impl<'a> TElement for BlitzNode<'a> {
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
-        self.selector_flags.get().contains(flags)
+        self.selector_flags().get().contains(flags)
     }
 
     fn relative_selector_search_direction(&self) -> ElementSelectorFlags {
-        let flags = self.selector_flags.get();
+        let flags = self.selector_flags().get();
         if flags.contains(ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR_SIBLING)
         {
             ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR_SIBLING
@@ -992,7 +768,7 @@ impl<'a> TElement for BlitzNode<'a> {
     // }
 }
 
-pub struct Traverser<'a> {
+pub(crate) struct Traverser<'a> {
     // dom: &'a Slab<Node>,
     parent: BlitzNode<'a>,
     child_index: usize,
@@ -1003,103 +779,16 @@ impl<'a> Iterator for Traverser<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let node_id = self.parent.children.get(self.child_index)?;
-        let node = self.parent.with(*node_id);
+        let node = self.parent.0.with(*node_id);
 
         self.child_index += 1;
 
-        Some(node)
+        Some(BlitzNode(node))
     }
 }
 
 impl std::hash::Hash for BlitzNode<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        state.write_usize(self.id)
+        state.write_u64(self.id.as_u64())
     }
-}
-
-/// Handle custom painters like images for layouting
-///
-/// todo: actually implement this
-pub struct RegisteredPaintersImpl;
-impl RegisteredSpeculativePainters for RegisteredPaintersImpl {
-    fn get(&self, _name: &Atom) -> Option<&dyn RegisteredSpeculativePainter> {
-        None
-    }
-}
-
-use style::traversal::recalc_style_at;
-
-pub struct RecalcStyle<'a> {
-    context: SharedStyleContext<'a>,
-}
-
-impl<'a> RecalcStyle<'a> {
-    pub fn new(context: SharedStyleContext<'a>) -> Self {
-        RecalcStyle { context }
-    }
-}
-
-#[allow(unsafe_code)]
-impl<E> DomTraversal<E> for RecalcStyle<'_>
-where
-    E: TElement,
-{
-    fn process_preorder<F: FnMut(E::ConcreteNode)>(
-        &self,
-        traversal_data: &PerLevelTraversalData,
-        context: &mut StyleContext<E>,
-        node: E::ConcreteNode,
-        note_child: F,
-    ) {
-        if let Some(el) = node.as_element() {
-            // let mut data = el.mutate_data().unwrap();
-            let mut data = unsafe { el.ensure_data() };
-            recalc_style_at(self, traversal_data, context, el, &mut data, note_child);
-
-            // Gets set later on
-            unsafe { el.unset_dirty_descendants() }
-        }
-    }
-
-    #[inline]
-    fn needs_postorder_traversal() -> bool {
-        false
-    }
-
-    fn process_postorder(&self, _style_context: &mut StyleContext<E>, _node: E::ConcreteNode) {
-        panic!("this should never be called")
-    }
-
-    #[inline]
-    fn shared_context(&self) -> &SharedStyleContext<'_> {
-        &self.context
-    }
-}
-
-#[test]
-fn assert_size_of_equals() {
-    // use std::mem;
-
-    // fn assert_layout<E>() {
-    //     assert_eq!(
-    //         mem::size_of::<SharingCache<E>>(),
-    //         mem::size_of::<TypelessSharingCache>()
-    //     );
-    //     assert_eq!(
-    //         mem::align_of::<SharingCache<E>>(),
-    //         mem::align_of::<TypelessSharingCache>()
-    //     );
-    // }
-
-    // let size = mem::size_of::<StyleSharingCandidate<BlitzNode>>();
-    // dbg!(size);
-}
-
-#[test]
-fn parse_inline() {
-    // let attrs = style::attr::AttrValue::from_serialized_tokenlist(
-    //     r#"visibility: hidden; left: 1306.5px; top: 50px; display: none;"#.to_string(),
-    // );
-
-    // let val = CSSInlineStyleDeclaration();
 }

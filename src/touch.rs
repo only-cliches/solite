@@ -1,5 +1,6 @@
 //! Pointer motion tracking and touch scrolling inertia.
 
+use blitz_dom::NodeId;
 use web_time::Instant;
 
 /// Distance (CSS px) a finger must travel before a press becomes a pan rather
@@ -31,7 +32,7 @@ pub(crate) enum GestureMode {
     Control,
     /// Press landed on content. Dragging pans `node_id` (blitz bubbles to the
     /// nearest scrollable ancestor); a no-move release is a tap.
-    Pan { node_id: usize },
+    Pan { node_id: NodeId },
 }
 
 /// The finger currently in contact with the surface.
@@ -97,7 +98,7 @@ impl ActiveTouch {
 /// A coasting fling left over after a panning release.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Momentum {
-    pub node_id: usize,
+    pub node_id: NodeId,
     /// Velocity in px/s.
     velocity: (f32, f32),
     last_tick: Instant,
@@ -106,7 +107,7 @@ pub(crate) struct Momentum {
 impl Momentum {
     /// Seed a fling from a finger velocity, or `None` if it's too slow to be
     /// worth animating.
-    pub fn from_velocity(node_id: usize, velocity: (f32, f32), now: Instant) -> Option<Self> {
+    pub fn from_velocity(node_id: NodeId, velocity: (f32, f32), now: Instant) -> Option<Self> {
         let speed = (velocity.0 * velocity.0 + velocity.1 * velocity.1).sqrt();
         (speed > MOMENTUM_MIN_SPEED).then_some(Self {
             node_id,
@@ -145,7 +146,14 @@ mod tests {
     #[test]
     fn small_move_stays_a_tap() {
         let now = Instant::now();
-        let mut t = ActiveTouch::new(GestureMode::Pan { node_id: 5 }, 100.0, 100.0, now);
+        let mut t = ActiveTouch::new(
+            GestureMode::Pan {
+                node_id: NodeId::from_u64(5),
+            },
+            100.0,
+            100.0,
+            now,
+        );
         t.record_move(103.0, 101.0, now + Duration::from_millis(10));
         assert!(!t.panned(), "movement under TAP_SLOP must not become a pan");
     }
@@ -153,7 +161,14 @@ mod tests {
     #[test]
     fn move_past_slop_becomes_a_pan() {
         let now = Instant::now();
-        let mut t = ActiveTouch::new(GestureMode::Pan { node_id: 5 }, 100.0, 100.0, now);
+        let mut t = ActiveTouch::new(
+            GestureMode::Pan {
+                node_id: NodeId::from_u64(5),
+            },
+            100.0,
+            100.0,
+            now,
+        );
         let (dx, dy) = t.record_move(100.0, 130.0, now + Duration::from_millis(16));
         assert!(t.panned());
         assert_eq!(
@@ -170,8 +185,8 @@ mod tests {
     #[test]
     fn momentum_decays_to_a_stop() {
         let mut now = Instant::now();
-        let mut m =
-            Momentum::from_velocity(5, (0.0, 2000.0), now).expect("fast flick seeds momentum");
+        let mut m = Momentum::from_velocity(NodeId::from_u64(5), (0.0, 2000.0), now)
+            .expect("fast flick seeds momentum");
         let mut steps = 0;
         while m.is_alive() && steps < 10_000 {
             now += Duration::from_millis(16);
@@ -189,7 +204,7 @@ mod tests {
     fn slow_flick_does_not_seed_momentum() {
         let now = Instant::now();
         assert!(
-            Momentum::from_velocity(5, (1.0, 2.0), now).is_none(),
+            Momentum::from_velocity(NodeId::from_u64(5), (1.0, 2.0), now).is_none(),
             "a near-stationary release should not coast"
         );
     }

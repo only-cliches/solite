@@ -1,7 +1,7 @@
 use super::*;
 use crate::NavigationAction;
 
-fn roles(ui: &Instance, role: &str) -> Vec<usize> {
+fn roles(ui: &Instance, role: &str) -> Vec<NodeId> {
     let mut ids = vec![];
     ui.doc.borrow().visit(|id, n| {
         if n.attr(LocalName::from("role")) == Some(role) {
@@ -10,7 +10,7 @@ fn roles(ui: &Instance, role: &str) -> Vec<usize> {
     });
     ids
 }
-fn attribute(ui: &Instance, id: usize, key: &str) -> Option<String> {
+fn attribute(ui: &Instance, id: NodeId, key: &str) -> Option<String> {
     ui.doc
         .borrow()
         .get_node(id)
@@ -18,9 +18,9 @@ fn attribute(ui: &Instance, id: usize, key: &str) -> Option<String> {
         .attr(LocalName::from(key))
         .map(str::to_owned)
 }
-fn focus_node(ui: &mut Instance, id: usize) {
+fn focus_node(ui: &mut Instance, id: NodeId) {
     ui.js
-        .eval_test_code(&format!("__sol_requestFocus({id},true)"));
+        .eval_test_code(&format!("__sol_requestFocus({},true)", id.as_u64()));
     assert_eq!(ui.focused_element().unwrap().unwrap().node_id(), id);
 }
 fn settle_data(ui: &mut Instance) {
@@ -86,7 +86,7 @@ fn tree_lazy_expansion_selection_and_keyboard_traversal() {
         let row = &tree
             .nodes
             .iter()
-            .find(|(id, _)| id.0 == rows[1] as u64)
+            .find(|(id, _)| id.0 == rows[1].as_u64())
             .unwrap()
             .1;
         assert_eq!(row.role(), accesskit::Role::TreeItem);
@@ -161,7 +161,7 @@ fn grid_sort_resize_filter_and_selection_use_stable_keys() {
         let row = &tree
             .nodes
             .iter()
-            .find(|(id, _)| id.0 == selected as u64)
+            .find(|(id, _)| id.0 == selected.as_u64())
             .unwrap()
             .1;
         assert_eq!(row.row_index(), Some(73));
@@ -193,9 +193,7 @@ fn grid_pointer_multiselection_leaves_editable_cells_in_control() {
     assert_eq!(ui.state().get("chosen"), Some(json!([7, 8])));
     let mut fields = vec![];
     ui.doc.borrow().visit(|id, n| {
-        if n.element_data()
-            .is_some_and(|e| e.name.local.as_ref() == "input")
-        {
+        if n.element_data().is_some_and(|e| &*e.name.local == "input") {
             fields.push(id)
         }
     });

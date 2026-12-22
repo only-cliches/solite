@@ -3,6 +3,7 @@
 
 #![allow(clippy::collapsible_if)]
 
+mod blend;
 mod color;
 mod debug_overlay;
 mod filters;
@@ -12,11 +13,12 @@ mod layers;
 mod render;
 mod sizing;
 mod text;
+mod text_decorations;
 
 use std::collections::HashMap;
 
 use anyrender::{PaintScene, Scene};
-use blitz_dom::{BaseDocument, util::Color};
+use blitz_dom::{BaseDocument, NodeId, util::Color};
 use render::BlitzDomPainter;
 
 const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
@@ -28,7 +30,8 @@ const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
 /// The default color for text selection highlights
 const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
 
-type CustomWidgetSceneMap = HashMap<(usize, usize), Scene>;
+/// Pre-computed `Scene`s for each CustomWidget, keyed by `(document id, node id)`
+type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;
 
 /// Paint a [`blitz_dom::BaseDocument`] by pushing drawing commands into
 /// an impl [`anyrender::PaintScene`].
@@ -39,15 +42,22 @@ type CustomWidgetSceneMap = HashMap<(usize, usize), Scene>;
 /// The implementation of [`PaintScene`] is responsible for handling the commands that are pushed into it.
 /// Generally this will involve executing them to draw a rasterized image/texture. But in some cases it may choose to
 /// transform them to a vector format (e.g. SVG/PDF) or serialize them in raw form for later use.
+/// `visual_zoom` is an optional visual zoom factor applied on top of the document's layout scale
+/// (`doc.viewport().scale_f64()`). Pass `1.0` to paint at the layout scale without an extra
+/// transform, or another positive value to zoom without re-running layout.
 pub fn paint_scene(
     scene: &mut impl PaintScene,
     doc: &mut BaseDocument,
-    scale: f64,
+    visual_zoom: f64,
     width: u32,
     height: u32,
     x_offset: u32,
     y_offset: u32,
 ) {
+    if visual_zoom <= 0.0 || !visual_zoom.is_finite() {
+        return;
+    }
+
     // Run `.paint()` on every custom widget in the document (and all subdocuments) ahead of time.
     // This helps us avoid borrow-checker issues as we recurse down the tree (`.paint()` require `&mut self`).
     //
@@ -55,11 +65,11 @@ pub fn paint_scene(
     #[allow(unused_mut)]
     let mut custom_widget_scenes: CustomWidgetSceneMap = HashMap::new();
     #[cfg(feature = "custom-widget")]
-    build_custom_widget_scenes(&mut custom_widget_scenes, doc, scene, scale);
+    build_custom_widget_scenes(&mut custom_widget_scenes, doc, scene);
 
     let generator = BlitzDomPainter::new(
         doc,
-        scale,
+        visual_zoom,
         width,
         height,
         x_offset as f64,
@@ -81,9 +91,9 @@ fn build_custom_widget_scenes(
     custom_widget_scenes: &mut CustomWidgetSceneMap,
     doc: &mut BaseDocument,
     render_ctx: &mut impl anyrender::RenderContext,
-    scale: f64,
 ) {
     let doc_id = doc.id();
+    let scale = doc.viewport().scale_f64();
 
     // Process scenes for every custom widget in the document
     let custom_widget_node_ids = doc.custom_widget_node_ids();
@@ -98,7 +108,7 @@ fn build_custom_widget_scenes(
     for node_id in sub_document_node_ids.into_iter() {
         if let Some(sub_doc) = doc.get_node_mut(node_id).and_then(|node| node.subdoc_mut()) {
             let mut inner = sub_doc.inner_mut();
-            build_custom_widget_scenes(custom_widget_scenes, &mut inner, render_ctx, scale);
+            build_custom_widget_scenes(custom_widget_scenes, &mut inner, render_ctx);
         }
     }
 }
@@ -107,20 +117,20 @@ fn build_custom_widget_scenes(
 fn process_custom_widget_node(
     doc: &mut BaseDocument,
     render_ctx: &mut impl anyrender::RenderContext,
-    node_id: usize,
+    node_id: NodeId,
     scale: f64,
 ) -> Option<Scene> {
     use blitz_dom::node::{CustomWidgetStatus, ProxyRenderContext};
 
     let node = doc.get_node_mut(node_id)?;
-    let width = (node.final_layout.size.width as f64 * scale) as u32;
-    let height = (node.final_layout.size.height as f64 * scale) as u32;
+    let width = (node.final_layout().size.width as f64 * scale) as u32;
+    let height = (node.final_layout().size.height as f64 * scale) as u32;
 
     if width == 0 || height == 0 {
         return None;
     }
 
-    let style = node.stylo_element_data.primary_styles()?;
+    let style = (*node.stylo_element_data().primary_styles()?).clone();
     let element = node.data.downcast_element_mut()?;
     let widget_data = element.custom_widget_data_mut()?;
 

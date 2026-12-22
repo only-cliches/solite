@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use blitz_dom::{BaseDocument, LocalName, Node, QualName, ns};
+use blitz_dom::{BaseDocument, LocalName, Node, NodeId, QualName, UserAgentStylesheet, ns};
 use blitz_traits::shell::Viewport;
 use parley::{Affinity, Cursor, Selection};
 use style_dom::ElementState;
@@ -137,6 +137,11 @@ impl super::InstanceCore {
                 break;
             }
         }
+        // Solite dispatches its own DOM events. Drop Blitz's queued notifications
+        // so they do not accumulate across layout passes.
+        let mut doc = self.doc.borrow_mut();
+        while doc.pop_pending_event().is_some() {}
+        drop(doc);
         self.collect_controls();
     }
 
@@ -144,7 +149,9 @@ impl super::InstanceCore {
         self.sync_input_render_text_before_layout();
         self.doc
             .borrow_mut()
-            .resolve(self.animation_origin.elapsed().as_secs_f64());
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                self.animation_origin.elapsed(),
+            ));
         self.sync_input_render_text_before_layout();
 
         // Compute scrollbar geometry from the resolved layout — final_layout
@@ -155,9 +162,13 @@ impl super::InstanceCore {
             // Focus callbacks and pseudo-classes can change layout.
             self.doc
                 .borrow_mut()
-                .resolve(self.animation_origin.elapsed().as_secs_f64());
+                .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                    self.animation_origin.elapsed(),
+                ));
         }
-        if self.viewport.keyboard_inset > 0.
+        let keyboard = self.keyboard_frame();
+        if keyboard.visible
+            && !self.pointers.is_user_scrolling()
             && let Some(id) = self.focused_node_id
             && self
                 .js
@@ -166,17 +177,28 @@ impl super::InstanceCore {
                 .get(&id)
                 .is_some_and(|s| s.is_text_like())
         {
-            crate::navigation::reveal_above_keyboard(
-                &mut self.doc.borrow_mut(),
-                id,
-                self.viewport.keyboard_inset,
-            );
+            let gap = self
+                .keyboard_policy(id, "data-solite-keyboard-offset")
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|value| value.is_finite() && *value > 0.)
+                .unwrap_or(0.);
+            let mut doc = self.doc.borrow_mut();
+            if let Some(caret) = Self::editor_caret(&doc, id) {
+                crate::navigation::reveal_keyboard_caret(
+                    &mut doc,
+                    id,
+                    caret,
+                    keyboard,
+                    self.viewport.safe_area,
+                    gap,
+                );
+            }
         }
     }
 
     fn collect_controls(&mut self) {
         self.scrollbars = collect_scrollbar_regions(&self.doc.borrow());
-        let number_input_ids: Vec<usize> = {
+        let number_input_ids: Vec<NodeId> = {
             let inputs = self.js.inputs.borrow();
             inputs
                 .iter()
@@ -328,7 +350,10 @@ impl super::InstanceCore {
     /// surface size, physical texture size, Blitz viewport, root CSS variables,
     /// and root data attributes together.
     pub fn set_viewport_environment(&mut self, environment: ViewportEnvironment) {
-        let environment = environment.normalized();
+        let mut environment = environment.normalized();
+        if let Some(frame) = self.keyboard_frame {
+            environment.keyboard_inset = frame.normalized(environment).bottom_inset();
+        }
         if environment == self.viewport {
             return;
         }
@@ -370,7 +395,7 @@ impl super::InstanceCore {
         }
 
         self.apply_viewport_environment_styles();
-
+        self.js.publish_keyboard_frame(self.keyboard_frame());
         self.needs_paint = true;
     }
 
@@ -393,6 +418,74 @@ impl super::InstanceCore {
         self.viewport
     }
 
+    /// Replace the keyboard sample. Older and duplicate samples are ignored.
+    pub fn set_keyboard_frame(&mut self, frame: crate::KeyboardFrame) -> bool {
+        if self
+            .keyboard_frame
+            .is_some_and(|current| frame.order() <= current.order())
+        {
+            return false;
+        }
+        let previous = self.keyboard_frame();
+        self.keyboard_frame = Some(frame);
+        let current = self.keyboard_frame();
+        let inset_changed = self.viewport.keyboard_inset != current.bottom_inset();
+        if inset_changed {
+            self.set_viewport_environment(self.viewport);
+        } else if previous
+            != (crate::KeyboardFrame {
+                sample: previous.sample,
+                ..current
+            })
+        {
+            if previous.visible != current.visible {
+                self.doc.borrow_mut().mutate().set_attribute(
+                    self.container_id,
+                    attr_qual("data-solite-keyboard-visible"),
+                    if current.visible { "true" } else { "false" },
+                );
+            }
+            self.js.publish_keyboard_frame(current);
+            self.needs_paint = true;
+        }
+        true
+    }
+
+    /// Reset when a native editor or surface is detached.
+    pub fn clear_keyboard_frame(&mut self) {
+        if self.keyboard_frame.take().is_some() {
+            if self.viewport.keyboard_inset > 0. {
+                self.set_viewport_environment(self.viewport.with_keyboard_inset(0.));
+            } else {
+                self.apply_viewport_environment_styles();
+                self.js.publish_keyboard_frame(self.keyboard_frame());
+            }
+            self.needs_paint = true;
+        }
+    }
+
+    pub fn keyboard_frame(&self) -> crate::KeyboardFrame {
+        self.keyboard_frame.map_or_else(
+            || {
+                let height = self.viewport.keyboard_inset.min(self.height as f32);
+                crate::KeyboardFrame {
+                    occlusion: (height > 0.).then(|| {
+                        crate::SurfaceRect::new(
+                            0.,
+                            self.height as f32 - height,
+                            self.width as f32,
+                            height,
+                        )
+                    }),
+                    visible: height > 0.,
+                    docked: height > 0.,
+                    ..Default::default()
+                }
+            },
+            |frame| frame.normalized(self.viewport),
+        )
+    }
+
     fn apply_viewport_environment_styles(&mut self) {
         let mut doc = self.doc.borrow_mut();
         let mut mutate = doc.mutate();
@@ -400,6 +493,11 @@ impl super::InstanceCore {
             mutate.set_style_property(self.container_id, name, &value);
         }
         for (name, value) in self.viewport.data_attributes() {
+            let value = if name == "data-solite-keyboard-visible" && self.keyboard_frame().visible {
+                "true"
+            } else {
+                value
+            };
             mutate.set_attribute(self.container_id, attr_qual(name), value);
         }
         if self.document_scroll {
@@ -421,35 +519,34 @@ impl super::InstanceCore {
         (x + scroll.x as f32, y + scroll.y as f32)
     }
 
-    fn hit_node_id(&self, x: f32, y: f32) -> Option<usize> {
+    fn keyboard_policy(&self, target: NodeId, name: &str) -> Option<String> {
+        let doc = self.doc.borrow();
+        let mut current = Some(target);
+        let name = LocalName::from(name);
+        while let Some(node) = current.and_then(|id| doc.get_node(id)) {
+            if let Some(policy) = node.attr(name.clone()) {
+                return Some(policy.to_owned());
+            }
+            current = node.parent;
+        }
+        None
+    }
+
+    fn hit_node_id(&self, x: f32, y: f32) -> Option<NodeId> {
         let (document_x, document_y) = self.document_coords_for_client(x, y);
-        // Open popups are absolutely-positioned children of their <select> and
-        // extend below it; the regular tree hit-test (`hit_visible_node_id`)
-        // bails when the click is outside the select's bounding box and never
-        // descends into the popup. Check popups first using their absolute
-        // positions so option clicks land on the popup nodes.
+        // Select popups participate in Solite's overlay hit order and can
+        // extend beyond the bounds of the select itself.
         if let Some(id) = self.hit_popup_node(document_x, document_y) {
             return Some(id);
         }
-        let doc = self.doc.borrow();
-        let root_id = doc.root_element().id;
-        let hit = hit_visible_node_id(&doc, root_id, document_x, document_y);
-        // Blitz hoists fixed-position content out of the normal paint tree.
-        // A fullscreen HUD can therefore have a zero-height layout root.
-        if hit.is_none_or(|id| id == root_id || id == self.container_id) {
-            return doc
-                .hit(document_x, document_y)
-                .map(|hit| hit.node_id)
-                .or(hit);
-        }
-        hit
+        self.doc.borrow().element_from_point(x, y)
     }
 
     /// Look for a hit against any open `<select>` popup overlay, using each
     /// popup option's resolved absolute position. Returns the deepest matching
     /// option node id, falling back to the popup root if the point is inside
     /// the popup background but not over any option.
-    fn hit_popup_node(&self, document_x: f32, document_y: f32) -> Option<usize> {
+    fn hit_popup_node(&self, document_x: f32, document_y: f32) -> Option<NodeId> {
         let doc = self.doc.borrow();
         let selects = self.js.selects.borrow();
         for (_, state) in selects.iter() {
@@ -460,7 +557,7 @@ impl super::InstanceCore {
                 continue;
             };
             let abs = popup_node.absolute_position(0.0, 0.0);
-            let size = popup_node.final_layout.size;
+            let size = popup_node.final_layout().size;
             if document_x < abs.x
                 || document_x > abs.x + size.width
                 || document_y < abs.y
@@ -473,7 +570,7 @@ impl super::InstanceCore {
                     continue;
                 };
                 let opt_abs = opt_node.absolute_position(0.0, 0.0);
-                let opt_size = opt_node.final_layout.size;
+                let opt_size = opt_node.final_layout().size;
                 if document_x >= opt_abs.x
                     && document_x <= opt_abs.x + opt_size.width
                     && document_y >= opt_abs.y
@@ -488,13 +585,13 @@ impl super::InstanceCore {
     }
 
     /// Read the current scroll offset of a node along one axis.
-    fn node_scroll(&self, node_id: usize, axis: ScrollAxis) -> f32 {
+    fn node_scroll(&self, node_id: NodeId, axis: ScrollAxis) -> f32 {
         self.doc
             .borrow()
             .get_node(node_id)
             .map(|node| match axis {
-                ScrollAxis::Vertical => node.scroll_offset.y as f32,
-                ScrollAxis::Horizontal => node.scroll_offset.x as f32,
+                ScrollAxis::Vertical => node.scroll_offset().y as f32,
+                ScrollAxis::Horizontal => node.scroll_offset().x as f32,
             })
             .unwrap_or(0.0)
     }
@@ -503,7 +600,7 @@ impl super::InstanceCore {
     ///
     /// Note: `BaseDocument::scroll_node_by` uses an inverted sign convention
     /// (positive delta scrolls *back* toward the start), so we negate `delta`.
-    fn set_node_scroll(&mut self, node_id: usize, axis: ScrollAxis, target: f32) {
+    fn set_node_scroll(&mut self, node_id: NodeId, axis: ScrollAxis, target: f32) {
         let current = self.node_scroll(node_id, axis);
         let delta = (target - current) as f64;
         if delta == 0.0 {
@@ -513,12 +610,10 @@ impl super::InstanceCore {
             ScrollAxis::Vertical => (0.0, -delta),
             ScrollAxis::Horizontal => (-delta, 0.0),
         };
-        self.doc
-            .borrow_mut()
-            .scroll_node_by(node_id, dx, dy, |_| {});
+        self.doc.borrow_mut().scroll_node_by(node_id, dx, dy);
     }
 
-    fn set_active_to_node(&mut self, new_active_id: Option<usize>) -> bool {
+    fn set_active_to_node(&mut self, new_active_id: Option<NodeId>) -> bool {
         if new_active_id == self.active_node_id {
             return false;
         }
@@ -532,10 +627,10 @@ impl super::InstanceCore {
             .take_while(|(o, n)| o == n)
             .count();
         for &id in old_path.iter().skip(same_count) {
-            doc.snapshot_node_and(id, |node| node.unactive());
+            doc.snapshot_node_and(id, ElementState::ACTIVE, |node| node.unactive());
         }
         for &id in new_path.iter().skip(same_count) {
-            doc.snapshot_node_and(id, |node| node.active());
+            doc.snapshot_node_and(id, ElementState::ACTIVE, |node| node.active());
         }
         drop(doc);
         self.active_node_id = new_active_id;
@@ -549,14 +644,10 @@ impl super::InstanceCore {
     /// in a state where the pseudo-class flip never reaches subsequent
     /// restyles.
     ///
-    /// We always defer to Blitz: if we gated on our local `hovered_node_id`
-    /// matching the new id, any disagreement between our custom hit-test
-    /// (`hit_visible_node_id`) and Blitz's (`BaseDocument::hit`) would mask
-    /// out the call entirely. `new_id` is provided only to keep our local
-    /// tracker (used for JS `mouseover`/`mouseout` dispatch) in sync.
-    fn set_hover_to_node(&mut self, x: f32, y: f32, new_id: Option<usize>) -> bool {
-        let (doc_x, doc_y) = self.document_coords_for_client(x, y);
-        let changed = self.doc.borrow_mut().set_hover_to(doc_x, doc_y);
+    /// Solite also tracks the target of its JavaScript hover events, including
+    /// its select popup overlay.
+    fn set_hover_to_node(&mut self, x: f32, y: f32, new_id: Option<NodeId>) -> bool {
+        let changed = self.doc.borrow_mut().set_hover_to(x, y);
         let tracker_changed = new_id != self.hovered_node_id;
         self.hovered_node_id = new_id;
         changed || tracker_changed
@@ -575,7 +666,7 @@ impl super::InstanceCore {
             return Ok(None);
         };
         if node.primary_styles().is_some_and(|style| {
-            style.clone_cursor().keyword == style::values::computed::ui::CursorKind::None
+            style.get_inherited_ui().cursor.keyword == style::values::computed::ui::CursorKind::None
         }) {
             return Ok(None);
         }
@@ -846,7 +937,7 @@ impl super::InstanceCore {
         // those popups (a click on the select itself is dispatched via
         // handle_select_click below).
         let owning_select = hit_id.and_then(|id| self.select_owning_hit(id));
-        let open_selects: Vec<usize> = self
+        let open_selects: Vec<NodeId> = self
             .js
             .selects
             .borrow()
@@ -865,6 +956,25 @@ impl super::InstanceCore {
         if hit_id.is_some_and(|id| disabled_control_at(&self.doc.borrow(), id)) {
             return TickResult::default();
         }
+        let keep_editor_focus = self.keyboard_frame().visible
+            && hit_id.is_some_and(|id| {
+                let doc = self.doc.borrow();
+                let policy = self.keyboard_policy(id, "data-solite-keyboard-taps");
+                let editor_hit = std::iter::successors(Some(id), |id| doc.get_node(*id)?.parent)
+                    .any(|id| {
+                        self.js
+                            .inputs
+                            .borrow()
+                            .get(&id)
+                            .is_some_and(|input| input.is_text_like())
+                    });
+                !editor_hit
+                    && match policy.as_deref() {
+                        Some("always") => true,
+                        Some("handled") => self.js.find_handler_up(&doc, id, "click").is_some(),
+                        _ => false,
+                    }
+            });
         let focus_id = hit_id.map(|hit_id| {
             let doc = self.doc.borrow();
             // A composite row's focus handler must not steal focus from
@@ -873,10 +983,7 @@ impl super::InstanceCore {
             while let Some(id) = current {
                 let Some(node) = doc.get_node(id) else { break };
                 if node.element_data().is_some_and(|e| {
-                    matches!(
-                        e.name.local.as_ref(),
-                        "input" | "textarea" | "select" | "button"
-                    )
+                    matches!(&*e.name.local, "input" | "textarea" | "select" | "button")
                 }) {
                     return id;
                 }
@@ -898,6 +1005,7 @@ impl super::InstanceCore {
         let mut result = TickResult::default();
 
         match focus_id {
+            _ if keep_editor_focus => {}
             Some(focus_id) => {
                 if old_focus != Some(focus_id) {
                     result =
@@ -935,7 +1043,18 @@ impl super::InstanceCore {
         result
     }
 
-    fn activate_control(&mut self, id: usize) -> TickResult {
+    fn activate_control(&mut self, id: NodeId) -> TickResult {
+        if self.focused_node_id == Some(id)
+            && self
+                .js
+                .inputs
+                .borrow()
+                .get(&id)
+                .is_some_and(|state| state.is_text_like() && !state.disabled() && !state.readonly())
+        {
+            self.text_input_activation = self.text_input_activation.wrapping_add(1);
+        }
+
         if let Some((sel_id, opt_idx)) = self.popup_option_for_hit(id) {
             let disabled = self
                 .js
@@ -1016,7 +1135,7 @@ impl super::InstanceCore {
 
     fn scroll_from(
         &mut self,
-        start_id: usize,
+        start_id: NodeId,
         (x, y): (f32, f32),
         (delta_x, delta_y): (f32, f32),
         consumed: &mut bool,
@@ -1028,9 +1147,9 @@ impl super::InstanceCore {
             let mut node_id = Some(start_id);
             while let Some(id) = node_id {
                 if let Some(node) = doc.get_node(id) {
-                    before_offsets.push((id, node.scroll_offset.x, node.scroll_offset.y));
+                    before_offsets.push((id, node.scroll_offset().x, node.scroll_offset().y));
                 }
-                if id == 0 {
+                if id == doc.root_node().id {
                     break;
                 }
                 node_id = doc.get_node(id).and_then(|node| node.parent);
@@ -1040,7 +1159,7 @@ impl super::InstanceCore {
 
         {
             let mut doc = self.doc.borrow_mut();
-            doc.scroll_node_by(start_id, f64::from(delta_x), f64::from(delta_y), |_| {});
+            doc.scroll_node_by(start_id, f64::from(delta_x), f64::from(delta_y));
         }
 
         let after_offsets = {
@@ -1048,7 +1167,7 @@ impl super::InstanceCore {
             let mut values = Vec::with_capacity(before_offsets.len());
             for (node_id, _, _) in before_offsets.iter().copied() {
                 if let Some(node) = doc.get_node(node_id) {
-                    values.push((node_id, node.scroll_offset.x, node.scroll_offset.y));
+                    values.push((node_id, node.scroll_offset().x, node.scroll_offset().y));
                 }
             }
             values
@@ -1202,7 +1321,7 @@ impl super::InstanceCore {
         if scrolled {
             self.doc
                 .borrow_mut()
-                .scroll_node_by(momentum.node_id, dx as f64, dy as f64, |_| {});
+                .scroll_node_by(momentum.node_id, dx as f64, dy as f64);
         }
         if momentum.is_alive() {
             self.momentum = Some(momentum);
@@ -1280,12 +1399,16 @@ impl super::InstanceCore {
         Ok(result.merge(self.set_focused_node(None, 0., 0.).into()))
     }
 
-    fn set_focused_node(&mut self, next_focus: Option<usize>, x: f32, y: f32) -> TickResult {
+    fn set_focused_node(&mut self, next_focus: Option<NodeId>, x: f32, y: f32) -> TickResult {
         let old_focus = self.focused_node_id;
         if old_focus == next_focus {
             return TickResult::default();
         }
 
+        static NEXT_TEXT_INPUT_SESSION: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        self.text_input_session =
+            NEXT_TEXT_INPUT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.close_editor_menu();
         self.needs_paint = true;
         let mut result = TickResult {
@@ -1551,7 +1674,7 @@ impl super::InstanceCore {
     /// Refresh the visible text child of an `<input>` from its InputState.
     /// The child text node is the first child of the input (seeded in
     /// `__sol_createElement` when the tag is "input").
-    pub(super) fn refresh_input_text(&mut self, input_id: usize) {
+    pub(super) fn refresh_input_text(&mut self, input_id: NodeId) {
         if self
             .js
             .inputs
@@ -1587,7 +1710,7 @@ impl super::InstanceCore {
     /// The child text node is the first child of the select (seeded in
     /// `__sol_createElement` when the tag is "select").
     /// Also update the select element's value attribute for form submission.
-    pub(super) fn refresh_select_text(&mut self, select_id: usize) {
+    pub(super) fn refresh_select_text(&mut self, select_id: NodeId) {
         let display = self
             .js
             .selects
@@ -1634,7 +1757,7 @@ impl super::InstanceCore {
             let data = node.element_data().and_then(|e| e.text_input_data());
             if data.is_some() {
                 let scale = self.scale_factor as f32;
-                let layout = node.final_layout;
+                let layout = node.final_layout();
                 let width = layout.content_box_width().max(1.);
                 let height = layout.content_box_height().max(1.);
                 let multiline = state.editing.multiline;
@@ -1647,19 +1770,17 @@ impl super::InstanceCore {
                 let focus = state.display_caret_byte_index();
                 let mut cursor = None;
                 doc.with_text_input(input_id, |mut driver| {
-                    if driver.editor.raw_compose().is_some() {
+                    if driver.editor().is_composing() {
                         driver.clear_compose();
                     }
-                    if driver.editor.raw_text() != text {
-                        driver.editor.set_text(&text);
-                    }
-                    if multiline {
-                        driver.editor.set_width(Some(width * scale));
+                    if driver.editor().raw_text() != text {
+                        driver.select_all();
+                        driver.insert_or_replace_selection(&text);
                     }
                     driver.refresh_layout();
                     // Preserve Parley's affinity at wrapped-line boundaries.
-                    let current = driver.editor.raw_selection();
-                    if current.anchor().index() != anchor || current.focus().index() != focus {
+                    let current = driver.editor();
+                    if current.selection_anchor() != anchor || current.selection_focus() != focus {
                         driver.select_byte_range(anchor, focus);
                     }
                     if let Some((marked, range)) = preedit {
@@ -1675,22 +1796,22 @@ impl super::InstanceCore {
                             driver.set_compose(marked, *range);
                         }
                     }
-                    cursor = driver.editor.cursor_geometry(1.5);
+                    cursor = driver.editor().cursor_geometry(1.5);
                 });
                 if let Some(node) = doc.get_node_mut(input_id) {
                     if !focused {
-                        node.scroll_offset = blitz_dom::Point { x: 0.0, y: 0.0 };
+                        *node.scroll_offset_mut() = blitz_dom::Point { x: 0.0, y: 0.0 };
                     } else if let Some(cursor) = cursor {
                         let reveal = |offset: f64, start: f64, end: f64, extent: f32| {
                             let min = end / scale as f64 - extent as f64;
                             let max = start / scale as f64;
                             offset.max(min).min(max).max(0.)
                         };
-                        node.scroll_offset.x =
-                            reveal(node.scroll_offset.x, cursor.x0, cursor.x1, width);
+                        node.scroll_offset_mut().x =
+                            reveal(node.scroll_offset().x, cursor.x0, cursor.x1, width);
                         if multiline {
-                            node.scroll_offset.y =
-                                reveal(node.scroll_offset.y, cursor.y0, cursor.y1, height);
+                            node.scroll_offset_mut().y =
+                                reveal(node.scroll_offset().y, cursor.y0, cursor.y1, height);
                         }
                     }
                 }
@@ -1752,22 +1873,22 @@ impl super::InstanceCore {
         };
 
         let input_origin = input_node.absolute_position(
-            input_node.scroll_offset.x as f32,
-            input_node.scroll_offset.y as f32,
+            input_node.scroll_offset().x as f32,
+            input_node.scroll_offset().y as f32,
         );
         let viewport = doc.viewport_scroll();
-        let layout = input_node.final_layout;
+        let layout = input_node.final_layout();
         let content_x =
             input_origin.x + layout.border.left + layout.padding.left - viewport.x as f32;
-        let text_x = content_x - input_node.scroll_offset.x as f32;
+        let text_x = content_x - input_node.scroll_offset().x as f32;
         let content_y = input_origin.y + layout.border.top + layout.padding.top - viewport.y as f32;
-        let text_y = content_y - input_node.scroll_offset.y as f32;
+        let text_y = content_y - input_node.scroll_offset().y as f32;
         let content_w = layout.content_box_width().max(0.0);
         let content_h = layout.content_box_height().max(1.0);
         // parley returns cursor geometry in physical pixels (set_scale(scale_factor)); divide
         // back to CSS pixels so that paint_input_carets' Affine::scale(scale) converts correctly.
         let sf = self.scale_factor as f32;
-        let y_offset = input_node.text_input_v_centering_offset(self.scale_factor) as f32;
+        let y_offset = input_node.text_input_v_centering_offset() as f32;
         let cursor_w = (cursor.x1 - cursor.x0).max(0.0) as f32 / sf;
         let cursor_h = (cursor.y1 - cursor.y0).max(0.0) as f32 / sf;
 
@@ -1829,22 +1950,22 @@ impl super::InstanceCore {
             return Vec::new();
         };
 
-        let layout = input_node.final_layout;
+        let layout = input_node.final_layout();
         let input_origin = input_node.absolute_position(
-            input_node.scroll_offset.x as f32,
-            input_node.scroll_offset.y as f32,
+            input_node.scroll_offset().x as f32,
+            input_node.scroll_offset().y as f32,
         );
         let viewport = doc.viewport_scroll();
         let content_x =
             input_origin.x + layout.border.left + layout.padding.left - viewport.x as f32;
-        let text_x = content_x - input_node.scroll_offset.x as f32;
+        let text_x = content_x - input_node.scroll_offset().x as f32;
         let content_y = input_origin.y + layout.border.top + layout.padding.top - viewport.y as f32;
-        let text_y = content_y - input_node.scroll_offset.y as f32;
+        let text_y = content_y - input_node.scroll_offset().y as f32;
         let content_w = layout.content_box_width().max(0.0);
         let content_h = layout.content_box_height().max(1.0);
         // parley geometry is in physical pixels; divide to CSS pixels for the paint scale pass.
         let sf = self.scale_factor as f32;
-        let y_offset = input_node.text_input_v_centering_offset(self.scale_factor) as f32;
+        let y_offset = input_node.text_input_v_centering_offset() as f32;
 
         let display_text = state.render(true).0;
         let selection_start = char_index_to_byte_index(&display_text, selection_start_chars);
@@ -1877,7 +1998,7 @@ impl super::InstanceCore {
             });
         });
 
-        if selections.is_empty() && input_node.scroll_offset.x == 0. && !state.editing.multiline {
+        if selections.is_empty() && input_node.scroll_offset().x == 0. && !state.editing.multiline {
             let width = (estimated_input_char_width(input_node) * selection_len).max(1.0);
             let height = (content_h * 0.7).max(1.0);
             let y = content_y + ((content_h - height).max(0.0) * 0.5);
@@ -1894,7 +2015,7 @@ impl super::InstanceCore {
         selections
     }
 
-    fn mask_blitz_text_input_focus_for_paint(&self, doc: &mut BaseDocument) -> Option<usize> {
+    fn mask_blitz_text_input_focus_for_paint(&self, doc: &mut BaseDocument) -> Option<NodeId> {
         let input_id = self.focused_node_id?;
         if !self.js.inputs.borrow().contains_key(&input_id) {
             return None;
@@ -1904,7 +2025,7 @@ impl super::InstanceCore {
         }
 
         doc.get_node_mut(input_id)?
-            .element_state
+            .element_state_mut()
             .remove(ElementState::FOCUS);
         Some(input_id)
     }
@@ -1912,13 +2033,13 @@ impl super::InstanceCore {
     fn restore_blitz_text_input_focus_after_paint(
         &self,
         doc: &mut BaseDocument,
-        input_id: Option<usize>,
+        input_id: Option<NodeId>,
     ) {
         let Some(input_id) = input_id else {
             return;
         };
         if let Some(node) = doc.get_node_mut(input_id) {
-            node.element_state.insert(ElementState::FOCUS);
+            node.element_state_mut().insert(ElementState::FOCUS);
         }
     }
 
@@ -2000,15 +2121,15 @@ impl super::InstanceCore {
         doc.visit(|id, node| {
             if let Some(element) = node.element_data() {
                 if let Some(dom_id) = element.attr(LocalName::from("id")) {
-                    ids.entry(dom_id.to_owned()).or_insert(NodeId(id as u64));
+                    ids.entry(dom_id.to_owned()).or_insert(NodeId(id.as_u64()));
                 }
-                if element.name.local.as_ref() == "label"
+                if &*element.name.local == "label"
                     && let Some(target) = element.attr(LocalName::from("for"))
                 {
                     labels
                         .entry(target.to_owned())
                         .or_default()
-                        .push(NodeId(id as u64));
+                        .push(NodeId(id.as_u64()));
                 }
             }
         });
@@ -2017,7 +2138,7 @@ impl super::InstanceCore {
         update.nodes.retain(|(node_id, _)| {
             // Replace any synthetic display text (including placeholder or
             // masked password text) with the committed accessible value.
-            doc.get_node(node_id.0 as usize)
+            doc.get_node(blitz_dom::NodeId::from_u64(node_id.0))
                 .and_then(|n| n.parent)
                 .is_none_or(|parent| !inputs.get(&parent).is_some_and(|s| s.is_text_like()))
         });
@@ -2025,11 +2146,13 @@ impl super::InstanceCore {
             if node_id.0 == u64::MAX {
                 continue;
             }
-            let id = node_id.0 as usize;
+            let id = blitz_dom::NodeId::from_u64(node_id.0);
             let Some(dom_node) = doc.get_node(id) else {
                 continue;
             };
-            if let Some(rect) = doc.get_client_bounding_rect(id) {
+            if dom_node.element_data().is_some()
+                && let Some(rect) = doc.get_client_bounding_rect(id)
+            {
                 let scale = self.scale_factor;
                 node.set_bounds(accesskit::Rect::new(
                     rect.x * scale,
@@ -2055,10 +2178,9 @@ impl super::InstanceCore {
                     let mut parent = dom_node.parent;
                     while let Some(ancestor) = parent.and_then(|id| doc.get_node(id)) {
                         if ancestor.element_data().is_some_and(|e| {
-                            e.name.local.as_ref() == "label"
-                                && e.attr(LocalName::from("for")).is_none()
+                            &*e.name.local == "label" && e.attr(LocalName::from("for")).is_none()
                         }) {
-                            names.push(NodeId(ancestor.id as u64));
+                            names.push(NodeId(ancestor.id.as_u64()));
                             break;
                         }
                         parent = ancestor.parent;
@@ -2114,7 +2236,7 @@ impl super::InstanceCore {
         update.focus = self
             .focused_node_id
             .filter(|&id| !a11y_target_unavailable(&doc, id))
-            .map_or(NodeId(u64::MAX), |id| NodeId(id as u64));
+            .map_or(NodeId(u64::MAX), |id| NodeId(id.as_u64()));
         update
     }
 
@@ -2126,9 +2248,7 @@ impl super::InstanceCore {
         if req.target_node.0 == u64::MAX {
             return TickResult::default();
         }
-        let Ok(node_id) = usize::try_from(req.target_node.0) else {
-            return TickResult::default();
-        };
+        let node_id = NodeId::from_u64(req.target_node.0);
         if req.target_tree != accesskit::TreeId::ROOT
             || a11y_target_unavailable(&self.doc.borrow(), node_id)
         {
@@ -2200,11 +2320,11 @@ impl super::InstanceCore {
     /// Center of a node's border box in client (window) pixels, used to aim
     /// synthesized pointer events from accessibility actions.
     #[cfg(feature = "a11y")]
-    fn node_center_client(&self, node_id: usize) -> Option<(f32, f32)> {
+    fn node_center_client(&self, node_id: NodeId) -> Option<(f32, f32)> {
         let doc = self.doc.borrow();
         let node = doc.get_node(node_id)?;
         let abs = node.absolute_position(0.0, 0.0);
-        let size = node.final_layout.size;
+        let size = node.final_layout().size;
         let scroll = doc.viewport_scroll();
         Some((
             abs.x + size.width / 2.0 - scroll.x as f32,
@@ -2214,7 +2334,7 @@ impl super::InstanceCore {
 
     /// Activate the requested node without hit testing at its position.
     #[cfg(feature = "a11y")]
-    fn activate_node_via_a11y(&mut self, node_id: usize, cx: f32, cy: f32) -> TickResult {
+    fn activate_node_via_a11y(&mut self, node_id: NodeId, cx: f32, cy: f32) -> TickResult {
         if self
             .js
             .inputs
@@ -2235,7 +2355,7 @@ impl super::InstanceCore {
     /// Set a text/number/range input's value from an accessibility SetValue
     /// action and fire the matching `input` event.
     #[cfg(feature = "a11y")]
-    fn set_input_value_via_a11y(&mut self, node_id: usize, value: &str) -> TickResult {
+    fn set_input_value_via_a11y(&mut self, node_id: NodeId, value: &str) -> TickResult {
         {
             let mut inputs = self.js.inputs.borrow_mut();
             let Some(state) = inputs.get_mut(&node_id) else {
@@ -2297,8 +2417,11 @@ impl super::InstanceCore {
     pub fn add_stylesheet(&mut self, css: &str) -> StylesheetId {
         let id = StylesheetId(self.next_stylesheet_id);
         self.next_stylesheet_id += 1;
-        self.doc.borrow_mut().add_user_agent_stylesheet(css);
-        self.stylesheets.insert(id, css.to_string());
+        let sheet = UserAgentStylesheet::parse(css);
+        self.doc
+            .borrow_mut()
+            .add_user_agent_stylesheet(sheet.clone());
+        self.stylesheets.insert(id, sheet);
         self.needs_paint = true;
         id
     }
@@ -2313,8 +2436,8 @@ impl super::InstanceCore {
         };
         let mut doc = self.doc.borrow_mut();
         doc.remove_user_agent_stylesheet(old);
-        doc.add_user_agent_stylesheet(css);
-        *old = css.to_string();
+        *old = UserAgentStylesheet::parse(css);
+        doc.add_user_agent_stylesheet(old.clone());
         drop(doc);
         self.needs_paint = true;
         true
@@ -2388,7 +2511,7 @@ impl super::InstanceCore {
     /// or `None` if no input is registered there. Useful for tests and for
     /// hosts that want to read the field directly without round-tripping
     /// through a JS handler.
-    pub fn input_value(&self, node_id: usize) -> Option<String> {
+    pub fn input_value(&self, node_id: NodeId) -> Option<String> {
         self.js.inputs.borrow().get(&node_id).map(|state| {
             if state.is_checked_like() {
                 state.render(false).0
@@ -2402,7 +2525,7 @@ impl super::InstanceCore {
     /// `__sol_setAttr(node, "value", v)` does from JS — the caret moves to the
     /// end of the new text and the visible text is refreshed on next render.
     /// Returns false if no input is registered at `node_id`.
-    pub fn set_input_value(&mut self, node_id: usize, value: impl Into<String>) -> bool {
+    pub fn set_input_value(&mut self, node_id: NodeId, value: impl Into<String>) -> bool {
         let mut map = self.js.inputs.borrow_mut();
         let Some(state) = map.get_mut(&node_id) else {
             return false;
@@ -2435,32 +2558,32 @@ impl super::InstanceCore {
         (self.width, self.height)
     }
 
-    pub fn container_id(&self) -> usize {
+    pub fn container_id(&self) -> NodeId {
         self.container_id
     }
 
     /// Iterate registered `<select>` node ids. Useful for tests and host code
     /// that wants to drive popups programmatically.
-    pub fn select_node_ids(&self) -> Vec<usize> {
+    pub fn select_node_ids(&self) -> Vec<NodeId> {
         self.js.selects.borrow().keys().copied().collect()
     }
 
     /// Programmatically open or close a `<select>` dropdown. Used by tests
     /// and by host code that drives selects without a real pointer.
-    pub fn set_select_dropdown_open(&mut self, select_id: usize, open: bool) {
+    pub fn set_select_dropdown_open(&mut self, select_id: NodeId, open: bool) {
         self.set_select_open(select_id, open);
     }
 }
 
 /// True when `node_id` is a `<button>` element. Used by keyboard
 /// activation to decide whether `Enter`/`Space` should fire `click`.
-fn is_button_node(doc: &BaseDocument, node_id: usize) -> bool {
+fn is_button_node(doc: &BaseDocument, node_id: NodeId) -> bool {
     doc.get_node(node_id)
         .and_then(|n| n.element_data())
-        .is_some_and(|e| e.name.local.as_ref() == "button")
+        .is_some_and(|e| &*e.name.local == "button")
 }
 
-fn disabled_control_at(doc: &BaseDocument, mut node_id: usize) -> bool {
+fn disabled_control_at(doc: &BaseDocument, mut node_id: NodeId) -> bool {
     while let Some(node) = doc.get_node(node_id) {
         if crate::focus::is_disabled_control(node) {
             return true;
@@ -2473,76 +2596,15 @@ fn disabled_control_at(doc: &BaseDocument, mut node_id: usize) -> bool {
     false
 }
 
-fn hit_visible_node_id(doc: &BaseDocument, node_id: usize, x: f32, y: f32) -> Option<usize> {
-    let node = doc.get_node(node_id)?;
-    use style::computed_values::pointer_events::T as PointerEvents;
-    use style::computed_values::visibility::T as Visibility;
-    if node.primary_styles().is_some_and(|s| {
-        s.clone_display().is_none()
-            || matches!(
-                s.clone_visibility(),
-                Visibility::Hidden | Visibility::Collapse
-            )
-    }) {
-        return None;
+fn existing_node_layout_ancestors(doc: &BaseDocument, node_id: Option<NodeId>) -> Vec<NodeId> {
+    let mut path = Vec::new();
+    let mut current = node_id;
+    while let Some(node) = current.and_then(|id| doc.get_node(id)) {
+        path.push(node.id);
+        current = node.layout_parent.get();
     }
-    let local_x = x - node.final_layout.location.x;
-    let local_y = y - node.final_layout.location.y;
-    let size = node.final_layout.size;
-    let content_size = node.final_layout.content_size;
-    let overflow = node.scrollable_overflow;
-    let has_scrollable_content = node.final_layout.scroll_width() > size.width
-        || node.final_layout.scroll_height() > size.height
-        || node.scroll_offset.x != 0.0
-        || node.scroll_offset.y != 0.0;
-
-    let matches_self =
-        local_x >= 0.0 && local_x <= size.width && local_y >= 0.0 && local_y <= size.height;
-    let matches_content = local_x >= 0.0
-        && local_x <= content_size.width
-        && local_y >= 0.0
-        && local_y <= content_size.height;
-    let matches_overflow = local_x >= overflow.x0 as f32
-        && local_x <= overflow.x1 as f32
-        && local_y >= overflow.y0 as f32
-        && local_y <= overflow.y1 as f32;
-    let matches_node = if has_scrollable_content {
-        matches_self
-    } else {
-        matches_self || matches_content || matches_overflow
-    };
-
-    if !matches_node {
-        return None;
-    }
-
-    let child_x = local_x + node.scroll_offset.x as f32;
-    let child_y = local_y + node.scroll_offset.y as f32;
-    let children = node
-        .paint_children
-        .borrow()
-        .as_ref()
-        .cloned()
-        .unwrap_or_else(|| node.children.clone());
-
-    for child_id in children.iter().rev() {
-        if let Some(hit_id) = hit_visible_node_id(doc, *child_id, child_x, child_y) {
-            return Some(hit_id);
-        }
-    }
-
-    (matches_self
-        && !node
-            .primary_styles()
-            .is_some_and(|s| s.clone_pointer_events() == PointerEvents::None))
-    .then_some(node.id)
-}
-
-fn existing_node_layout_ancestors(doc: &BaseDocument, node_id: Option<usize>) -> Vec<usize> {
-    node_id
-        .filter(|id| doc.get_node(*id).is_some())
-        .map(|id| doc.node_layout_ancestors(id))
-        .unwrap_or_default()
+    path.reverse();
+    path
 }
 
 fn attr_qual(name: &str) -> QualName {
@@ -2551,7 +2613,7 @@ fn attr_qual(name: &str) -> QualName {
 
 pub(super) fn estimated_input_char_width(node: &Node) -> f32 {
     node.primary_styles()
-        .map(|styles| styles.clone_font_size().used_size().px() * 0.6)
+        .map(|styles| styles.get_font().font_size.clone().used_size().px() * 0.6)
         .filter(|width| width.is_finite() && *width > 0.0)
         .unwrap_or(8.0)
 }
@@ -2568,7 +2630,8 @@ fn input_caret_color(node: &Node) -> peniko::Color {
         return peniko::Color::BLACK;
     };
     let srgb = styles
-        .clone_color()
+        .get_inherited_text()
+        .color
         .to_color_space(style::color::ColorSpace::Srgb);
     let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     peniko::Color::from_rgba8(
@@ -2585,7 +2648,7 @@ fn input_caret_color(node: &Node) -> peniko::Color {
 /// - `emits_input_event`: value changed and an `"input"` event should dispatch.
 fn apply_input_key(
     inputs: &crate::input::InputRegistry,
-    input_id: usize,
+    input_id: NodeId,
     event: &KeyboardEvent,
 ) -> (bool, bool) {
     let mut map = inputs.borrow_mut();
@@ -2791,7 +2854,7 @@ fn enrich_input_a11y_node(node: &mut A11yNode, state: &crate::input::InputState)
 }
 
 #[cfg(feature = "a11y")]
-fn a11y_target_unavailable(doc: &BaseDocument, id: usize) -> bool {
+fn a11y_target_unavailable(doc: &BaseDocument, id: NodeId) -> bool {
     if crate::focus::is_hidden_in_document(doc, id) || disabled_control_at(doc, id) {
         return true;
     }
@@ -2819,7 +2882,7 @@ fn enrich_a11y_node_from_attrs(node: &mut A11yNode, element: &blitz_dom::Element
     let mut has_href = false;
     for attr in element.attrs.iter() {
         let value: &str = attr.value.as_ref();
-        match attr.name.local.as_ref() {
+        match &*attr.name.local {
             "aria-label" if !value.is_empty() => node.set_label(value),
             "aria-hidden" if aria_truthy(value) => node.set_hidden(),
             "aria-disabled" if aria_truthy(value) => node.set_disabled(),
@@ -2836,7 +2899,7 @@ fn enrich_a11y_node_from_attrs(node: &mut A11yNode, element: &blitz_dom::Element
             "aria-level" | "aria-rowcount" | "aria-colcount" | "aria-rowindex"
             | "aria-colindex" | "aria-posinset" | "aria-setsize" => {
                 if let Ok(n) = value.parse::<usize>() {
-                    match attr.name.local.as_ref() {
+                    match &*attr.name.local {
                         "aria-level" => node.set_level(n),
                         "aria-rowcount" => node.set_row_count(n),
                         "aria-colcount" => node.set_column_count(n),
@@ -2865,7 +2928,7 @@ fn enrich_a11y_node_from_attrs(node: &mut A11yNode, element: &blitz_dom::Element
         }
     }
 
-    match element.name.local.as_ref() {
+    match &*element.name.local {
         "a" if has_href && element.attr(LocalName::from("role")).is_none() => {
             node.set_role(Role::Link);
         }

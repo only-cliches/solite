@@ -1,9 +1,8 @@
 use super::*;
 use crate::{Clipboard, TextInputEvent::*, TextInputPurpose};
-use blitz_traits::shell::{ClipboardError, ShellProvider};
 use std::sync::Mutex;
 
-fn field(tag: &str, props: &str) -> (Instance, usize) {
+fn field(tag: &str, props: &str) -> (Instance, NodeId) {
     let (mut ui, _) = make_instance_with(
         &format!(
             r#"
@@ -54,8 +53,7 @@ fn composition_is_transient_and_replaces_selected_graphemes_once() {
                 .text_input_data()
                 .unwrap()
                 .editor
-                .raw_compose()
-                .is_some()
+                .is_composing()
         );
         ui.dispatch_text_input(Cancel).unwrap();
         assert!(!ui.text_input_state().unwrap().unwrap().composing);
@@ -85,17 +83,6 @@ impl Clipboard for MemoryClipboard {
     }
 }
 
-impl ShellProvider for MemoryClipboard {
-    fn get_clipboard_text(&self) -> Result<String, ClipboardError> {
-        self.read_text().ok_or(ClipboardError)
-    }
-
-    fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
-        self.write_text(&text);
-        Ok(())
-    }
-}
-
 fn right_click(ui: &mut Instance, x: f32, y: f32) -> crate::InputResult {
     let button = MouseButton::Right;
     ui.dispatch_mouse(x, y, MouseEvent::Down { x, y, button })
@@ -105,11 +92,11 @@ fn right_click(ui: &mut Instance, x: f32, y: f32) -> crate::InputResult {
 }
 
 #[test]
-fn shell_clipboard_handles_shortcuts_and_context_menu() {
+fn clipboard_handles_shortcuts_and_context_menu() {
     let clipboard = Arc::new(MemoryClipboard::default());
     let (mut ui, id) = field("textarea", "defaultValue:'copy me'");
     ui.resize(220, 160);
-    ui.set_shell_provider(clipboard.clone());
+    ui.set_clipboard(Some(clipboard.clone()));
     ui.dispatch_key_down(ctrl_key("a")).unwrap();
     ui.dispatch_key_down(ctrl_key("c")).unwrap();
     assert_eq!(clipboard.read_text().as_deref(), Some("copy me"));
@@ -163,7 +150,7 @@ fn clipboard_menu_respects_passwords_and_contextmenu_cancellation() {
     assert!(ui.editor_menu.is_none());
 
     ui.js.eval_test_code(&format!(
-        "__sol_setProperty({id}, 'onContextMenu', event => {{ state.prevented = true; event.preventDefault(); }})"
+        "__sol_setProperty({}, 'onContextMenu', event => {{ state.prevented = true; event.preventDefault(); }})", id.as_u64()
     ));
     right_click(&mut ui, 12., 18.);
     assert_eq!(ui.state().get("prevented"), Some(json!(true)));
@@ -233,8 +220,10 @@ fn clipboard_limits_undo_submission_and_redaction() {
         ui.text_input_state().unwrap().unwrap().purpose,
         TextInputPurpose::Search
     );
-    ui.js
-        .eval_test_code(&format!("__sol_setProperty({id}, 'type', 'password')"));
+    ui.js.eval_test_code(&format!(
+        "__sol_setProperty({}, 'type', 'password')",
+        id.as_u64()
+    ));
     ui.dispatch_key_down(ctrl_key("a")).unwrap();
     ui.dispatch_key_down(ctrl_key("x")).unwrap();
     ui.dispatch_key_down(ctrl_key("c")).unwrap();
@@ -256,7 +245,7 @@ fn multiline_wrap_scroll_and_visual_movement() {
     ))
     .unwrap();
     let end = ui.text_input_state().unwrap().unwrap();
-    assert!(ui.doc.borrow().get_node(id).unwrap().scroll_offset.y > 0.);
+    assert!(ui.doc.borrow().get_node(id).unwrap().scroll_offset().y > 0.);
     ui.dispatch_key_down(type_key("Home")).unwrap();
     let home = ui.text_input_state().unwrap().unwrap();
     assert!(home.focus > 0 && home.focus < end.focus);
@@ -270,7 +259,7 @@ fn multiline_wrap_scroll_and_visual_movement() {
 fn long_single_line_reveals_caret_and_pointer_selects_word_then_line() {
     let (mut ui, id) = field("input", "value:'hello world with more words'");
     let end = ui.text_input_state().unwrap().unwrap();
-    assert!(ui.doc.borrow().get_node(id).unwrap().scroll_offset.x > 0.);
+    assert!(ui.doc.borrow().get_node(id).unwrap().scroll_offset().x > 0.);
     assert!(end.caret.x < 91.);
     ui.dispatch_key_down(type_key("Home")).unwrap();
     let start = ui.text_input_state().unwrap().unwrap();
@@ -298,7 +287,7 @@ fn accessible_runs_expose_selection_and_accept_replacements() {
     let node = tree
         .nodes
         .iter()
-        .find(|(key, _)| key.0 == id as u64)
+        .find(|(key, _)| key.0 == id.as_u64())
         .unwrap();
     assert_eq!(node.1.role(), Role::MultilineTextInput);
     let mut selection = node.1.text_selection().unwrap().clone();
@@ -321,7 +310,7 @@ fn accessible_runs_expose_selection_and_accept_replacements() {
             ui.perform_accessibility_action(&ActionRequest {
                 action,
                 target_tree: TreeId::ROOT,
-                target_node: NodeId(id as u64),
+                target_node: NodeId(id.as_u64()),
                 data: Some(data)
             })
             .needs_paint
@@ -420,4 +409,136 @@ fn readonly_fields_allow_selection_without_requesting_the_keyboard() {
         ui.js.inputs.borrow()[&id].selected_text().as_deref(),
         Some("fixed")
     );
+}
+
+#[test]
+fn native_keyboard_frames_ignore_stale_samples_and_clear_without_end() {
+    use crate::{KeyboardFrame, KeyboardPhase, SurfaceRect};
+    let (mut ui, _) = field("input", "defaultValue:'hi'");
+    let open = KeyboardFrame {
+        occlusion: Some(SurfaceRect::new(0., 60., 400., 40.)),
+        visible: true,
+        docked: true,
+        phase: KeyboardPhase::Opening,
+        transition: 1,
+        sample: 2,
+        ..Default::default()
+    };
+    assert!(ui.set_keyboard_frame(open));
+    assert!(!ui.set_keyboard_frame(open));
+    assert!(!ui.set_keyboard_frame(KeyboardFrame { sample: 1, ..open }));
+    assert_eq!(ui.viewport_environment().keyboard_inset, 40.);
+    // A settled snapshot can arrive without the opening transition's end.
+    assert!(ui.set_keyboard_frame(KeyboardFrame {
+        transition: 2,
+        sample: 0,
+        ..Default::default()
+    }));
+    assert_eq!(ui.viewport_environment().keyboard_inset, 0.);
+    assert!(!ui.keyboard_frame().visible);
+    assert!(!ui.set_keyboard_frame(KeyboardFrame { sample: 3, ..open }));
+}
+
+#[test]
+fn floating_keyboard_updates_solid_without_a_global_inset() {
+    use crate::{KeyboardFrame, SurfaceRect};
+    let (mut ui, _) = field("input", "defaultValue:'hi'");
+    ui.js.eval_test_code(
+        r#"
+      import("solite-runtime").then(({useKeyboard, createEffect}) => {
+        const frame = useKeyboard();
+        createEffect(() => frame().visible, visible => { state.keyboardVisible = visible; });
+      });
+    "#,
+    );
+    ui.tick();
+    assert!(ui.set_keyboard_frame(KeyboardFrame {
+        visible: true,
+        occlusion: Some(SurfaceRect::new(25., 25., 35., 35.)),
+        sample: 1,
+        ..Default::default()
+    }));
+    ui.tick();
+    assert_eq!(ui.viewport_environment().keyboard_inset, 0.);
+    assert_eq!(ui.state().get("keyboardVisible"), Some(json!(true)));
+    ui.clear_keyboard_frame();
+    ui.tick();
+    assert_eq!(ui.state().get("keyboardVisible"), Some(json!(false)));
+}
+
+#[test]
+fn late_native_edit_cannot_reenter_a_focus_session() {
+    let (mut ui, id) = field("input", "defaultValue:'safe'");
+    let original = ui.text_input_state().unwrap().unwrap().session;
+    ui.blur().unwrap();
+    ui.js
+        .eval_test_code(&format!("__sol_requestFocus({},true)", id.as_u64()));
+    let latest = ui.text_input_state().unwrap().unwrap().session;
+    assert_ne!(original, latest);
+    ui.dispatch_text_input_for_session(original, crate::TextInputEvent::Commit(" stale".into()))
+        .unwrap();
+    assert_eq!(ui.input_value(id).as_deref(), Some("safe"));
+    ui.dispatch_text_input_for_session(latest, crate::TextInputEvent::Commit(" edit".into()))
+        .unwrap();
+    assert_eq!(ui.input_value(id).as_deref(), Some("safe edit"));
+}
+
+#[test]
+fn chat_keyboard_reconciles_measurements_without_fighting_drag() {
+    let (mut ui, _) = field("input", "defaultValue:''");
+    ui.js.eval_test_code(
+        r#"
+      import("solite-runtime").then(({ bindKeyboardChat }) => {
+        let top = 400, height = 500, layout;
+        const scrolls = [];
+        const port = {
+          get scrollTop() { return top; },
+          get scrollHeight() { return height; },
+          clientHeight: 100, scrollLeft: 0,
+          scrollTo(_, y) { top = y; scrolls.push(y); },
+          observeLayout(callback) { layout = callback; return () => {}; }
+        };
+        const chat = bindKeyboardChat(port);
+        height = 620; layout(); layout();
+        height = 550; layout();
+        chat.onPointerDown({pointerId: 4});
+        top = 120; height = 600; layout();
+        chat.onPointerUp({pointerId: 4});
+        height = 680; layout();
+        state.scrolls = scrolls;
+        state.readerOffset = top;
+
+        top = -30;
+        const inverted = bindKeyboardChat(port, {inverted: true});
+        layout();
+        state.invertedReaderOffset = top;
+        top = 0;
+        inverted.onScroll();
+        height = 730;
+        layout();
+        state.invertedEnd = top;
+      });
+    "#,
+    );
+    ui.tick();
+    assert_eq!(ui.state().get("scrolls"), Some(json!([520, 450])));
+    assert_eq!(ui.state().get("readerOffset"), Some(json!(120)));
+    assert_eq!(ui.state().get("invertedReaderOffset"), Some(json!(-30)));
+    assert_eq!(ui.state().get("invertedEnd"), Some(json!(0)));
+}
+
+#[test]
+fn autocorrection_replaces_the_reported_range() {
+    let (mut ui, id) = field("input", "defaultValue:'a teh phrase'");
+    let session = ui.text_input_state().unwrap().unwrap().session;
+    ui.dispatch_text_input_for_session(
+        session,
+        crate::TextInputEvent::ReplaceRange {
+            start: 2,
+            end: 5,
+            text: "the".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(ui.input_value(id).as_deref(), Some("a the phrase"));
 }

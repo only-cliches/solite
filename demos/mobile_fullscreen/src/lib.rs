@@ -6,6 +6,9 @@
 //! be applied with `Instance::sync_fullscreen_viewport`.
 
 use serde_json::json;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+mod native_keyboard;
+
 use solite::{FullscreenViewport, Insets, StateHandle, ViewportColorScheme, ViewportEnvironment};
 use std::sync::{Mutex, OnceLock};
 
@@ -29,7 +32,7 @@ pub fn run_desktop() {
 }
 
 pub const COMPONENT_SOURCE: &str = r#"
-import { createEffect } from "solite-runtime";
+import { bindKeyboardChat, createEffect, useKeyboard } from "solite-runtime";
 
 function App() {
   const textIn = (parent, text) => {
@@ -51,6 +54,84 @@ function App() {
   __sol_insertNode(header, brand, null);
   __sol_insertNode(header, gear, null);
   __sol_insertNode(root, header, null);
+
+  const keyboard = useKeyboard();
+  const open = el("button", "keyboard-toggle", "Keyboard demo");
+  __sol_insertNode(header, open, null);
+  const panel = el("section", "keyboard-demo");
+  const actions = el("div", "keyboard-actions");
+  const title = el("strong", "", "Keyboard lab");
+  const close = el("button", "", "Close");
+  const mode = el("button", "", "Chat");
+  const overlayButton = el("button", "", "Show overlay");
+  for (const child of [title, close, mode, overlayButton]) __sol_insertNode(actions, child, null);
+  __sol_insertNode(panel, actions, null);
+  __sol_setProperty(panel, "data-solite-keyboard-taps", "handled");
+  __sol_setProperty(panel, "style:display", "none");
+  const form = el("div", "keyboard-scroll");
+  __sol_setProperty(form, "data-solite-keyboard-dismiss", "on-drag");
+  __sol_setProperty(form, "data-solite-keyboard-offset", "12");
+  for (const [label, type, hint] of [
+    ["Name", "text", "next"], ["Email", "email", "next"], ["PIN", "password", "next"],
+    ["Address", "text", "next"], ["Notes", "textarea", "enter"]
+  ]) {
+    const row = el("label", "keyboard-field", label);
+    const field = el(type === "textarea" ? type : "input");
+    if (type !== "textarea") __sol_setProperty(field, "type", type);
+    __sol_setProperty(field, "enterkeyhint", hint);
+    __sol_setProperty(field, "aria-label", label);
+    __sol_insertNode(row, field, null);
+    __sol_insertNode(form, row, null);
+  }
+  __sol_insertNode(panel, form, null);
+
+  const chat = el("div", "keyboard-chat");
+  __sol_setProperty(chat, "style:display", "none");
+  const messages = el("div", "keyboard-scroll");
+  for (let i = 1; i <= 12; i++) __sol_insertNode(messages, el("p", "", `Message ${i}`), null);
+  __sol_insertNode(chat, messages, null);
+  const composer = el("input");
+  __sol_setProperty(composer, "placeholder", "Message");
+  __sol_setProperty(composer, "aria-label", "Message");
+  __sol_setProperty(composer, "enterkeyhint", "send");
+  __sol_insertNode(chat, composer, null);
+  __sol_insertNode(panel, chat, null);
+  __sol_insertNode(root, panel, null);
+
+  let isChat = false;
+  const anchor = bindKeyboardChat(messages);
+  __sol_setProperty(messages, "onScroll", anchor.onScroll);
+  __sol_setProperty(messages, "onPointerDown", anchor.onPointerDown);
+  __sol_setProperty(messages, "onPointerUp", anchor.onPointerUp);
+  __sol_setProperty(messages, "onPointerCancel", anchor.onPointerCancel);
+  let draft = "";
+  __sol_setProperty(composer, "onInput", event => { draft = event.value; });
+  __sol_setProperty(composer, "onSubmit", () => {
+    if (!draft.trim()) return;
+    __sol_insertNode(messages, el("p", "", draft), null);
+    draft = "";
+    __sol_setProperty(composer, "value", "");
+  });
+  const overlay = el("div", "keyboard-overlay", "This app overlay leaves the editor focused.");
+  const overlayClose = el("button", "", "Dismiss overlay");
+  __sol_insertNode(overlay, overlayClose, null);
+  __sol_insertNode(panel, overlay, null);
+  const display = (node, visible, shown = "block") => __sol_setProperty(node, "style:display", visible ? shown : "none");
+  display(overlay, false);
+  __sol_setProperty(overlayButton, "onClick", () => display(overlay, true));
+  __sol_setProperty(overlayClose, "onClick", () => display(overlay, false));
+  __sol_setProperty(open, "onClick", () => display(panel, true, "flex"));
+  __sol_setProperty(close, "onClick", () => { display(panel, false); display(overlay, false); });
+  __sol_setProperty(mode, "onClick", () => {
+    isChat = !isChat;
+    __sol_setText(__sol_getFirstChild(mode), isChat ? "Form" : "Chat");
+    display(form, !isChat);
+    display(chat, isChat, "flex");
+  });
+  const keyboardStatus = textIn(actions, "");
+  createEffect(() => keyboard(), frame => {
+    __sol_setText(keyboardStatus, frame.visible ? `Keyboard ${frame.phase}` : "Keyboard hidden");
+  });
 
   const dashboard = el("div", "dashboard");
   const speed = el("div", "speed");
@@ -176,13 +257,36 @@ export default App;
 "#;
 
 pub const STYLE_SOURCE: &str = r#"
+.keyboard-demo {
+    position: absolute; z-index: 10;
+    top: max(8px, var(--solite-safe-area-inset-top));
+    left: max(8px, var(--solite-safe-area-inset-left));
+    right: max(8px, var(--solite-safe-area-inset-right));
+    height: max(0px, calc(var(--solite-usable-height) - 12px));
+    display: flex; flex-direction: column; padding: 12px; gap: 6px;
+    box-sizing: border-box; background: #16251e; border-radius: 12px;
+}
+.keyboard-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+@media (orientation: landscape) {
+    .keyboard-demo { padding: 8px; gap: 4px; }
+}
+.keyboard-scroll { overflow: auto; flex: 1; min-height: 0; }
+.keyboard-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.keyboard-field { min-height: 75px; display: block; }
+.keyboard-field input, .keyboard-field textarea, .keyboard-chat input {
+    display: block; width: 100%; background: #f5faf7; color: #16251e; padding: 6px;
+    box-sizing: border-box;
+}
+.keyboard-field textarea { height: 110px; }
+.keyboard-overlay { position: absolute; left: 12px; right: 12px; bottom: 35px; padding: 16px; background: #294b39; }
+.keyboard-demo button, .keyboard-toggle { padding: 4px 10px; color: #16251e; background: #a2e4b3; }
 .screen {
     position: fixed;
     inset: 0;
     width: 100vw;
     height: 100vh;
     box-sizing: border-box;
-    padding: calc(14px + var(--solite-safe-area-inset-top)) calc(16px + var(--solite-safe-area-inset-right)) calc(var(--solite-safe-area-inset-bottom) + var(--solite-keyboard-inset-bottom) + 26px) calc(16px + var(--solite-safe-area-inset-left));
+    padding: calc(14px + var(--solite-safe-area-inset-top)) calc(16px + var(--solite-safe-area-inset-right)) calc(var(--solite-bottom-occlusion) + 26px) calc(16px + var(--solite-safe-area-inset-left));
     display: flex;
     flex-direction: column;
     color: #f5faf7;
@@ -235,7 +339,7 @@ pub const STYLE_SOURCE: &str = r#"
 .landscape .meter-track { height: 6px; }
 .landscape .hint { margin-top: 5px; }
 @media (max-height: 430px) {
-    .screen, .screen.landscape { padding-bottom: calc(var(--solite-safe-area-inset-bottom) + var(--solite-keyboard-inset-bottom) + 10px); padding-left: calc(10px + var(--solite-safe-area-inset-left)); padding-right: calc(10px + var(--solite-safe-area-inset-right)); }
+    .screen, .screen.landscape { padding-bottom: calc(var(--solite-bottom-occlusion) + 10px); padding-left: calc(10px + var(--solite-safe-area-inset-left)); padding-right: calc(10px + var(--solite-safe-area-inset-right)); }
     .pad { height: 42px; }
     .dashboard { margin-top: 2px; }
     .meters { margin-bottom: 6px; }
@@ -429,6 +533,66 @@ pub extern "C" fn solite_mobile_set_text_scale(scale_factor: f32) {
 mod android_jni {
     use super::*;
     use std::ffi::c_void;
+
+    use jni::{
+        EnvUnowned,
+        errors::ThrowRuntimeExAndDefault,
+        objects::{JObject, JString},
+    };
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_solite_mobilefullscreen_SoliteActivity_soliteMobileImeEdit<
+        'a,
+    >(
+        mut env: EnvUnowned<'a>,
+        _this: JObject<'a>,
+        session: i64,
+        message: JString<'a>,
+    ) {
+        env.with_env(|env| -> jni::errors::Result<()> {
+            super::native_keyboard::push_edit(session as u64, message.try_to_string(env)?);
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_solite_mobilefullscreen_SoliteActivity_soliteMobileImeSnapshot<
+        'a,
+    >(
+        mut env: EnvUnowned<'a>,
+        _this: JObject<'a>,
+    ) -> JString<'a> {
+        env.with_env(|env| JString::from_str(env, super::native_keyboard::snapshot()))
+            .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_solite_mobilefullscreen_SoliteActivity_soliteMobileKeyboardFrame(
+        _env: *mut c_void,
+        _this: *mut c_void,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        visible: u8,
+        docked: u8,
+        phase: i32,
+        transition: i64,
+        sequence: i64,
+    ) {
+        super::native_keyboard::solite_mobile_keyboard_frame(
+            x,
+            y,
+            width,
+            height,
+            visible,
+            docked,
+            phase as u8,
+            transition as u64,
+            sequence as u64,
+        );
+    }
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_solite_mobilefullscreen_SoliteActivity_soliteMobileSetSurface(

@@ -7,6 +7,7 @@
 
 use anyrender::PaintScene;
 use blitz_dom::BaseDocument;
+use blitz_dom::NodeId;
 use kurbo::{Affine, BezPath, Rect};
 use peniko::{Color, Fill};
 
@@ -17,7 +18,7 @@ pub(crate) const SPINNER_WIDTH: f32 = 16.0;
 /// All coordinates are in document space (as returned by `absolute_position`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NumberSpinner {
-    pub node_id: usize,
+    pub node_id: NodeId,
     /// `(x, y, width, height)` of the up-arrow button (top half).
     pub up_button: (f32, f32, f32, f32),
     /// `(x, y, width, height)` of the down-arrow button (bottom half).
@@ -27,8 +28,8 @@ pub(crate) struct NumberSpinner {
 /// Which half of a spinner was clicked.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SpinnerHit {
-    Up(usize),
-    Down(usize),
+    Up(NodeId),
+    Down(NodeId),
 }
 
 /// Compute spinner geometry for the given number-input node IDs.
@@ -38,7 +39,7 @@ pub(crate) enum SpinnerHit {
 /// included.
 pub(crate) fn collect_number_spinners(
     doc: &BaseDocument,
-    node_ids: &[usize],
+    node_ids: &[NodeId],
 ) -> Vec<NumberSpinner> {
     let mut out = Vec::with_capacity(node_ids.len());
     for &node_id in node_ids {
@@ -46,8 +47,8 @@ pub(crate) fn collect_number_spinners(
             continue;
         };
         let abs = node.absolute_position(0.0, 0.0);
-        let w = node.final_layout.size.width;
-        let h = node.final_layout.size.height;
+        let w = node.final_layout().size.width;
+        let h = node.final_layout().size.height;
         if w <= SPINNER_WIDTH || h < 4.0 {
             continue;
         }
@@ -97,7 +98,7 @@ mod tests {
 
     fn one_spinner() -> Vec<NumberSpinner> {
         vec![NumberSpinner {
-            node_id: 7,
+            node_id: NodeId::from_u64(7),
             up_button: (100.0, 50.0, 16.0, 10.0),
             down_button: (100.0, 60.0, 16.0, 10.0),
         }]
@@ -110,7 +111,7 @@ mod tests {
         assert!(hit_spinner(&spinners, 108.0, 46.0, 0.0).is_none());
         assert!(matches!(
             hit_spinner(&spinners, 108.0, 46.0, 10.0),
-            Some(SpinnerHit::Up(7))
+            Some(SpinnerHit::Up(id)) if id == NodeId::from_u64(7)
         ));
     }
 
@@ -121,7 +122,7 @@ mod tests {
         // outward, so a point just below the divider still hits Down, not Up.
         assert!(matches!(
             hit_spinner(&spinners, 108.0, 61.0, 10.0),
-            Some(SpinnerHit::Down(7))
+            Some(SpinnerHit::Down(id)) if id == NodeId::from_u64(7)
         ));
     }
 }
@@ -155,7 +156,14 @@ pub(crate) fn paint_number_spinners<S: PaintScene>(
 
         // Spinner column background.
         let bg_rect = Rect::new(bx, by, bx + bw, by + full_h);
-        scene.fill(Fill::NonZero, Affine::scale(scale), bg, None, &bg_rect);
+        scene.fill(
+            Fill::NonZero,
+            Affine::scale(scale),
+            bg,
+            None,
+            &bg_rect,
+            anyrender::AntiAliasing::Enabled,
+        );
 
         // 1 px divider between the two halves.
         let mid_y = by + bh_up;
@@ -166,6 +174,7 @@ pub(crate) fn paint_number_spinners<S: PaintScene>(
             divider,
             None,
             &div_rect,
+            anyrender::AntiAliasing::Enabled,
         );
 
         // Up arrow ▲ — center snapped to nearest 0.5px for odd-sized buttons.
@@ -178,7 +187,14 @@ pub(crate) fn paint_number_spinners<S: PaintScene>(
             path.line_to((cx - half * 1.3, cy + half * 0.7));
             path.line_to((cx + half * 1.3, cy + half * 0.7));
             path.close_path();
-            scene.fill(Fill::NonZero, Affine::scale(scale), arrow, None, &path);
+            scene.fill(
+                Fill::NonZero,
+                Affine::scale(scale),
+                arrow,
+                None,
+                &path,
+                anyrender::AntiAliasing::Enabled,
+            );
         }
 
         // Down arrow ▼.
@@ -192,7 +208,14 @@ pub(crate) fn paint_number_spinners<S: PaintScene>(
             path.line_to((cx - half * 1.3, cy - half * 0.7));
             path.line_to((cx + half * 1.3, cy - half * 0.7));
             path.close_path();
-            scene.fill(Fill::NonZero, Affine::scale(scale), arrow, None, &path);
+            scene.fill(
+                Fill::NonZero,
+                Affine::scale(scale),
+                arrow,
+                None,
+                &path,
+                anyrender::AntiAliasing::Enabled,
+            );
         }
     }
 }

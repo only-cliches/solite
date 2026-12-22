@@ -1140,6 +1140,11 @@ mod tests {
         let state = TextInputState {
             caret: crate::SurfaceRect::new(3.0, 5.0, 1.5, 20.0),
             purpose: TextInputPurpose::Email,
+            session: 0,
+            activation: 0,
+            multiline: false,
+            input_mode: None,
+            enter_key_hint: None,
             surrounding_text: String::new(),
             anchor: 0,
             focus: 0,

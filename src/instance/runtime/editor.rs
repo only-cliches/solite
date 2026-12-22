@@ -10,6 +10,9 @@ impl InstanceCore {
     }
 
     pub fn text_input_state(&mut self) -> Result<Option<TextInputState>, InputError> {
+        if self.focused_node_id.is_none() && self.js.focus_request.get().is_none() {
+            return Ok(None);
+        }
         self.prepare_input();
         let Some(id) = self.focused_node_id else {
             return Ok(None);
@@ -42,28 +45,10 @@ impl InstanceCore {
                 _ => TextInputPurpose::Text,
             }
         };
-        let pos = node.absolute_position(0., 0.);
-        let viewport = doc.viewport_scroll();
-        let layout = node.final_layout;
-        let mut caret = SurfaceRect::new(
-            pos.x - viewport.x as f32 + layout.padding.left + layout.border.left,
-            pos.y - viewport.y as f32 + layout.padding.top + layout.border.top,
-            1.5,
-            layout.content_box_height().max(1.),
-        );
-        if let Some(editor) = node
-            .element_data()
-            .and_then(|e| e.text_input_data())
-            .map(|d| &d.editor)
-            && let Some(layout) = editor.try_layout()
-        {
-            let cursor = editor.raw_selection().focus().geometry(layout, 1.5);
-            let scale = self.scale_factor as f32;
-            caret.x += cursor.x0 as f32 / scale;
-            caret.y += cursor.y0 as f32 / scale
-                + node.text_input_v_centering_offset(self.scale_factor) as f32;
-            caret.height = ((cursor.y1 - cursor.y0) as f32 / scale).max(1.);
-        }
+        let Some(caret) = Self::editor_caret(&doc, id) else {
+            return Ok(None);
+        };
+        let hint = |name| node.attr(LocalName::from(name)).map(str::to_owned);
         let (surrounding_text, anchor, focus) = if input.is_password() {
             (String::new(), 0, 0)
         } else {
@@ -75,6 +60,11 @@ impl InstanceCore {
         };
         Ok(Some(TextInputState {
             caret,
+            session: self.text_input_session,
+            activation: self.text_input_activation,
+            multiline: input.editing.multiline,
+            input_mode: hint("inputmode"),
+            enter_key_hint: hint("enterkeyhint"),
             purpose,
             surrounding_text,
             anchor,
@@ -83,11 +73,57 @@ impl InstanceCore {
         }))
     }
 
+    pub(super) fn editor_caret(doc: &BaseDocument, id: NodeId) -> Option<SurfaceRect> {
+        let node = doc.get_node(id)?;
+        let pos = node.absolute_position(0., 0.);
+        let viewport = doc.viewport_scroll();
+        let layout = node.final_layout();
+        let mut caret = SurfaceRect::new(
+            pos.x - viewport.x as f32 + layout.padding.left + layout.border.left,
+            pos.y - viewport.y as f32 + layout.padding.top + layout.border.top,
+            1.5,
+            layout.content_box_height().max(1.),
+        );
+        if let Some(editor) = node
+            .element_data()
+            .and_then(|e| e.text_input_data())
+            .map(|d| &d.editor)
+            && let Some(cursor) = editor.cursor_geometry(1.5)
+        {
+            let scale = doc.viewport().scale();
+            caret.x += cursor.x0 as f32 / scale;
+            caret.y += cursor.y0 as f32 / scale + node.text_input_v_centering_offset() as f32;
+            caret.height = ((cursor.y1 - cursor.y0) as f32 / scale).max(1.);
+        }
+        Some(caret)
+    }
+
+    /// Deliver a native edit only to the field that owned the IME session.
+    pub fn dispatch_text_input_for_session(
+        &mut self,
+        session: u64,
+        event: TextInputEvent,
+    ) -> Result<InputResult, InputError> {
+        let result = self.prepare_input();
+        if session != self.text_input_session {
+            return Ok(result);
+        }
+        self.apply_text_input(event, result)
+    }
+
     pub fn dispatch_text_input(
         &mut self,
         event: TextInputEvent,
     ) -> Result<InputResult, InputError> {
-        let mut result = self.prepare_input();
+        let result = self.prepare_input();
+        self.apply_text_input(event, result)
+    }
+
+    fn apply_text_input(
+        &mut self,
+        event: TextInputEvent,
+        mut result: InputResult,
+    ) -> Result<InputResult, InputError> {
         result.consumed = self.pointers.modal.is_some();
         let Some(id) = self.focused_node_id else {
             return Ok(result);
@@ -130,6 +166,17 @@ impl InstanceCore {
                         input.replace_text(&text, false)
                     }
                 }
+                TextInputEvent::ReplaceRange { start, end, text } => {
+                    if start > end
+                        || !input.value().is_char_boundary(start)
+                        || !input.value().is_char_boundary(end)
+                    {
+                        return Ok(result);
+                    }
+                    input.editing.preedit = None;
+                    input.set_byte_selection(start, end);
+                    input.replace_text(&text, false)
+                }
                 TextInputEvent::Submit => {
                     input.editing.preedit = None;
                     submit = !input.editing.multiline;
@@ -148,7 +195,7 @@ impl InstanceCore {
         Ok(result)
     }
 
-    pub(super) fn emit_editor_input(&self, id: usize) -> TickResult {
+    pub(super) fn emit_editor_input(&self, id: NodeId) -> TickResult {
         let snapshot = self.js.inputs.borrow().get(&id).map(|s| {
             (
                 s.value().to_owned(),
@@ -167,7 +214,7 @@ impl InstanceCore {
 
     /// Ask the shaped layout to move in visual order, including bidi runs
     /// and wrapped lines. Copy only the selection back to the committed buffer.
-    pub(super) fn visual_key(&mut self, id: usize, event: &KeyboardEvent) -> bool {
+    pub(super) fn visual_key(&mut self, id: NodeId, event: &KeyboardEvent) -> bool {
         if event.alt_key || event.ctrl_key || event.meta_key {
             return false;
         }
@@ -194,12 +241,12 @@ impl InstanceCore {
         let mut doc = self.doc.borrow_mut();
         let height = doc
             .get_node(id)
-            .map_or(0., |n| n.final_layout.content_box_height())
+            .map_or(0., |n| n.final_layout().content_box_height())
             * self.scale_factor as f32;
         doc.with_text_input(id, |mut driver| {
             let repeats = if matches!(key, "PageUp" | "PageDown") {
                 let line = driver
-                    .editor
+                    .editor()
                     .cursor_geometry(1.)
                     .map_or(16., |r| (r.y1 - r.y0) as f32);
                 (height / line.max(1.)).floor().clamp(1., 4096.) as usize
@@ -223,8 +270,8 @@ impl InstanceCore {
                     _ => return,
                 }
             }
-            let current = driver.editor.raw_selection();
-            selection = Some((current.anchor().index(), current.focus().index()));
+            let current = driver.editor();
+            selection = Some((current.selection_anchor(), current.selection_focus()));
         });
         if let Some((anchor, focus)) = selection {
             self.js
@@ -284,7 +331,7 @@ impl InstanceCore {
 
     pub(super) fn start_editor_drag(
         &mut self,
-        id: usize,
+        id: NodeId,
         event: PointerEvent,
         handle: Option<usize>,
     ) -> bool {
@@ -327,14 +374,19 @@ impl InstanceCore {
         true
     }
 
-    pub(super) fn position_editor_selection(&mut self, id: usize, event: PointerEvent, clicks: u8) {
+    pub(super) fn position_editor_selection(
+        &mut self,
+        id: NodeId,
+        event: PointerEvent,
+        clicks: u8,
+    ) {
         if self.focused_node_id != Some(id) {
             return;
         }
         let mut doc = self.doc.borrow_mut();
         let Some(node) = doc.get_node(id) else { return };
         let origin = node.absolute_position(0., 0.);
-        let layout = node.final_layout;
+        let layout = node.final_layout();
         let scroll = doc.viewport_scroll();
         let scale = self.scale_factor as f32;
         let x = (event.x + scroll.x as f32 - origin.x - layout.padding.left - layout.border.left)
@@ -343,18 +395,18 @@ impl InstanceCore {
             - origin.y
             - layout.padding.top
             - layout.border.top
-            - node.text_input_v_centering_offset(self.scale_factor) as f32)
+            - node.text_input_v_centering_offset() as f32)
             * scale;
         let mut range = None;
         doc.with_text_input(id, |mut driver| {
             match clicks {
                 0 => driver.extend_selection_to_point(x, y),
                 2 => driver.select_word_at_point(x, y),
-                3 => driver.select_line_at_point(x, y),
+                3 => driver.select_hard_line_at_point(x, y),
                 _ => driver.move_to_point(x, y),
             }
-            let selection = driver.editor.raw_selection();
-            range = Some((selection.anchor().index(), selection.focus().index()));
+            let selection = driver.editor();
+            range = Some((selection.selection_anchor(), selection.selection_focus()));
         });
         if let Some((anchor, focus)) = range
             && let Some(input) = self.js.inputs.borrow_mut().get_mut(&id)
@@ -371,14 +423,14 @@ impl InstanceCore {
 }
 
 #[cfg(feature = "a11y")]
-fn run_id(id: usize) -> accesskit::NodeId {
+fn run_id(id: NodeId) -> accesskit::NodeId {
     // Reserve the upper half for generated runs. Blitz IDs are slab indices.
-    accesskit::NodeId((1u64 << 63) | id as u64)
+    accesskit::NodeId((1u64 << 63) | id.as_u64())
 }
 
 #[cfg(feature = "a11y")]
 pub(super) fn accessible_run(
-    id: usize,
+    id: NodeId,
     node: &mut A11yNode,
     input: &crate::input::InputState,
 ) -> Option<(accesskit::NodeId, A11yNode)> {
@@ -420,7 +472,7 @@ pub(super) fn accessible_run(
 
 #[cfg(feature = "a11y")]
 impl InstanceCore {
-    pub(super) fn accessible_edit(&mut self, id: usize, request: &ActionRequest) -> TickResult {
+    pub(super) fn accessible_edit(&mut self, id: NodeId, request: &ActionRequest) -> TickResult {
         let edited = {
             let mut inputs = self.js.inputs.borrow_mut();
             let Some(input) = inputs

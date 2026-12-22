@@ -101,7 +101,7 @@ fn virtual_list_100k_bounded_and_navigates_across_windows() {
     evaluate(&ui, "(api.focusIndex(99994),flush(),true)");
     ui.resolve_layout();
     let id = evaluate(&ui, "api.getItemNode(99994).__solId");
-    assert_eq!(json!(ui.focused_node_id), id);
+    assert_eq!(json!(ui.focused_node_id.map(NodeId::as_u64)), id);
     assert!(
         ui.dispatch_navigation(crate::NavigationAction::Up)
             .unwrap()
@@ -109,13 +109,13 @@ fn virtual_list_100k_bounded_and_navigates_across_windows() {
     );
     ui.resolve_layout();
     assert_eq!(
-        json!(ui.focused_node_id),
+        json!(ui.focused_node_id.map(NodeId::as_u64)),
         evaluate(&ui, "api.getItemNode(99993).__solId")
     );
     assert!(ui.dispatch_key_down(type_key("ArrowUp")).unwrap().consumed);
     ui.resolve_layout();
     assert_eq!(
-        json!(ui.focused_node_id),
+        json!(ui.focused_node_id.map(NodeId::as_u64)),
         evaluate(&ui, "api.getItemNode(99992).__solId")
     );
     evaluate(&ui, "(api.scrollToIndex(0),flush(),true)");

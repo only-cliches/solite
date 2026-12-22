@@ -1,3 +1,5 @@
+use blitz_dom::NodeId;
+use blitz_dom::UserAgentStylesheet;
 mod bridge;
 mod console;
 mod outbox;
@@ -57,7 +59,7 @@ fn install_layout_bridges(ctx: Ctx<'_>, doc: Rc<RefCell<BaseDocument>>) -> rquic
     let measure_doc = Rc::clone(&doc);
     globals.set(
         "__sol_measure",
-        rquickjs::function::Func::from(move |node_id: usize| -> Vec<f64> {
+        rquickjs::function::Func::from(move |JsNodeId(node_id): JsNodeId| -> Vec<f64> {
             node_measurement(&measure_doc.borrow(), node_id).to_vec()
         }),
     )?;
@@ -65,59 +67,97 @@ fn install_layout_bridges(ctx: Ctx<'_>, doc: Rc<RefCell<BaseDocument>>) -> rquic
     let scroll_doc = Rc::clone(&doc);
     globals.set(
         "__sol_scroll_to",
-        rquickjs::function::Func::from(move |node_id: usize, x: f64, y: f64| -> bool {
-            scroll_node_to(&mut scroll_doc.borrow_mut(), node_id, x, y)
-        }),
+        rquickjs::function::Func::from(
+            move |JsNodeId(node_id): JsNodeId, x: f64, y: f64| -> bool {
+                scroll_node_to(&mut scroll_doc.borrow_mut(), node_id, x, y)
+            },
+        ),
     )?;
 
     globals.set(
         "__sol_scroll_into_view",
-        rquickjs::function::Func::from(move |node_id: usize| {
+        rquickjs::function::Func::from(move |JsNodeId(node_id): JsNodeId| {
             crate::navigation::reveal(&mut doc.borrow_mut(), node_id);
         }),
     )?;
     Ok(())
 }
 
+// The JS runtime exposes numeric handles. Reject IDs outside the safe integer
+// range so a recycled Blitz slot can never round to another live node.
+#[derive(Clone, Copy, Debug)]
+struct JsNodeId(NodeId);
+
+impl<'js> rquickjs::IntoJs<'js> for JsNodeId {
+    fn into_js(self, ctx: &rquickjs::Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>> {
+        let raw = self.0.as_u64();
+        if raw >= (1 << 53) {
+            return Err(rquickjs::Error::new_into_js("NodeId", "number"));
+        }
+        raw.into_js(ctx)
+    }
+}
+
+impl<'js> rquickjs::FromJs<'js> for JsNodeId {
+    fn from_js(ctx: &rquickjs::Ctx<'js>, value: rquickjs::Value<'js>) -> rquickjs::Result<Self> {
+        let raw = f64::from_js(ctx, value)?;
+        if !(0.0..(1u64 << 53) as f64).contains(&raw) || raw.fract() != 0.0 {
+            return Err(rquickjs::Error::new_from_js("number", "NodeId"));
+        }
+        let raw = raw as u64;
+        // SlotMap normalizes even versions when decoding raw keys.
+        if raw >> 32 & 1 == 0 {
+            return Err(rquickjs::Error::new_from_js("number", "NodeId"));
+        }
+        Ok(Self(NodeId::from_u64(raw)))
+    }
+}
+
 /// NodeHandle measurement tuple: x, y, width, height, client width/height,
 /// scroll width/height, scroll top/left.
-fn node_measurement(doc: &BaseDocument, node_id: usize) -> [f64; 10] {
-    let Some(node) = doc.get_node(node_id) else {
+fn node_measurement(doc: &BaseDocument, node_id: NodeId) -> [f64; 10] {
+    let Some(node) = doc
+        .get_node(node_id)
+        .filter(|node| node.element_data().is_some())
+    else {
         return [0.0; 10];
     };
     let Some(rect) = doc.get_client_bounding_rect(node_id) else {
         return [0.0; 10];
     };
-    let layout = node.final_layout;
+    let layout = node.final_layout();
     let client_width = layout.content_box_width() + layout.padding.left + layout.padding.right;
     let client_height = layout.content_box_height() + layout.padding.top + layout.padding.bottom;
     [
-        rect.x + node.scroll_offset.x,
-        rect.y + node.scroll_offset.y,
+        rect.x + node.scroll_offset().x,
+        rect.y + node.scroll_offset().y,
         rect.width,
         rect.height,
         f64::from(client_width),
         f64::from(client_height),
         f64::from(layout.scroll_width() + client_width),
         f64::from(layout.scroll_height() + client_height),
-        node.scroll_offset.y,
-        node.scroll_offset.x,
+        node.scroll_offset().y,
+        node.scroll_offset().x,
     ]
 }
 
-fn scroll_node_to(doc: &mut BaseDocument, node_id: usize, x: f64, y: f64) -> bool {
+fn scroll_node_to(doc: &mut BaseDocument, node_id: NodeId, x: f64, y: f64) -> bool {
     if !x.is_finite() || !y.is_finite() {
         return false;
     }
-    let Some(node) = doc.get_node(node_id) else {
+    let Some(node) = doc
+        .get_node(node_id)
+        .filter(|node| node.element_data().is_some())
+    else {
         return false;
     };
-    let dx = node.scroll_offset.x - x;
-    let dy = node.scroll_offset.y - y;
+    let dx = node.scroll_offset().x - x;
+    let dy = node.scroll_offset().y - y;
     if dx == 0.0 && dy == 0.0 {
         return false;
     }
-    doc.scroll_node_by_has_changed(node_id, dx, dy, |_| {})
+    doc.scroll_node_by_has_changed(node_id, dx, dy)
 }
 
 #[derive(Debug, Clone)]
@@ -295,7 +335,7 @@ pub(crate) struct PointerResponse {
     pub result: TickResult,
     pub consumed: bool,
     pub default_prevented: bool,
-    pub capture: Option<Option<usize>>,
+    pub capture: Option<Option<NodeId>>,
 }
 
 pub(crate) struct JsContext {
@@ -323,11 +363,11 @@ pub(crate) struct JsContext {
     /// Mutated by [`Instance::set_base_url`].
     pub(crate) base_url: Rc<RefCell<Url>>,
     /// Imported CSS modules keyed by resolved module path.
-    pub(crate) imported_stylesheets: Rc<RefCell<HashMap<String, String>>>,
+    pub(crate) imported_stylesheets: Rc<RefCell<HashMap<String, UserAgentStylesheet>>>,
     /// Most recent boundary error from host-facing JS bridges.
     pub(crate) last_send_event_error: Arc<Mutex<Option<String>>>,
-    node_generations: Rc<RefCell<HashMap<usize, u64>>>,
-    pub(crate) focus_request: Rc<std::cell::Cell<Option<(usize, bool)>>>,
+    node_generations: Rc<RefCell<HashMap<NodeId, u64>>>,
+    pub(crate) focus_request: Rc<std::cell::Cell<Option<(NodeId, bool)>>>,
 }
 
 impl Drop for JsContext {
@@ -341,16 +381,16 @@ impl Drop for JsContext {
 }
 
 impl JsContext {
-    pub(crate) fn node_generation(&self, id: usize) -> u64 {
+    pub(crate) fn node_generation(&self, id: NodeId) -> u64 {
         *self.node_generations.borrow().get(&id).unwrap_or(&0)
     }
 
     pub(crate) fn dispatch_pointer_event(
         &self,
-        target: usize,
+        target: NodeId,
         name: &str,
         event: PointerEvent,
-        captured: Option<usize>,
+        captured: Option<NodeId>,
     ) -> PointerResponse {
         let capture_name = format!("{name}:capture");
         // Snapshot the route and callbacks. A handler can synchronously detach
@@ -398,7 +438,7 @@ impl JsContext {
         }
         response.result.needs_paint = true;
         self.context.with(|ctx| {
-            let dispatch = || -> rquickjs::Result<(bool, bool, Option<Option<usize>>)> {
+            let dispatch = || -> rquickjs::Result<(bool, bool, Option<Option<NodeId>>)> {
                 let ev = make_mouse_event(&ctx, name, event.x, event.y, target, target, None)?;
                 enrich_with_input(&ev, &self.inputs, target)?;
                 ev.set("clientX", event.x)?;
@@ -451,10 +491,10 @@ impl JsContext {
                             continue;
                         };
                         let pos = node.absolute_position(
-                            node.scroll_offset.x as f32,
-                            node.scroll_offset.y as f32,
+                            node.scroll_offset().x as f32,
+                            node.scroll_offset().y as f32,
                         );
-                        let size = node.final_layout.size;
+                        let size = node.final_layout().size;
                         (
                             pos.x - scroll.x as f32,
                             pos.y - scroll.y as f32,
@@ -462,7 +502,7 @@ impl JsContext {
                             size.height,
                         )
                     };
-                    set_target.call::<_, ()>((id, x, y, w, h))?;
+                    set_target.call::<_, ()>((JsNodeId(id), x, y, w, h))?;
                     let func = handler.restore(&ctx)?;
                     if let Err(err) = func.call::<_, ()>((ev.clone(),)) {
                         if err.is_exception() {
@@ -477,7 +517,7 @@ impl JsContext {
                     }
                 }
                 let capture = if ev.contains_key("__capture")? {
-                    Some(ev.get::<_, Option<usize>>("__capture")?)
+                    Some(ev.get::<_, Option<JsNodeId>>("__capture")?.map(|id| id.0))
                 } else {
                     None
                 };
@@ -617,19 +657,20 @@ impl JsContext {
         };
 
         let mut imported = self.imported_stylesheets.borrow_mut();
+        let css = UserAgentStylesheet::parse(&css);
         let Some(old) = imported.insert(key, css.clone()) else {
             return Ok(false);
         };
         let mut doc = self.doc.borrow_mut();
         doc.remove_user_agent_stylesheet(&old);
-        doc.add_user_agent_stylesheet(&css);
+        doc.add_user_agent_stylesheet(css);
         Ok(true)
     }
 
     pub fn mount(
         &self,
         component_source: &str,
-        container_id: usize,
+        container_id: NodeId,
         state: &StateHandle,
         initial_state: Option<serde_json::Value>,
         event_tx: UnboundedSender<Event>,
@@ -648,7 +689,7 @@ impl JsContext {
         &self,
         module_path: &str,
         component_source: &str,
-        container_id: usize,
+        container_id: NodeId,
         state: &StateHandle,
         initial_state: Option<serde_json::Value>,
         event_tx: UnboundedSender<Event>,
@@ -673,7 +714,7 @@ impl JsContext {
                 .map_err(|err| JsContextError::MountError(err.to_string()))?;
 
             let focus_request = Rc::clone(&self.focus_request);
-            ctx.globals().set("__sol_requestFocus", rquickjs::function::Func::from(move |id: usize, focused: bool| {
+            ctx.globals().set("__sol_requestFocus", rquickjs::function::Func::from(move |JsNodeId(id): JsNodeId, focused: bool| {
                 focus_request.set(Some((id, focused)));
             })).map_err(|err| JsContextError::MountError(err.to_string()))?;
             state::install(ctx.clone(), state)
@@ -701,7 +742,7 @@ impl JsContext {
             }
 
             ctx.globals()
-                .set("__SOL_ROOT__", container_id)
+                .set("__SOL_ROOT__", JsNodeId(container_id))
                 .map_err(|err| JsContextError::MountError(err.to_string()))?;
 
             let bytes = format!("import \"solite-runtime\";\n{component_source}").into_bytes();
@@ -739,7 +780,7 @@ impl JsContext {
                 .get("__sol_mount_default")
                 .map_err(|err| JsContextError::MountError(err.to_string()))?;
             mount
-                .call::<_, ()>((component, container_id))
+                .call::<_, ()>((component, JsNodeId(container_id)))
                 .map_err(|err| {
                     let caught = ctx.catch();
                     let detail = caught
@@ -819,13 +860,17 @@ impl JsContext {
 
     /// Replace the node IDs that currently own focus or pointer capture.
     /// `NodeHandle.hasInteraction()` checks these IDs through its subtree.
-    pub(crate) fn set_interaction_nodes(&self, node_ids: &[usize]) {
+    pub(crate) fn set_interaction_nodes(&self, node_ids: &[NodeId]) {
         self.context.with(|ctx| {
             if let Ok(function) = ctx
                 .globals()
                 .get::<_, Function>("__sol_set_interaction_nodes")
             {
-                let _ = function.call::<_, ()>((node_ids.to_vec(),));
+                let _ = function.call::<_, ()>((node_ids
+                    .iter()
+                    .copied()
+                    .map(JsNodeId)
+                    .collect::<Vec<_>>(),));
             }
         });
     }
@@ -835,10 +880,10 @@ impl JsContext {
     /// handler consumed the action.
     pub(crate) fn dispatch_navigation_event(
         &self,
-        target_node_id: usize,
+        target_node_id: NodeId,
         action: &str,
     ) -> (TickResult, bool) {
-        let route: Vec<(usize, Persistent<Function<'static>>)> = {
+        let route: Vec<(NodeId, Persistent<Function<'static>>)> = {
             let doc = self.doc.borrow();
             let handlers = self.handlers.borrow();
             let mut ids = Vec::new();
@@ -869,7 +914,7 @@ impl JsContext {
                     if let Ok(event) = Object::new(ctx.clone()) {
                         let _ = event.set("type", "navigate");
                         let _ = event.set("action", action);
-                        let _ = event.set("target", target_node_id);
+                        let _ = event.set("target", JsNodeId(target_node_id));
                         let consumed_by_handler = Rc::clone(&consumed);
                         if let Ok(consume) = Function::new(ctx.clone(), move || {
                             consumed_by_handler.set(true);
@@ -903,6 +948,23 @@ impl JsContext {
             },
             consumed.get(),
         )
+    }
+
+    pub(crate) fn publish_keyboard_frame(&self, frame: crate::KeyboardFrame) {
+        self.context.with(|ctx| {
+            let Ok(publish) = ctx.globals().get::<_, Function>("__sol_publish_keyboard") else {
+                return;
+            };
+            let bounds = frame
+                .occlusion
+                .map(|r| serde_json::json!({"x":r.x, "y":r.y, "width":r.width, "height":r.height}));
+            let snapshot = serde_json::json!({"occlusion": bounds, "visible": frame.visible,
+                "docked": frame.docked, "phase": frame.phase, "transition": frame.transition,
+                "capabilities": frame.capabilities});
+            if publish.call::<_, ()>((snapshot.to_string(),)).is_err() {
+                ctx.catch();
+            }
+        });
     }
 
     pub(crate) fn publish_synced(
@@ -1016,9 +1078,9 @@ impl JsContext {
     pub fn find_handler_up(
         &self,
         doc: &BaseDocument,
-        start_id: usize,
+        start_id: NodeId,
         event_name: &str,
-    ) -> Option<usize> {
+    ) -> Option<NodeId> {
         let handlers = self.handlers.borrow();
         let mut id = start_id;
         loop {
@@ -1026,7 +1088,7 @@ impl JsContext {
                 return Some(id);
             }
             id = doc.get_node(id)?.parent?;
-            if id == 0 {
+            if id == doc.root_node().id {
                 break; // reached document root
             }
         }
@@ -1036,7 +1098,7 @@ impl JsContext {
     /// Call the stored handler for `(node_id, event_name)` (if any), then
     /// pump the job queue. Returns `TickResult` so the caller knows whether to
     /// repaint.
-    pub fn dispatch_event(&self, node_id: usize, event_name: &str, x: f32, y: f32) -> TickResult {
+    pub fn dispatch_event(&self, node_id: NodeId, event_name: &str, x: f32, y: f32) -> TickResult {
         let Some(id) = self.find_handler_up(&self.doc.borrow(), node_id, event_name) else {
             return TickResult::default();
         };
@@ -1048,7 +1110,7 @@ impl JsContext {
     /// to repaint.
     pub(crate) fn dispatch_key_event(
         &self,
-        node_id: usize,
+        node_id: NodeId,
         event_name: &str,
         event: &KeyboardEvent,
     ) -> TickResult {
@@ -1061,12 +1123,12 @@ impl JsContext {
     /// Like [`dispatch_event`], but with an explicit related target payload.
     pub(crate) fn dispatch_event_with_related(
         &self,
-        node_id: usize,
+        node_id: NodeId,
         event_name: &str,
         x: f32,
         y: f32,
-        target_node_id: usize,
-        related_node_id: Option<usize>,
+        target_node_id: NodeId,
+        related_node_id: Option<NodeId>,
     ) -> TickResult {
         let Some(id) = self.find_handler_up(&self.doc.borrow(), node_id, event_name) else {
             return TickResult::default();
@@ -1077,7 +1139,7 @@ impl JsContext {
     /// Dispatch to a specific node without bubbling.
     pub(crate) fn dispatch_event_at(
         &self,
-        node_id: usize,
+        node_id: NodeId,
         event_name: &str,
         x: f32,
         y: f32,
@@ -1088,12 +1150,12 @@ impl JsContext {
     /// Dispatch keyboard event to a specific node without bubbling.
     pub(crate) fn dispatch_event_at_with_target(
         &self,
-        node_id: usize,
+        node_id: NodeId,
         event_name: &str,
         x: f32,
         y: f32,
-        target_node_id: usize,
-        related_node_id: Option<usize>,
+        target_node_id: NodeId,
+        related_node_id: Option<NodeId>,
     ) -> TickResult {
         let persistent = self
             .handlers
@@ -1142,11 +1204,11 @@ impl JsContext {
 
     pub(crate) fn dispatch_key_event_at_with_target(
         &self,
-        node_id: usize,
+        node_id: NodeId,
         event_name: &str,
         event: &KeyboardEvent,
-        target_node_id: usize,
-        related_node_id: Option<usize>,
+        target_node_id: NodeId,
+        related_node_id: Option<NodeId>,
     ) -> TickResult {
         let persistent = self
             .handlers
@@ -1195,7 +1257,7 @@ impl JsContext {
     /// Called by [`Instance`] after every keystroke that mutated the field.
     pub(crate) fn dispatch_input_event(
         &self,
-        node_id: usize,
+        node_id: NodeId,
         value: &str,
         checked: bool,
         selection_start: usize,
@@ -1240,7 +1302,7 @@ impl JsContext {
 
     pub(crate) fn dispatch_select_change_event(
         &self,
-        node_id: usize,
+        node_id: NodeId,
         value: &str,
         selected_index: Option<usize>,
     ) -> TickResult {
@@ -1275,14 +1337,14 @@ impl JsContext {
 
     pub(crate) fn dispatch_wheel_event(
         &self,
-        node_id: usize,
+        node_id: NodeId,
         event_name: &str,
         x: f32,
         y: f32,
         delta_x: f32,
         delta_y: f32,
-        target_node_id: usize,
-        related_node_id: Option<usize>,
+        target_node_id: NodeId,
+        related_node_id: Option<NodeId>,
         scroll_left: f64,
         scroll_top: f64,
     ) -> TickResult {
@@ -1354,7 +1416,7 @@ impl JsContext {
     /// object mirrors the browser's `Event` shape: `{type, target,
     /// currentTarget}`. Bubbles up the tree like other events so a parent
     /// `onLoad={...}` on a wrapper component still fires.
-    pub(crate) fn dispatch_image_event(&self, node_id: usize, event_name: &str) -> TickResult {
+    pub(crate) fn dispatch_image_event(&self, node_id: NodeId, event_name: &str) -> TickResult {
         let Some(id) = self.find_handler_up(&self.doc.borrow(), node_id, event_name) else {
             return TickResult::default();
         };
@@ -1388,7 +1450,7 @@ impl JsContext {
 
     pub(crate) fn dispatch_scroll_event(
         &self,
-        node_id: usize,
+        node_id: NodeId,
         x: f32,
         y: f32,
         scroll_left: f64,
@@ -1448,18 +1510,18 @@ fn make_mouse_event<'js>(
     event_name: &str,
     x: f32,
     y: f32,
-    target_node_id: usize,
-    current_target_node_id: usize,
-    related_target_node_id: Option<usize>,
+    target_node_id: NodeId,
+    current_target_node_id: NodeId,
+    related_target_node_id: Option<NodeId>,
 ) -> rquickjs::Result<Object<'js>> {
     let obj = Object::new(ctx.clone())?;
     obj.set("type", event_name)?;
     obj.set("x", x)?;
     obj.set("y", y)?;
-    obj.set("target", target_node_id)?;
-    obj.set("currentTarget", current_target_node_id)?;
+    obj.set("target", JsNodeId(target_node_id))?;
+    obj.set("currentTarget", JsNodeId(current_target_node_id))?;
     match related_target_node_id {
-        Some(id) => obj.set("relatedTarget", id)?,
+        Some(id) => obj.set("relatedTarget", JsNodeId(id))?,
         None => obj.set("relatedTarget", Value::new_null(ctx.clone()))?,
     }
     Ok(obj)
@@ -1472,7 +1534,7 @@ fn make_mouse_event<'js>(
 fn enrich_with_input<'js>(
     obj: &Object<'js>,
     inputs: &crate::input::InputRegistry,
-    target_node_id: usize,
+    target_node_id: NodeId,
 ) -> rquickjs::Result<()> {
     let map = inputs.borrow();
     let Some(state) = map.get(&target_node_id) else {
@@ -1489,8 +1551,8 @@ fn enrich_with_input<'js>(
 /// `{ type: "input", target, currentTarget, value, selectionStart, selectionEnd }`.
 fn make_input_event<'js>(
     ctx: &rquickjs::Ctx<'js>,
-    target_node_id: usize,
-    current_target_node_id: usize,
+    target_node_id: NodeId,
+    current_target_node_id: NodeId,
     value: &str,
     checked: bool,
     selection_start: usize,
@@ -1498,8 +1560,8 @@ fn make_input_event<'js>(
 ) -> rquickjs::Result<Object<'js>> {
     let obj = Object::new(ctx.clone())?;
     obj.set("type", "input")?;
-    obj.set("target", target_node_id)?;
-    obj.set("currentTarget", current_target_node_id)?;
+    obj.set("target", JsNodeId(target_node_id))?;
+    obj.set("currentTarget", JsNodeId(current_target_node_id))?;
     obj.set("relatedTarget", Value::new_null(ctx.clone()))?;
     obj.set("value", value)?;
     obj.set("checked", checked)?;
@@ -1510,15 +1572,15 @@ fn make_input_event<'js>(
 
 fn make_select_change_event<'js>(
     ctx: &rquickjs::Ctx<'js>,
-    target_node_id: usize,
-    current_target_node_id: usize,
+    target_node_id: NodeId,
+    current_target_node_id: NodeId,
     value: &str,
     selected_index: Option<usize>,
 ) -> rquickjs::Result<Object<'js>> {
     let obj = Object::new(ctx.clone())?;
     obj.set("type", "change")?;
-    obj.set("target", target_node_id)?;
-    obj.set("currentTarget", current_target_node_id)?;
+    obj.set("target", JsNodeId(target_node_id))?;
+    obj.set("currentTarget", JsNodeId(current_target_node_id))?;
     obj.set("relatedTarget", Value::new_null(ctx.clone()))?;
     obj.set("value", value)?;
     obj.set("selectedIndex", selected_index.unwrap_or(0))?;
@@ -1532,9 +1594,9 @@ fn make_wheel_event<'js>(
     y: f32,
     delta_x: f32,
     delta_y: f32,
-    target_node_id: usize,
-    current_target_node_id: usize,
-    related_target_node_id: Option<usize>,
+    target_node_id: NodeId,
+    current_target_node_id: NodeId,
+    related_target_node_id: Option<NodeId>,
     scroll_left: f64,
     scroll_top: f64,
 ) -> rquickjs::Result<Object<'js>> {
@@ -1560,8 +1622,8 @@ fn make_scroll_event<'js>(
     ctx: &rquickjs::Ctx<'js>,
     x: f32,
     y: f32,
-    target_node_id: usize,
-    current_target_node_id: usize,
+    target_node_id: NodeId,
+    current_target_node_id: NodeId,
     scroll_left: f64,
     scroll_top: f64,
 ) -> rquickjs::Result<Object<'js>> {
@@ -1586,13 +1648,13 @@ fn make_scroll_event<'js>(
 fn make_resource_event<'js>(
     ctx: &rquickjs::Ctx<'js>,
     event_name: &str,
-    target_node_id: usize,
-    current_target_node_id: usize,
+    target_node_id: NodeId,
+    current_target_node_id: NodeId,
 ) -> rquickjs::Result<Object<'js>> {
     let obj = Object::new(ctx.clone())?;
     obj.set("type", event_name)?;
-    obj.set("target", target_node_id)?;
-    obj.set("currentTarget", current_target_node_id)?;
+    obj.set("target", JsNodeId(target_node_id))?;
+    obj.set("currentTarget", JsNodeId(current_target_node_id))?;
     Ok(obj)
 }
 
@@ -1600,9 +1662,9 @@ fn make_key_event<'js>(
     ctx: &rquickjs::Ctx<'js>,
     event_name: &str,
     event: &KeyboardEvent,
-    target_node_id: usize,
-    current_target_node_id: usize,
-    related_target_node_id: Option<usize>,
+    target_node_id: NodeId,
+    current_target_node_id: NodeId,
+    related_target_node_id: Option<NodeId>,
 ) -> rquickjs::Result<Object<'js>> {
     let obj = Object::new(ctx.clone())?;
     obj.set("type", event_name)?;
@@ -1616,10 +1678,10 @@ fn make_key_event<'js>(
     obj.set("metaKey", event.meta_key)?;
     obj.set("x", 0.0)?;
     obj.set("y", 0.0)?;
-    obj.set("target", target_node_id)?;
-    obj.set("currentTarget", current_target_node_id)?;
+    obj.set("target", JsNodeId(target_node_id))?;
+    obj.set("currentTarget", JsNodeId(current_target_node_id))?;
     match related_target_node_id {
-        Some(id) => obj.set("relatedTarget", id)?,
+        Some(id) => obj.set("relatedTarget", JsNodeId(id))?,
         None => obj.set("relatedTarget", Value::new_null(ctx.clone()))?,
     }
     Ok(obj)
@@ -1868,7 +1930,8 @@ mod tests {
                 QualName::new(None, ns!(html), LocalName::from("div")),
                 vec![],
             );
-            d.mutate().append_children(0, &[cid]);
+            let root = d.root_node().id;
+            d.mutate().append_children(root, &[cid]);
             cid
         };
         let js = JsContext::new_with_module_base(
@@ -1982,7 +2045,8 @@ mod tests {
 
         // Drive a style resolve so the imported stylesheet matches against the
         // mounted node and produces a computed color.
-        doc.borrow_mut().resolve(0.0);
+        doc.borrow_mut()
+            .resolve_frame(blitz_traits::time::Timestamp::ZERO);
 
         let (r, g, b) = {
             let d = doc.borrow();
@@ -1995,7 +2059,8 @@ mod tests {
                 .and_then(|n| n.primary_styles())
                 .expect("styles");
             let srgb = styles
-                .clone_color()
+                .get_inherited_text()
+                .color
                 .to_color_space(::style::color::ColorSpace::Srgb);
             let c = srgb.components;
             let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -2031,7 +2096,8 @@ mod tests {
                 QualName::new(None, ns!(html), LocalName::from("div")),
                 vec![],
             );
-            d.mutate().append_children(0, &[cid]);
+            let root = d.root_node().id;
+            d.mutate().append_children(root, &[cid]);
             cid
         };
 
@@ -2201,7 +2267,7 @@ mod tests {
             .expect("keydown event should send payload")
             .payload;
         assert_eq!(payload["type"], json!("keydown"));
-        assert_eq!(payload["target"], json!(btn_id));
+        assert_eq!(payload["target"], json!(btn_id.as_u64()));
         assert_eq!(payload["key"], json!("A"));
         assert_eq!(payload["code"], json!("KeyA"));
         assert_eq!(payload["keyCode"], json!(65));
@@ -2250,7 +2316,7 @@ mod tests {
             .expect("wheel event should send payload")
             .payload;
         assert_eq!(payload["type"], json!("wheel"));
-        assert_eq!(payload["target"], json!(btn_id));
+        assert_eq!(payload["target"], json!(btn_id.as_u64()));
         assert_eq!(payload["deltaX"], json!(2.5));
         assert_eq!(payload["deltaX"].as_f64(), Some(2.5));
         assert_eq!(payload["deltaY"].as_f64(), Some(-3.0));
@@ -2306,8 +2372,8 @@ mod tests {
             .expect("scroll event should send payload")
             .payload;
         assert_eq!(payload["type"], json!("scroll"));
-        assert_eq!(payload["target"], json!(parent_id));
-        assert_eq!(payload["currentTarget"], json!(parent_id));
+        assert_eq!(payload["target"], json!(parent_id.as_u64()));
+        assert_eq!(payload["currentTarget"], json!(parent_id.as_u64()));
         assert_eq!(payload["scrollTop"].as_f64(), Some(34.0));
         assert_eq!(payload["scrollLeft"].as_f64(), Some(12.0));
     }
@@ -2340,10 +2406,10 @@ mod tests {
             .keys()
             .map(|(id, ev)| format!("{id}:{ev}"))
             .collect();
-        let children: Vec<usize> = doc
+        let children: Vec<NodeId> = doc
             .borrow()
             .get_node(container_id)
-            .map(|n| n.children.clone())
+            .map(|n| n.children.to_vec())
             .unwrap_or_default();
         // Print for diagnosis (will show in --nocapture output).
         println!("container_id={container_id}, children={children:?}, handler_keys={keys:?}");
@@ -2377,8 +2443,8 @@ mod tests {
         );
 
         // Read back __btn_id from JS (may be either raw number or {__solId: number}).
-        let btn_id_from_js: Option<i32> = js.context.with(|ctx| {
-            if let Ok(id) = ctx.eval::<i32, _>("__btn_id.__solId") {
+        let btn_id_from_js: Option<u64> = js.context.with(|ctx| {
+            if let Ok(id) = ctx.eval::<u64, _>("__btn_id.__solId") {
                 return Some(id);
             }
             ctx.eval("__btn_id").ok()
@@ -2401,7 +2467,7 @@ mod tests {
         );
         // Expect btn_id_from_js == container_children[0] and handler contains that id
         assert!(btn_id_from_js.is_some(), "btn_id was not set by App()");
-        let expected_btn = btn_id_from_js.unwrap() as usize;
+        let expected_btn = NodeId::from_u64(btn_id_from_js.unwrap() as u64);
         assert_eq!(
             container_children,
             vec![expected_btn],
@@ -2418,6 +2484,7 @@ mod tests {
         let state = StateHandle::new(json!({}));
         let (tx, _) = mpsc::unbounded_channel();
 
+        let root = doc.borrow().root_node().id;
         // Mount without a real component — just set up bridge globals.
         // We use a minimal component that exercises __sol_setProperty with a function.
         let _ = js.mount(
@@ -2427,7 +2494,7 @@ mod tests {
             __sol_setProperty(btn, "onClick", function() { return 42; });
             __sol_insertNode(__SOL_ROOT__, btn, null);
             "#,
-            0, // document root as container
+            root, // document root as container
             &state,
             None,
             tx,
@@ -2449,7 +2516,7 @@ mod tests {
         );
     }
 
-    fn make_setup() -> (Rc<RefCell<BaseDocument>>, JsContext, usize) {
+    fn make_setup() -> (Rc<RefCell<BaseDocument>>, JsContext, NodeId) {
         let doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
         let container_id = {
             let mut d = doc.borrow_mut();
@@ -2457,7 +2524,8 @@ mod tests {
                 QualName::new(None, ns!(html), LocalName::from("div")),
                 vec![],
             );
-            d.mutate().append_children(0, &[cid]);
+            let root = d.root_node().id;
+            d.mutate().append_children(root, &[cid]);
             cid
         };
         let js = JsContext::new(Rc::clone(&doc), test_base_url()).expect("create JS context");
@@ -2867,9 +2935,9 @@ mod tests {
             .payload;
 
         assert_eq!(payload["type"], json!("mouseover"));
-        assert_eq!(payload["target"], json!(child_id));
-        assert_eq!(payload["currentTarget"], json!(parent_id));
-        assert_eq!(payload["relatedTarget"], json!(container_id));
+        assert_eq!(payload["target"], json!(child_id.as_u64()));
+        assert_eq!(payload["currentTarget"], json!(parent_id.as_u64()));
+        assert_eq!(payload["relatedTarget"], json!(container_id.as_u64()));
     }
 
     #[test]

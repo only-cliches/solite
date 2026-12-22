@@ -7,7 +7,9 @@ use solite::gpu::WindowSurfaceResize;
 use solite::gpu::{BlitContext, BlitDraw};
 use solite::{Instance, InstanceConfig};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, StartCause, WindowEvent};
+#[cfg(feature = "desktop")]
+use winit::event::ElementState;
+use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 #[cfg(feature = "desktop")]
 use winit::keyboard::KeyCode;
@@ -251,7 +253,18 @@ impl MobileApp {
             demo.sync_state(&instance.state());
             self.last_hud_update = Some(now);
         }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        crate::native_keyboard::drain(instance);
         instance.tick();
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        crate::native_keyboard::update_editor(instance);
+        #[cfg(target_os = "ios")]
+        if !crate::native_keyboard::active()
+            && let Some(window) = &self.window
+        {
+            // UIKit can return first responder to Winit's view when the editor resigns.
+            window.set_ime_allowed(false);
+        }
         let _retry = present_frame(gpu, demo.car(), instance);
     }
 }
@@ -277,6 +290,8 @@ impl ApplicationHandler for MobileApp {
     }
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        crate::native_keyboard::reset();
         self.instance = None;
         self.gpu = None;
         self.clear_controls();
@@ -295,6 +310,12 @@ impl ApplicationHandler for MobileApp {
             .is_some_and(|window| window.id() != window_id)
         {
             return;
+        }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        {
+            if matches!(event, WindowEvent::Ime(_)) && crate::native_keyboard::active() {
+                return;
+            }
         }
         let bridge_event = event.clone();
         match event {

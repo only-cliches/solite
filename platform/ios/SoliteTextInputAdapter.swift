@@ -9,6 +9,7 @@ public enum SoliteInputPurpose: String {
 public enum SoliteTextInputEvent {
     case preedit(text: String, cursor: (Int, Int)?)
     case commit(String)
+    case replaceRange(start: Int, end: Int, text: String)
     case setSelection(anchor: Int, focus: Int)
     case cancel
     case deleteSurrounding(before: Int, after: Int)
@@ -21,6 +22,13 @@ public protocol SoliteTextInputSink: AnyObject {
     func soliteKeyboardInsetChanged(bottomPixels: Float)
     func soliteTextInputFocusChanged(focused: Bool)
     func soliteTextInputReturnRequested()
+    func soliteTextInputNavigate(previous: Bool)
+    func soliteTextInputDismissRequested()
+}
+
+public extension SoliteTextInputSink {
+    func soliteTextInputNavigate(previous: Bool) {}
+    func soliteTextInputDismissRequested() {}
 }
 
 /// A transparent UITextView editor used only as the operating system's native
@@ -30,6 +38,10 @@ public protocol SoliteTextInputSink: AnyObject {
 /// The underlying UITextView implementation provides composition, dictation,
 /// hardware keyboard support, selection handles, accessibility text services,
 /// and proper UTF-16 interaction with the iOS keyboard.
+private final class SoliteIMEView: UITextView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
+}
+
 public final class SoliteTextInputAdapter: NSObject, UITextViewDelegate {
     public let textView: UITextView
     private weak var surface: UIView?
@@ -39,11 +51,12 @@ public final class SoliteTextInputAdapter: NSObject, UITextViewDelegate {
     private var applyingHostState = false
     private var lastText = ""
     private var keyboardObservers: [NSObjectProtocol] = []
+    private var overlay: UIView?
 
-    public init(surface: UIView, sink: SoliteTextInputSink) {
+    public init(surface: UIView, sink: SoliteTextInputSink, observeKeyboardInsets: Bool = true) {
         self.surface = surface
         self.sink = sink
-        textView = UITextView(frame: CGRect(x: 0, y: 0, width: 2, height: 28))
+        textView = SoliteIMEView(frame: CGRect(x: 0, y: 0, width: 2, height: 28))
         super.init()
         textView.delegate = self
         textView.backgroundColor = .clear
@@ -56,9 +69,10 @@ public final class SoliteTextInputAdapter: NSObject, UITextViewDelegate {
         textView.textContainer.lineFragmentPadding = 0
         textView.autocorrectionType = .default
         textView.spellCheckingType = .default
+        textView.enablesReturnKeyAutomatically = false
         installInputAccessory()
         surface.addSubview(textView)
-        installKeyboardObservers()
+        if observeKeyboardInsets { installKeyboardObservers() }
     }
 
     deinit {
@@ -73,15 +87,42 @@ public final class SoliteTextInputAdapter: NSObject, UITextViewDelegate {
         anchor: Int,
         focus: Int,
         purpose: SoliteInputPurpose,
-        multiline: Bool = false
+        multiline: Bool = false,
+        inputMode: String? = nil,
+        enterKeyHint: String? = nil
     ) {
         self.purpose = purpose
         self.multiline = multiline || purpose == .multiline
-        textView.isSecureTextEntry = purpose == .password
-        textView.textContentType = purpose == .password ? .password : nil
-        textView.keyboardType = keyboardType(for: purpose)
-        textView.returnKeyType = purpose == .search ? .search : (self.multiline ? .default : .done)
-        textView.enablesReturnKeyAutomatically = false
+        let secure = purpose == .password
+        if textView.isSecureTextEntry != secure { textView.isSecureTextEntry = secure }
+        let contentType: UITextContentType? = secure ? .password : nil
+        if textView.textContentType != contentType { textView.textContentType = contentType }
+        let keyboardType: UIKeyboardType = switch inputMode {
+        case _ where purpose == .password: .default
+        case "numeric": .numberPad
+        case "decimal": .decimalPad
+        case "tel": .phonePad
+        case "email": .emailAddress
+        case "url": .URL
+        case "search": .webSearch
+        default: self.keyboardType(for: purpose)
+        }
+        let returnType: UIReturnKeyType = switch enterKeyHint {
+        case "enter": .default
+        case "next": .next
+        case "done": .done
+        case "go": .go
+        case "send": .send
+        case "search": .search
+        default: purpose == .search ? .search : (self.multiline ? .default : .done)
+        }
+        let traitsChanged = textView.keyboardType != keyboardType || textView.returnKeyType != returnType
+        // Reapplying input traits interrupts UIKit's split keyboard transition.
+        if traitsChanged {
+            textView.keyboardType = keyboardType
+            textView.returnKeyType = returnType
+            if textView.isFirstResponder { textView.reloadInputViews() }
+        }
 
         // Never destroy a live marked-text range when Rust echoes composition.
         if textView.markedTextRange == nil {
@@ -93,9 +134,9 @@ public final class SoliteTextInputAdapter: NSObject, UITextViewDelegate {
             if purpose != .password {
                 let a = position(forUtf8ByteOffset: anchor, in: text)
                 let f = position(forUtf8ByteOffset: focus, in: text)
-                if let start = textView.position(from: textView.beginningOfDocument, offset: a),
-                   let end = textView.position(from: textView.beginningOfDocument, offset: f) {
-                    textView.selectedTextRange = textView.textRange(from: start, to: end)
+                let selection = NSRange(location: min(a, f), length: abs(f - a))
+                if textView.selectedRange != selection {
+                    textView.selectedRange = selection
                 }
             }
             applyingHostState = false
@@ -150,6 +191,7 @@ public final class SoliteTextInputAdapter: NSObject, UITextViewDelegate {
     public func detach() {
         hideKeyboard()
         textView.removeFromSuperview()
+        setOverlayView(nil)
         keyboardObservers.forEach { NotificationCenter.default.removeObserver($0) }
         keyboardObservers.removeAll()
     }
@@ -173,29 +215,67 @@ public final class SoliteTextInputAdapter: NSObject, UITextViewDelegate {
         if newText != lastText {
             emitTextDifference(from: lastText, to: newText)
             lastText = newText
+            textViewDidChangeSelection(textView)
         }
     }
 
     public func textViewDidChangeSelection(_ textView: UITextView) {
-        guard !applyingHostState, textView.markedTextRange == nil,
+        guard !applyingHostState, purpose != .password, textView.markedTextRange == nil,
               let range = textView.selectedTextRange else { return }
         let a = textView.offset(from: textView.beginningOfDocument, to: range.start)
         let f = textView.offset(from: textView.beginningOfDocument, to: range.end)
         let text = textView.text ?? ""
+        guard text == lastText else { return }
         sink?.soliteTextInput(.setSelection(anchor: utf8Offset(a, in: text), focus: utf8Offset(f, in: text)))
     }
 
     public func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
-        if replacement == "\n" && !multiline {
-            sink?.soliteTextInputReturnRequested()
-            return false
+        if replacement == "\n" {
+            if textView.returnKeyType == .next {
+                sink?.soliteTextInputNavigate(previous: false)
+                return false
+            }
+            if !multiline || textView.returnKeyType != .default {
+                sink?.soliteTextInputReturnRequested()
+                return false
+            }
         }
         return true
     }
 
     @objc private func doneTapped() {
-        sink?.soliteTextInputReturnRequested()
+        sink?.soliteTextInputDismissRequested()
         hideKeyboard()
+    }
+
+    @objc private func previousTapped() {
+        sink?.soliteTextInputNavigate(previous: true)
+    }
+
+    @objc private func nextTapped() {
+        sink?.soliteTextInputNavigate(previous: false)
+    }
+
+    /// The host can supply its own UIKit accessory view.
+    public func setAccessoryView(_ view: UIView?) {
+        guard textView.inputAccessoryView !== view else { return }
+        textView.inputAccessoryView = view
+        if textView.isFirstResponder { textView.reloadInputViews() }
+    }
+
+    /// Present non-editor content in the app window above the keyboard.
+    public func setOverlayView(_ view: UIView?) {
+        guard overlay !== view else { return }
+        overlay?.removeFromSuperview()
+        overlay = view
+        guard let surface, let view else { return }
+        view.translatesAutoresizingMaskIntoConstraints = false
+        surface.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: surface.safeAreaLayoutGuide.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: surface.safeAreaLayoutGuide.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: surface.keyboardLayoutGuide.topAnchor)
+        ])
     }
 
     private func installInputAccessory() {
@@ -205,7 +285,11 @@ public final class SoliteTextInputAdapter: NSObject, UITextViewDelegate {
             UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
             UIBarButtonItem(title: "Done", style: .done, target: self, action: #selector(doneTapped)),
         ]
-        textView.inputAccessoryView = toolbar
+        toolbar.items?.insert(contentsOf: [
+            UIBarButtonItem(title: "Previous", style: .plain, target: self, action: #selector(previousTapped)),
+            UIBarButtonItem(title: "Next", style: .plain, target: self, action: #selector(nextTapped))
+        ], at: 0)
+        setAccessoryView(toolbar)
     }
 
     private func emitTextDifference(from old: String, to new: String) {
@@ -216,16 +300,20 @@ public final class SoliteTextInputAdapter: NSObject, UITextViewDelegate {
         var suffix = 0
         while suffix < before.count - prefix && suffix < after.count - prefix &&
             before[before.count - 1 - suffix] == after[after.count - 1 - suffix] { suffix += 1 }
-        let removed = String(before[prefix..<(before.count - suffix)])
         let inserted = String(after[prefix..<(after.count - suffix)])
-        if !inserted.isEmpty {
-            sink?.soliteTextInput(.commit(inserted))
-        } else if !removed.isEmpty {
-            let selected = textView.selectedRange.location
-            let removedBytes = removed.utf8.count
-            let preceding = selected >= prefix
-            sink?.soliteTextInput(.deleteSurrounding(before: preceding ? removedBytes : 0,
-                                                     after: preceding ? 0 : removedBytes))
+        if purpose == .password {
+            if !inserted.isEmpty {
+                sink?.soliteTextInput(.commit(inserted))
+            } else {
+                let removed = String(before[prefix..<(before.count - suffix)])
+                if !removed.isEmpty {
+                    sink?.soliteTextInput(.deleteSurrounding(before: removed.utf8.count, after: 0))
+                }
+            }
+        } else {
+            let start = String(before.prefix(prefix)).utf8.count
+            let end = String(before.prefix(before.count - suffix)).utf8.count
+            sink?.soliteTextInput(.replaceRange(start: start, end: end, text: inserted))
         }
     }
 
@@ -249,7 +337,9 @@ public final class SoliteTextInputAdapter: NSObject, UITextViewDelegate {
             return
         }
         let frame = surface.convert(screenFrame, from: nil)
-        let overlap = max(0, surface.bounds.maxY - frame.minY)
+        let intersection = surface.bounds.intersection(frame)
+        let overlap = !intersection.isNull && intersection.maxY >= surface.bounds.maxY - 0.5
+            && intersection.width >= surface.bounds.width - 1 ? intersection.height : 0
         sink?.soliteKeyboardInsetChanged(bottomPixels: Float(overlap * window.screen.scale))
     }
 
@@ -265,19 +355,25 @@ public final class SoliteTextInputAdapter: NSObject, UITextViewDelegate {
     }
 
     private func position(forUtf8ByteOffset offset: Int, in string: String) -> Int {
-        let target = string.utf8.index(string.utf8.startIndex, offsetBy: offset.clamped(to: 0...string.utf8.count))
-        let boundary = String.Index(target, within: string) ?? string.utf8.index(before: target)
-        return string.utf16.distance(from: string.utf16.startIndex, to: boundary.samePosition(in: string.utf16)!)
+        var target = string.utf8.index(string.utf8.startIndex, offsetBy: offset.clamped(to: 0...string.utf8.count))
+        while target.samePosition(in: string.utf16) == nil {
+            target = string.utf8.index(before: target)
+        }
+        guard let boundary = target.samePosition(in: string.utf16) else { return 0 }
+        return string.utf16.distance(from: string.utf16.startIndex, to: boundary)
     }
 
     private func utf8Offset(_ utf16: Int, in string: String) -> Int {
         let count = string.utf16.count
-        let i = string.utf16.index(string.utf16.startIndex, offsetBy: utf16.clamped(to: 0...count))
-        let boundary = String.Index(i, within: string) ?? string.utf16.index(before: i)
-        return string[..<boundary].utf8.count
+        var index = string.utf16.index(string.utf16.startIndex, offsetBy: utf16.clamped(to: 0...count))
+        while index.samePosition(in: string.utf8) == nil {
+            index = string.utf16.index(before: index)
+        }
+        guard let boundary = index.samePosition(in: string.utf8) else { return 0 }
+        return string.utf8.distance(from: string.utf8.startIndex, to: boundary)
     }
 }
 
 private extension Int {
-    func clamped(to range: ClosedRange<Int>) -> Int { min(max(self, range.lowerBound), range.upperBound) }
+    func clamped(to range: ClosedRange<Int>) -> Int { Swift.min(Swift.max(self, range.lowerBound), range.upperBound) }
 }

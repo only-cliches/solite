@@ -1,26 +1,23 @@
 use std::sync::{Arc, Mutex};
 
-use blitz_traits::shell::{ClipboardError, ShellProvider};
-use solite::Instance;
+use solite::{Clipboard, Instance};
 use winit::{event::WindowEvent, window::Window};
 
 struct SystemClipboard(Mutex<arboard::Clipboard>);
 
-impl ShellProvider for SystemClipboard {
-    fn get_clipboard_text(&self) -> Result<String, ClipboardError> {
-        self.0
-            .lock()
-            .map_err(|_| ClipboardError)?
-            .get_text()
-            .map_err(|_| ClipboardError)
+impl Clipboard for SystemClipboard {
+    fn read_text(&self) -> Option<String> {
+        self.0.lock().ok()?.get_text().ok()
     }
 
-    fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
+    fn write_text(&self, text: &str) {
+        self.try_write_text(text);
+    }
+
+    fn try_write_text(&self, text: &str) -> bool {
         self.0
             .lock()
-            .map_err(|_| ClipboardError)?
-            .set_text(text)
-            .map_err(|_| ClipboardError)
+            .is_ok_and(|mut clipboard| clipboard.set_text(text).is_ok())
     }
 }
 
@@ -28,7 +25,7 @@ pub fn install(instance: &mut Instance) {
     // Keep the clipboard alive while the demo runs so it can own selections on Linux.
     match arboard::Clipboard::new() {
         Ok(clipboard) => {
-            instance.set_shell_provider(Arc::new(SystemClipboard(Mutex::new(clipboard))))
+            instance.set_clipboard(Some(Arc::new(SystemClipboard(Mutex::new(clipboard)))))
         }
         Err(error) => eprintln!("Could not open the system clipboard: {error}"),
     }

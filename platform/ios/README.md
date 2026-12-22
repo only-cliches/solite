@@ -43,3 +43,5 @@ Manual device checks: Japanese/Chinese composition and candidate selection,
 emoji and supplementary Unicode, autocorrection, selection handles, secure
 password input, multiline editing, return action, keyboard show/hide, and
 portrait/landscape inset changes.
+
+The fullscreen demo wires this adapter through a focus-session mailbox. See [mobile keyboard hosting](../../docs/MOBILE_KEYBOARD.md) for frame geometry, native accessory and overlay slots, and fallback behavior.

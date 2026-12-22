@@ -8,7 +8,8 @@
             android:name=".SoliteActivity"
             android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="true"
-            android:screenOrientation="fullSensor">
+            android:screenOrientation="fullSensor"
+            android:windowSoftInputMode="adjustResize">
             <meta-data android:name="android.app.lib_name" android:value="solite_mobile_fullscreen_demo" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

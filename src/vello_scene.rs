@@ -2,7 +2,7 @@
 //! application's wgpu device.
 //!
 //! This is a trimmed vendored copy of `anyrender_vello`'s `VelloScenePainter`
-//! (anyrender_vello 0.11.0, MIT/Apache-2.0). The upstream type only exposes a
+//! (anyrender_vello 0.17.0, MIT/Apache-2.0). The upstream type only exposes a
 //! public constructor that sets `renderer`/`texture_handles` to `None`, which
 //! disables raster-image rendering. We need both so we can paint directly into
 //! a host-owned GPU texture — eliminating the CPU readback + re-upload the
@@ -12,67 +12,107 @@
 //! `renderer_specific_context` override are dropped; the trait default returns
 //! `None`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use anyrender::{Filter, NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext, ResourceId};
+use anyrender::{
+    AntiAliasing, Filter, GlyphPixelSnap, MaskMode, NormalizedCoord, Paint, PaintRef, PaintScene,
+    RenderContext, ResourceId,
+};
 use kurbo::{Affine, Rect, Shape, Stroke};
-use peniko::{BlendMode, BrushRef, Color, Fill, FontData, ImageBrush, ImageData, StyleRef};
+use peniko::{
+    BlendMode, BrushRef, Color, Compose, Fill, FontData, ImageBrush, ImageData, Mix, StyleRef,
+};
+use std::collections::HashMap;
 use vello::Renderer as VelloRenderer;
 use wgpu::Texture;
 
-/// Maps anyrender resource ids to the vello image handles minted for them.
 pub(crate) type TextureHandles = HashMap<ResourceId, ImageData>;
 
-pub(crate) struct VelloScenePainter<'a> {
-    renderer: &'a mut VelloRenderer,
-    texture_handles: &'a mut TextureHandles,
-    inner: &'a mut vello::Scene,
+pub(crate) struct VelloScenePainter<'r, 's> {
+    pub(crate) renderer: Option<&'r mut VelloRenderer>,
+    pub(crate) texture_handles: Option<&'r mut HashMap<ResourceId, ImageData>>,
+    pub(crate) inner: &'s mut vello::Scene,
+    /// Pattern tiles converted to vello scenes in this frame, by pattern id.
+    pub(crate) pattern_scenes: HashMap<u64, vello::Scene>,
+    /// The area of the scene that is rendered, if known. Pattern tiles outside it are skipped.
+    pub(crate) cull_rect: Option<Rect>,
 }
 
-impl<'a> VelloScenePainter<'a> {
-    pub(crate) fn new(
-        renderer: &'a mut VelloRenderer,
-        texture_handles: &'a mut TextureHandles,
-        scene: &'a mut vello::Scene,
-    ) -> Self {
-        Self {
-            renderer,
-            texture_handles,
-            inner: scene,
-        }
-    }
-}
-
-impl RenderContext for VelloScenePainter<'_> {
+impl RenderContext for VelloScenePainter<'_, '_> {
     fn try_register_custom_resource(
         &mut self,
         resource: Box<dyn std::any::Any>,
     ) -> Result<ResourceId, anyrender::RegisterResourceError> {
-        if let Ok(texture) = resource.downcast::<Texture>() {
-            let id = ResourceId::new();
-            self.texture_handles
-                .insert(id, self.renderer.register_texture(*texture));
-            Ok(id)
+        if let Some(renderer) = &mut self.renderer
+            && let Some(texture_handles) = &mut self.texture_handles
+        {
+            if let Ok(texture) = resource.downcast::<Texture>() {
+                let id = ResourceId::new();
+                texture_handles.insert(id, renderer.register_texture(*texture));
+                Ok(id)
+            } else {
+                Err(anyrender::RegisterResourceErrorKind::UnsupportedResourceKind.into())
+            }
         } else {
-            Err(anyrender::RegisterResourceErrorKind::UnsupportedResourceKind.into())
+            Err(anyrender::RegisterResourceErrorKind::Unimplemented.into())
         }
     }
 
     fn unregister_resource(&mut self, resource_id: ResourceId) {
-        if let Some(handle) = self.texture_handles.remove(&resource_id) {
-            self.renderer.unregister_texture(handle);
+        if let Some(renderer) = &mut self.renderer
+            && let Some(texture_handles) = &mut self.texture_handles
+            && let Some(handle) = texture_handles.remove(&resource_id)
+        {
+            renderer.unregister_texture(handle);
         }
     }
 }
 
-impl PaintScene for VelloScenePainter<'_> {
+impl<'r, 's> VelloScenePainter<'r, 's> {
+    pub(crate) fn new(
+        renderer: &'r mut VelloRenderer,
+        texture_handles: &'r mut TextureHandles,
+        scene: &'s mut vello::Scene,
+    ) -> Self {
+        VelloScenePainter {
+            renderer: Some(renderer),
+            texture_handles: Some(texture_handles),
+            inner: scene,
+            pattern_scenes: HashMap::default(),
+            cull_rect: None,
+        }
+    }
+}
+
+impl VelloScenePainter<'_, '_> {
+    /// Takes the vello scene for one tile of `pattern`, converting it on first use in this
+    /// frame. Put it back with `pattern_scenes.insert` when done.
+    fn take_pattern_scene(&mut self, pattern: &anyrender::Pattern) -> vello::Scene {
+        if let Some(scene) = self.pattern_scenes.remove(&pattern.id()) {
+            return scene;
+        }
+        let mut scene = vello::Scene::new();
+        let mut painter = VelloScenePainter {
+            renderer: None,
+            texture_handles: self.texture_handles.as_deref_mut(),
+            inner: &mut scene,
+            pattern_scenes: std::mem::take(&mut self.pattern_scenes),
+            cull_rect: Some(pattern.tile()),
+        };
+        pattern.scene().replay(&mut painter, Affine::IDENTITY);
+        self.pattern_scenes = painter.pattern_scenes;
+        scene
+    }
+}
+
+impl PaintScene for VelloScenePainter<'_, '_> {
     fn reset(&mut self) {
         self.inner.reset();
     }
 
     fn push_layer(
         &mut self,
+        fill: Fill,
         blend: impl Into<BlendMode>,
         alpha: f32,
         transform: Affine,
@@ -80,12 +120,36 @@ impl PaintScene for VelloScenePainter<'_> {
         _filter: Option<Arc<Filter>>,
         _backdrop_filter: Option<Arc<Filter>>,
     ) {
-        self.inner
-            .push_layer(Fill::NonZero, blend, alpha, transform, clip);
+        self.inner.push_layer(fill, blend, alpha, transform, clip);
     }
 
-    fn push_clip_layer(&mut self, transform: Affine, clip: &impl Shape) {
-        self.inner.push_clip_layer(Fill::NonZero, transform, clip);
+    fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
+        self.inner.push_clip_layer(fill, transform, clip);
+    }
+
+    fn push_mask_layer(
+        &mut self,
+        fill: Fill,
+        mode: MaskMode,
+        transform: Affine,
+        clip: &impl Shape,
+    ) {
+        let blend = BlendMode::new(Mix::Normal, Compose::DestIn);
+
+        // Everything outside of the clip is masked out
+        let everything = Rect::new(-1e6, -1e6, 1e6, 1e6);
+        self.inner
+            .push_layer(Fill::NonZero, blend, 1.0, Affine::IDENTITY, &everything);
+        self.inner.fill(fill, transform, Color::BLACK, None, clip);
+        self.inner.pop_layer();
+
+        match mode {
+            MaskMode::Alpha => self.inner.push_layer(fill, blend, 1.0, transform, clip),
+            MaskMode::Luminance => {
+                self.inner
+                    .push_luminance_mask_layer(fill, 1.0, transform, clip);
+            }
+        }
     }
 
     fn pop_layer(&mut self) {
@@ -99,8 +163,25 @@ impl PaintScene for VelloScenePainter<'_> {
         paint_ref: impl Into<PaintRef<'a>>,
         brush_transform: Option<Affine>,
         shape: &impl Shape,
+        _anti_aliasing: AntiAliasing,
     ) {
-        let paint_ref: PaintRef<'_> = paint_ref.into();
+        let paint_ref: anyrender::PaintRef<'a> = paint_ref.into();
+        if let anyrender::Paint::Pattern(pattern) = paint_ref {
+            let tile_scene = self.take_pattern_scene(pattern);
+            let cull_rect = self.cull_rect;
+            anyrender::stroke_pattern_tiles_with(
+                self,
+                pattern,
+                style,
+                transform,
+                brush_transform,
+                shape,
+                cull_rect,
+                |painter, tile_transform| painter.inner.append(&tile_scene, Some(tile_transform)),
+            );
+            self.pattern_scenes.insert(pattern.id(), tile_scene);
+            return;
+        }
         let brush_ref: BrushRef<'_> = paint_ref.into();
         self.inner
             .stroke(style, transform, brush_ref, brush_transform, shape);
@@ -113,15 +194,36 @@ impl PaintScene for VelloScenePainter<'_> {
         paint: impl Into<PaintRef<'a>>,
         brush_transform: Option<Affine>,
         shape: &impl Shape,
+        _anti_aliasing: AntiAliasing,
     ) {
-        let paint: PaintRef<'_> = paint.into();
+        let paint: anyrender::PaintRef<'a> = paint.into();
+        if let anyrender::Paint::Pattern(pattern) = paint {
+            let tile_scene = self.take_pattern_scene(pattern);
+            let cull_rect = self.cull_rect;
+            anyrender::fill_pattern_tiles_with(
+                self,
+                pattern,
+                style,
+                transform,
+                brush_transform,
+                shape,
+                cull_rect,
+                |painter, tile_transform| painter.inner.append(&tile_scene, Some(tile_transform)),
+            );
+            self.pattern_scenes.insert(pattern.id(), tile_scene);
+            return;
+        }
         let brush_ref: BrushRef<'_> = match paint {
             Paint::Solid(color) => BrushRef::Solid(color),
             Paint::Gradient(gradient) => BrushRef::Gradient(gradient),
             Paint::Image(image) => BrushRef::Image(image),
             Paint::Resource(brush) => {
                 let resource_id = brush.image;
-                if let Some(texture_handle) = self.texture_handles.get(&resource_id) {
+                if let Some(texture_handle) = self
+                    .texture_handles
+                    .as_ref()
+                    .and_then(|texture_handles| texture_handles.get(&resource_id))
+                {
                     peniko::Brush::Image(ImageBrush {
                         image: texture_handle,
                         sampler: brush.sampler,
@@ -130,7 +232,7 @@ impl PaintScene for VelloScenePainter<'_> {
                     BrushRef::Solid(Color::TRANSPARENT)
                 }
             }
-            Paint::Custom(_) => BrushRef::Solid(Color::TRANSPARENT),
+            Paint::Custom(_) | Paint::Pattern(_) => BrushRef::Solid(Color::TRANSPARENT),
         };
 
         self.inner
@@ -141,7 +243,7 @@ impl PaintScene for VelloScenePainter<'_> {
         &'a mut self,
         font: &'a FontData,
         font_size: f32,
-        hint: bool,
+        pixel_snap: GlyphPixelSnap,
         normalized_coords: &'a [NormalizedCoord],
         embolden: kurbo::Vec2,
         style: impl Into<StyleRef<'a>>,
@@ -149,20 +251,47 @@ impl PaintScene for VelloScenePainter<'_> {
         brush_alpha: f32,
         transform: Affine,
         glyph_transform: Option<Affine>,
-        glyphs: impl Iterator<Item = anyrender::Glyph>,
+        glyphs: impl Iterator<Item = anyrender::Glyph> + Clone,
+        _anti_aliasing: AntiAliasing,
     ) {
+        let paint: anyrender::PaintRef<'a> = paint.into();
+        if let anyrender::Paint::Pattern(pattern) = paint {
+            let tile_scene = self.take_pattern_scene(pattern);
+            let cull_rect = self.cull_rect;
+            anyrender::draw_glyphs_pattern_tiles_with(
+                self,
+                pattern,
+                font,
+                font_size,
+                pixel_snap,
+                normalized_coords,
+                embolden,
+                style,
+                brush_alpha,
+                transform,
+                glyph_transform,
+                glyphs,
+                cull_rect,
+                |painter, tile_transform| painter.inner.append(&tile_scene, Some(tile_transform)),
+            );
+            self.pattern_scenes.insert(pattern.id(), tile_scene);
+            return;
+        }
+        let brush_ref: BrushRef<'_> = paint.into();
         self.inner
             .draw_glyphs(font)
             .font_size(font_size)
-            .hint(hint)
+            .hint(pixel_snap.hints())
             .normalized_coords(normalized_coords)
             .font_embolden(vello::FontEmbolden::new(kurbo::Diagonal2::new(
                 embolden.x, embolden.y,
             )))
-            .brush(paint.into())
+            .brush(brush_ref)
             .brush_alpha(brush_alpha)
             .transform(transform)
-            .glyph_transform(glyph_transform)
+            .glyph_transform(
+                glyph_transform.map(|transform| Affine::FLIP_Y * transform * Affine::FLIP_Y),
+            )
             .draw(
                 style,
                 glyphs.map(|g: anyrender::Glyph| vello::Glyph {
@@ -176,12 +305,27 @@ impl PaintScene for VelloScenePainter<'_> {
     fn draw_box_shadow(
         &mut self,
         transform: Affine,
-        rect: Rect,
-        brush: Color,
-        radius: f64,
+        box_shape: &anyrender::NonUniformRoundedRect,
+        offset: kurbo::Vec2,
+        spread: f64,
         std_dev: f64,
+        color: Color,
+        kind: anyrender::BoxShadowKind,
     ) {
-        self.inner
-            .draw_blurred_rounded_rect(transform, rect, brush, radius, std_dev);
+        let geometry = anyrender::BoxShadowGeometry::new(box_shape, offset, spread, std_dev, kind);
+        if geometry.std_dev == 0.0 {
+            geometry.draw_unblurred(self, transform, color);
+            return;
+        }
+        // TODO: draw shadows with matching individual radii instead of averaging them
+        self.inner.draw_blurred_rounded_rect_in(
+            &geometry.area,
+            transform,
+            geometry.shadow.rect,
+            color,
+            geometry.shadow.average_radius(),
+            geometry.std_dev,
+            geometry.is_inset(),
+        );
     }
 }

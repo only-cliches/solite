@@ -9,7 +9,7 @@ use crate::instance::InstanceCore;
 pub(in crate::instance) struct PointerRegistry {
     instance: u64,
     contacts: HashMap<PointerId, PointerState>,
-    pub(super) modal: Option<usize>,
+    pub(super) modal: Option<NodeId>,
 }
 
 impl Default for PointerRegistry {
@@ -23,6 +23,17 @@ impl Default for PointerRegistry {
     }
 }
 
+impl PointerRegistry {
+    pub(super) fn is_user_scrolling(&self) -> bool {
+        self.contacts.values().any(|pointer| {
+            pointer.scrollbar_drag.is_some()
+                || pointer.motion.as_ref().is_some_and(|motion| {
+                    motion.panned() && matches!(motion.mode, GestureMode::Pan { .. })
+                })
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PointerState {
     last: Option<PointerEvent>,
@@ -31,10 +42,10 @@ pub(super) struct PointerState {
     pressed: Option<ElementHandle>,
     activation: Option<ElementHandle>,
     button: Option<MouseButton>,
-    selecting: Option<usize>,
+    selecting: Option<NodeId>,
     motion: Option<ActiveTouch>,
     pub(super) scrollbar_drag: Option<ScrollbarDrag>,
-    pub(super) range_drag_id: Option<usize>,
+    pub(super) range_drag_id: Option<NodeId>,
 }
 
 impl PointerState {
@@ -66,7 +77,7 @@ impl InstanceCore {
         result.into()
     }
 
-    pub(super) fn element_handle(&self, node: usize) -> ElementHandle {
+    pub(super) fn element_handle(&self, node: NodeId) -> ElementHandle {
         ElementHandle {
             instance: self.pointers.instance,
             node,
@@ -126,9 +137,9 @@ impl InstanceCore {
             let node = doc.get_node(index)?;
             if node.element_data().is_some_and(|e| {
                 matches!(
-                    e.name.local.as_ref(),
+                    &*e.name.local,
                     "button" | "input" | "select" | "textarea" | "option"
-                ) || (e.name.local.as_ref() == "a" && e.attr(LocalName::from("href")).is_some())
+                ) || (&*e.name.local == "a" && e.attr(LocalName::from("href")).is_some())
             }) || self
                 .js
                 .handlers
@@ -415,6 +426,7 @@ impl InstanceCore {
         let mut pan = false;
         if let Some(motion) = state.motion.as_mut() {
             if event.phase == Move || event.phase == Up {
+                let was_panning = motion.panned();
                 let (dx, dy) = motion.record_move(x, y, now);
                 if motion.panned() {
                     state.activation = None;
@@ -424,6 +436,15 @@ impl InstanceCore {
                         && let GestureMode::Pan { node_id } = motion.mode
                     {
                         pan = true;
+                        if !was_panning
+                            && self.keyboard_frame().visible
+                            && self
+                                .keyboard_policy(node_id, "data-solite-keyboard-dismiss")
+                                .as_deref()
+                                == Some("on-drag")
+                        {
+                            result = result.merge(self.set_focused_node(None, x, y).into());
+                        }
                         if event.phase == Up {
                             self.momentum =
                                 Momentum::from_velocity(node_id, motion.velocity(), now);

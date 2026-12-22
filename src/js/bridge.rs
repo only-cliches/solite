@@ -1,3 +1,6 @@
+use super::JsNodeId;
+use blitz_dom::NodeId;
+use blitz_dom::UserAgentStylesheet;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -14,7 +17,7 @@ use crate::input::{InputRegistry, InputState};
 use rquickjs::Value;
 
 /// (node_id, event_name) → persistent handler function.
-pub(crate) type HandlerMap = HashMap<(usize, String), Persistent<Function<'static>>>;
+pub(crate) type HandlerMap = HashMap<(NodeId, String), Persistent<Function<'static>>>;
 
 fn parse_bool_attr(value: &str) -> bool {
     let value = value.trim().to_ascii_lowercase();
@@ -39,8 +42,8 @@ pub(crate) struct DomBridge {
     pub base_url: Rc<RefCell<Url>>,
     /// CSS modules imported for side effects, keyed by their resolved module
     /// path so development tooling can replace them without remounting.
-    pub imported_stylesheets: Rc<RefCell<HashMap<String, String>>>,
-    pub node_generations: Rc<RefCell<HashMap<usize, u64>>>,
+    pub imported_stylesheets: Rc<RefCell<HashMap<String, UserAgentStylesheet>>>,
+    pub node_generations: Rc<RefCell<HashMap<NodeId, u64>>>,
 }
 
 fn html_qual(tag: &str) -> QualName {
@@ -52,13 +55,13 @@ fn attr_qual(name: &str) -> QualName {
 }
 
 /// Returns the nearest ancestor `<select>` element if `node_id` is an `<option>`.
-fn find_parent_select(doc: &BaseDocument, node_id: usize) -> Option<usize> {
+fn find_parent_select(doc: &BaseDocument, node_id: NodeId) -> Option<NodeId> {
     let mut id = node_id;
     while let Some(node) = doc.get_node(id) {
         if let Some(parent_id) = node.parent {
             if let Some(parent) = doc.get_node(parent_id) {
                 if let Some(elem) = parent.element_data() {
-                    if elem.name.local.as_ref() == "select" {
+                    if &*elem.name.local == "select" {
                         return Some(parent_id);
                     }
                 }
@@ -79,8 +82,8 @@ fn find_parent_select(doc: &BaseDocument, node_id: usize) -> Option<usize> {
 /// Returns the computed display text that should be updated in the synthetic display node.
 fn rebuild_select_state_from_dom(
     doc: &BaseDocument,
-    selects: &mut std::collections::HashMap<usize, crate::select::SelectState>,
-    select_id: usize,
+    selects: &mut std::collections::HashMap<NodeId, crate::select::SelectState>,
+    select_id: NodeId,
 ) -> Option<String> {
     let Some(select_node) = doc.get_node(select_id) else {
         return None;
@@ -93,12 +96,12 @@ fn rebuild_select_state_from_dom(
     for child_id in children {
         if let Some(child) = doc.get_node(child_id) {
             if let Some(elem) = child.element_data() {
-                if elem.name.local.as_ref() == "option" {
+                if &*elem.name.local == "option" {
                     // Extract option attributes
                     let value = elem
                         .attrs
                         .iter()
-                        .find(|a| a.name.local.as_ref() == "value")
+                        .find(|a| &*a.name.local == "value")
                         .map(|a| a.value.to_string())
                         .unwrap_or_else(|| {
                             // Fallback to the option's text-node child if no value attribute.
@@ -123,19 +126,19 @@ fn rebuild_select_state_from_dom(
                     let disabled = elem
                         .attrs
                         .iter()
-                        .find(|a| a.name.local.as_ref() == "disabled")
+                        .find(|a| &*a.name.local == "disabled")
                         .is_some();
 
                     let is_selected = elem
                         .attrs
                         .iter()
-                        .find(|a| a.name.local.as_ref() == "selected")
+                        .find(|a| &*a.name.local == "selected")
                         .is_some();
 
                     let hidden = elem
                         .attrs
                         .iter()
-                        .find(|a| a.name.local.as_ref() == "hidden")
+                        .find(|a| &*a.name.local == "hidden")
                         .is_some();
 
                     if is_selected && selected_index.is_none() {
@@ -179,8 +182,8 @@ fn rebuild_select_state_from_dom(
 }
 
 fn apply_select_value(
-    selects: &mut std::collections::HashMap<usize, crate::select::SelectState>,
-    select_id: usize,
+    selects: &mut std::collections::HashMap<NodeId, crate::select::SelectState>,
+    select_id: NodeId,
     value: &str,
 ) -> Option<String> {
     let state = selects.get_mut(&select_id)?;
@@ -191,7 +194,7 @@ fn apply_select_value(
 /// Write `display_text` into the synthetic text node that sits as the first
 /// child of `select_id`. Uses `set_node_text` so blitz marks the subtree dirty
 /// and the next layout/style pass picks up the new content.
-fn sync_select_display_text(doc: &mut BaseDocument, select_id: usize, display_text: &str) {
+fn sync_select_display_text(doc: &mut BaseDocument, select_id: NodeId, display_text: &str) {
     let Some(display_node_id) = doc
         .get_node(select_id)
         .and_then(|n| n.children.first().copied())
@@ -204,7 +207,7 @@ fn sync_select_display_text(doc: &mut BaseDocument, select_id: usize, display_te
 fn rebuild_select_and_sync_display(
     doc: &Rc<RefCell<BaseDocument>>,
     selects: &crate::select::SelectRegistry,
-    select_id: usize,
+    select_id: NodeId,
 ) {
     let display_text = {
         let doc_ref = doc.borrow();
@@ -219,7 +222,7 @@ fn rebuild_select_and_sync_display(
 fn rebuild_parent_select_and_sync_display(
     doc: &Rc<RefCell<BaseDocument>>,
     selects: &crate::select::SelectRegistry,
-    node_id: usize,
+    node_id: NodeId,
 ) {
     let parent_select_id = {
         let doc_ref = doc.borrow();
@@ -235,13 +238,13 @@ fn rebuild_parent_select_and_sync_display(
 /// Checks the node itself, then walks up the parent chain. This lets us treat
 /// `setText` on a text child of `<style>` and `insertNode` into `<style>`
 /// uniformly: both refresh the same stylesheet.
-fn enclosing_style_element(doc: &BaseDocument, node_id: usize) -> Option<usize> {
+fn enclosing_style_element(doc: &BaseDocument, node_id: NodeId) -> Option<NodeId> {
     let mut id = Some(node_id);
     while let Some(current) = id {
         let node = doc.get_node(current)?;
         if node
             .element_data()
-            .is_some_and(|elem| elem.name.local.as_ref() == "style")
+            .is_some_and(|elem| &*elem.name.local == "style")
         {
             return Some(current);
         }
@@ -258,8 +261,8 @@ impl DomBridge {
         selects: crate::select::SelectRegistry,
         img_watcher: ImgWatcherHandle,
         base_url: Rc<RefCell<Url>>,
-        imported_stylesheets: Rc<RefCell<HashMap<String, String>>>,
-        node_generations: Rc<RefCell<HashMap<usize, u64>>>,
+        imported_stylesheets: Rc<RefCell<HashMap<String, UserAgentStylesheet>>>,
+        node_generations: Rc<RefCell<HashMap<NodeId, u64>>>,
     ) -> Self {
         Self {
             doc,
@@ -297,12 +300,13 @@ impl DomBridge {
                 Function::new(
                     ctx.clone(),
                     move |path: String, css: String| -> JsResult<()> {
+                        let css = UserAgentStylesheet::parse(&css);
                         let old = imported_stylesheets.borrow_mut().insert(path, css.clone());
                         let mut doc = doc.borrow_mut();
                         if let Some(old) = old {
                             doc.remove_user_agent_stylesheet(&old);
                         }
-                        doc.add_user_agent_stylesheet(&css);
+                        doc.add_user_agent_stylesheet(css);
                         Ok(())
                     },
                 ),
@@ -326,7 +330,7 @@ impl DomBridge {
             let selects = Rc::clone(&self.selects);
             globals.set(
                 "__sol_createElement",
-                Function::new(ctx.clone(), move |tag: String| -> JsResult<usize> {
+                Function::new(ctx.clone(), move |tag: String| -> JsResult<JsNodeId> {
                     let mut d = doc.borrow_mut();
                     let id = d.mutate().create_element(html_qual(&tag), vec![]);
                     if tag.eq_ignore_ascii_case("input") || tag.eq_ignore_ascii_case("textarea") {
@@ -344,7 +348,7 @@ impl DomBridge {
                             .borrow_mut()
                             .insert(id, crate::select::SelectState::default());
                     }
-                    Ok(id)
+                    Ok(JsNodeId(id))
                 }),
             )?;
         }
@@ -354,8 +358,8 @@ impl DomBridge {
             let doc = Rc::clone(&self.doc);
             globals.set(
                 "__sol_createTextNode",
-                Function::new(ctx.clone(), move |text: String| -> JsResult<usize> {
-                    Ok(doc.borrow_mut().create_text_node(&text))
+                Function::new(ctx.clone(), move |text: String| -> JsResult<JsNodeId> {
+                    Ok(JsNodeId(doc.borrow_mut().create_text_node(&text)))
                 }),
             )?;
         }
@@ -381,7 +385,8 @@ impl DomBridge {
                 "__sol_setAttr",
                 Function::new(
                     ctx.clone(),
-                    move |node_id: usize, key: String, value: String| -> JsResult<()> {
+                    move |node_id: JsNodeId, key: String, value: String| -> JsResult<()> {
+                        let node_id = node_id.0;
                         {
                             let mut doc = doc.borrow_mut();
                             let name = attr_qual(&key);
@@ -412,7 +417,7 @@ impl DomBridge {
                                 .borrow()
                                 .get_node(node_id)
                                 .and_then(|n| n.element_data())
-                                .is_some_and(|e| e.name.local.as_ref() == "img");
+                                .is_some_and(|e| &*e.name.local == "img");
                             if is_img {
                                 if value.is_empty() {
                                     img_watcher.borrow_mut().clear(node_id);
@@ -584,13 +589,14 @@ impl DomBridge {
             let doc = Rc::clone(&self.doc);
             globals.set(
                 "__sol_isControl",
-                Function::new(ctx.clone(), move |id: usize| {
+                Function::new(ctx.clone(), move |id: JsNodeId| {
+                    let id = id.0;
                     doc.borrow()
                         .get_node(id)
                         .and_then(|n| n.element_data())
                         .is_some_and(|e| {
                             matches!(
-                                e.name.local.as_ref(),
+                                &*e.name.local,
                                 "button" | "input" | "textarea" | "select" | "a"
                             )
                         })
@@ -605,7 +611,8 @@ impl DomBridge {
                 "__sol_getAttr",
                 Function::new(
                     ctx.clone(),
-                    move |node_id: usize, key: String| -> JsResult<Option<String>> {
+                    move |node_id: JsNodeId, key: String| -> JsResult<Option<String>> {
+                        let node_id = node_id.0;
                         Ok(doc
                             .borrow()
                             .get_node(node_id)
@@ -613,7 +620,7 @@ impl DomBridge {
                             .and_then(|elem| {
                                 elem.attrs
                                     .iter()
-                                    .find(|a| a.name.local.as_ref() == key)
+                                    .find(|a| &*a.name.local == key)
                                     .map(|a| a.value.to_string())
                             }))
                     },
@@ -631,10 +638,11 @@ impl DomBridge {
                 "__sol_setHandler",
                 Function::new(
                     ctx.clone(),
-                    move |node_id: usize,
+                    move |node_id: JsNodeId,
                           event_name: String,
                           handler: Persistent<Function<'static>>|
                           -> JsResult<()> {
+                        let node_id = node_id.0;
                         handlers.borrow_mut().insert((node_id, event_name), handler);
                         Ok(())
                     },
@@ -799,7 +807,8 @@ impl DomBridge {
                 "__sol_removeHandler",
                 Function::new(
                     ctx.clone(),
-                    move |node_id: usize, event_name: String| -> JsResult<()> {
+                    move |node_id: JsNodeId, event_name: String| -> JsResult<()> {
+                        let node_id = node_id.0;
                         handlers.borrow_mut().remove(&(node_id, event_name));
                         Ok(())
                     },
@@ -821,7 +830,13 @@ impl DomBridge {
                 "__sol_insertNode",
                 Function::new(
                     ctx.clone(),
-                    move |parent: usize, node: usize, anchor: Option<usize>| -> JsResult<()> {
+                    move |parent: JsNodeId,
+                          node: JsNodeId,
+                          anchor: Option<JsNodeId>|
+                          -> JsResult<()> {
+                        let parent = parent.0;
+                        let node = node.0;
+                        let anchor = anchor.map(|id| id.0);
                         if anchor == Some(node) {
                             return Ok(());
                         }
@@ -857,7 +872,7 @@ impl DomBridge {
                             let parent_node = borrow.get_node(parent);
                             let tag = parent_node
                                 .and_then(|n| n.element_data())
-                                .map(|e| e.name.local.as_ref().to_owned());
+                                .map(|e| (&*e.name.local).to_owned());
                             match tag.as_deref() {
                                 Some("select") => Some(parent),
                                 Some("option") => find_parent_select(&borrow, parent),
@@ -896,7 +911,8 @@ impl DomBridge {
                 "__sol_removeNode",
                 Function::new(
                     ctx.clone(),
-                    move |_parent: usize, node: usize| -> JsResult<()> {
+                    move |_parent: JsNodeId, node: JsNodeId| -> JsResult<()> {
+                        let node = node.0;
                         let mut removed = Vec::new();
                         {
                             let borrow = doc.borrow();
@@ -907,7 +923,7 @@ impl DomBridge {
                                 if n.attr(LocalName::from("data-solite-virtual-item"))
                                     == Some("true")
                                 {
-                                    detached.borrow_mut().push(node);
+                                    detached.borrow_mut().push(JsNodeId(node));
                                     break;
                                 }
                                 ancestor = n.parent.and_then(|id| borrow.get_node(id));
@@ -957,7 +973,8 @@ impl DomBridge {
                 "__sol_setText",
                 Function::new(
                     ctx.clone(),
-                    move |node_id: usize, text: String| -> JsResult<()> {
+                    move |node_id: JsNodeId, text: String| -> JsResult<()> {
+                        let node_id = node_id.0;
                         let parent_select = {
                             let borrow = doc.borrow();
                             if let Some(parent_id) = borrow.get_node(node_id).and_then(|n| n.parent)
@@ -965,7 +982,7 @@ impl DomBridge {
                                 if let Some(parent) = borrow.get_node(parent_id) {
                                     if parent
                                         .element_data()
-                                        .is_some_and(|e| e.name.local.as_ref() == "option")
+                                        .is_some_and(|e| &*e.name.local == "option")
                                     {
                                         find_parent_select(&borrow, parent_id)
                                     } else {
@@ -1001,7 +1018,8 @@ impl DomBridge {
             let doc = Rc::clone(&self.doc);
             globals.set(
                 "__sol_isTextNode",
-                Function::new(ctx.clone(), move |node_id: usize| -> JsResult<bool> {
+                Function::new(ctx.clone(), move |node_id: JsNodeId| -> JsResult<bool> {
+                    let node_id = node_id.0;
                     Ok(doc
                         .borrow()
                         .get_node(node_id)
@@ -1017,11 +1035,13 @@ impl DomBridge {
                 "__sol_getFirstChild",
                 Function::new(
                     ctx.clone(),
-                    move |node_id: usize| -> JsResult<Option<usize>> {
+                    move |node_id: JsNodeId| -> JsResult<Option<JsNodeId>> {
+                        let node_id = node_id.0;
                         Ok(doc
                             .borrow()
                             .get_node(node_id)
-                            .and_then(|n| n.children.first().copied()))
+                            .and_then(|n| n.children.first().copied())
+                            .map(JsNodeId))
                     },
                 ),
             )?;
@@ -1032,12 +1052,13 @@ impl DomBridge {
                 "__sol_getNextSibling",
                 Function::new(
                     ctx.clone(),
-                    move |node_id: usize| -> JsResult<Option<usize>> {
+                    move |node_id: JsNodeId| -> JsResult<Option<JsNodeId>> {
+                        let node_id = node_id.0;
                         let borrow = doc.borrow();
                         Ok(borrow.get_node(node_id).and_then(|node| {
                             let parent = borrow.get_node(node.parent?)?;
                             let pos = parent.children.iter().position(|&c| c == node_id)?;
-                            parent.children.get(pos + 1).copied()
+                            parent.children.get(pos + 1).copied().map(JsNodeId)
                         }))
                     },
                 ),
@@ -1049,8 +1070,13 @@ impl DomBridge {
                 "__sol_getParentNode",
                 Function::new(
                     ctx.clone(),
-                    move |node_id: usize| -> JsResult<Option<usize>> {
-                        Ok(doc.borrow().get_node(node_id).and_then(|n| n.parent))
+                    move |node_id: JsNodeId| -> JsResult<Option<JsNodeId>> {
+                        let node_id = node_id.0;
+                        Ok(doc
+                            .borrow()
+                            .get_node(node_id)
+                            .and_then(|n| n.parent)
+                            .map(JsNodeId))
                     },
                 ),
             )?;
@@ -1144,8 +1170,8 @@ mod tests {
         let (doc, _, bridge, _rt, ctx) = setup();
         ctx.with(|ctx| {
             bridge.install(ctx.clone()).unwrap();
-            let elem_id: usize = ctx.eval("__sol_createElement('div')").unwrap();
-            let text_id: usize = ctx.eval("__sol_createTextNode('hello')").unwrap();
+            let JsNodeId(elem_id) = ctx.eval("__sol_createElement('div')").unwrap();
+            let JsNodeId(text_id) = ctx.eval("__sol_createTextNode('hello')").unwrap();
             assert_ne!(elem_id, text_id);
             let d = doc.borrow();
             assert!(d.get_node(elem_id).is_some());
@@ -1158,11 +1184,14 @@ mod tests {
         let (doc, _, bridge, _rt, ctx) = setup();
         ctx.with(|ctx| {
             bridge.install(ctx.clone()).unwrap();
-            let child_id: usize = ctx
-                .eval("const d = __sol_createElement('div'); __sol_insertNode(0, d, null); d")
+            ctx.globals()
+                .set("root", JsNodeId(doc.borrow().root_node().id))
+                .unwrap();
+            let JsNodeId(child_id) = ctx
+                .eval("const d = __sol_createElement('div'); __sol_insertNode(root, d, null); d")
                 .unwrap();
             let d = doc.borrow();
-            assert!(d.get_node(0).unwrap().children.contains(&child_id));
+            assert!(d.root_node().children.contains(&child_id));
         });
     }
 
@@ -1171,15 +1200,18 @@ mod tests {
         let (doc, _, bridge, _rt, ctx) = setup();
         ctx.with(|ctx| {
             bridge.install(ctx.clone()).unwrap();
-            let removed_id: usize = ctx
+            ctx.globals()
+                .set("root", JsNodeId(doc.borrow().root_node().id))
+                .unwrap();
+            let JsNodeId(removed_id) = ctx
                 .eval(
                     "const d = __sol_createElement('div'); \
-                     __sol_insertNode(0, d, null); \
-                     __sol_removeNode(0, d); \
+                     __sol_insertNode(root, d, null); \
+                     __sol_removeNode(root, d); \
                      d",
                 )
                 .unwrap();
-            let next_id: usize = ctx.eval("__sol_createElement('div')").unwrap();
+            let JsNodeId(next_id) = ctx.eval("__sol_createElement('div')").unwrap();
 
             assert_ne!(
                 removed_id, next_id,
@@ -1192,7 +1224,7 @@ mod tests {
                     .is_some_and(|node| node.parent.is_none()),
                 "removed node should be detached"
             );
-            assert!(d.get_node(0).unwrap().children.is_empty());
+            assert!(d.root_node().children.is_empty());
         });
     }
 
@@ -1201,7 +1233,7 @@ mod tests {
         let (doc, _, bridge, _rt, ctx) = setup();
         ctx.with(|ctx| {
             bridge.install(ctx.clone()).unwrap();
-            let text_id: usize = ctx
+            let JsNodeId(text_id) = ctx
                 .eval("const t = __sol_createTextNode('old'); __sol_setText(t, 'new'); t")
                 .unwrap();
             let d = doc.borrow();
@@ -1218,10 +1250,14 @@ mod tests {
         let (_, _, bridge, _rt, ctx) = setup();
         ctx.with(|ctx| {
             bridge.install(ctx.clone()).unwrap();
-            let text_id: usize = ctx.eval("__sol_createTextNode('hello')").unwrap();
-            let elem_id: usize = ctx.eval("__sol_createElement('div')").unwrap();
-            let text_is_text: bool = ctx.eval(format!("__sol_isTextNode({text_id})")).unwrap();
-            let elem_is_text: bool = ctx.eval(format!("__sol_isTextNode({elem_id})")).unwrap();
+            let JsNodeId(text_id) = ctx.eval("__sol_createTextNode('hello')").unwrap();
+            let JsNodeId(elem_id) = ctx.eval("__sol_createElement('div')").unwrap();
+            let text_is_text: bool = ctx
+                .eval(format!("__sol_isTextNode({})", text_id.as_u64()))
+                .unwrap();
+            let elem_is_text: bool = ctx
+                .eval(format!("__sol_isTextNode({})", elem_id.as_u64()))
+                .unwrap();
             assert!(text_is_text);
             assert!(!elem_is_text);
         });
@@ -1232,16 +1268,17 @@ mod tests {
         let (doc, _, bridge, _rt, ctx) = setup();
         ctx.with(|ctx| {
             bridge.install(ctx.clone()).unwrap();
-            let node_id: usize = ctx.eval("__sol_createElement('div')").unwrap();
+            let JsNodeId(node_id) = ctx.eval("__sol_createElement('div')").unwrap();
             let _: Value = ctx
                 .eval(format!(
-                    "__sol_setProperty({node_id}, 'style', 'color:red')"
+                    "__sol_setProperty({}, 'style', 'color:red')",
+                    node_id.as_u64()
                 ))
                 .unwrap();
             let d = doc.borrow();
             let elem = d.get_node(node_id).unwrap().element_data().unwrap();
             assert!(
-                elem.attrs.iter().any(|a| a.name.local.as_ref() == "style"),
+                elem.attrs.iter().any(|a| &*a.name.local == "style"),
                 "style attribute should be set"
             );
         });
@@ -1252,21 +1289,26 @@ mod tests {
         let (doc, _, bridge, _rt, ctx) = setup();
         ctx.with(|ctx| {
             bridge.install(ctx.clone()).unwrap();
-            let select_id: usize = ctx.eval("__sol_createElement('select')").unwrap();
-            let placeholder_id: usize = ctx.eval("__sol_createElement('option')").unwrap();
-            let first_id: usize = ctx.eval("__sol_createElement('option')").unwrap();
+            let JsNodeId(select_id) = ctx.eval("__sol_createElement('select')").unwrap();
+            let JsNodeId(placeholder_id) = ctx.eval("__sol_createElement('option')").unwrap();
+            let JsNodeId(first_id) = ctx.eval("__sol_createElement('option')").unwrap();
+            let (select_raw, placeholder_raw, first_raw) = (
+                select_id.as_u64(),
+                placeholder_id.as_u64(),
+                first_id.as_u64(),
+            );
 
             let _: Value = ctx
                 .eval(format!(
-                    "__sol_setProperty({placeholder_id}, 'value', '');\
-                     __sol_setProperty({placeholder_id}, 'disabled', '');\
-                     __sol_setProperty({placeholder_id}, 'selected', '');\
-                     __sol_setProperty({placeholder_id}, 'hidden', '');\
-                     __sol_insertNode({placeholder_id}, __sol_createTextNode('Choose..'), null);\
-                     __sol_insertNode({select_id}, {placeholder_id}, null);\
-                     __sol_setProperty({first_id}, 'value', 'option1');\
-                     __sol_insertNode({first_id}, __sol_createTextNode('First Option'), null);\
-                     __sol_insertNode({select_id}, {first_id}, null);"
+                    "__sol_setProperty({placeholder_raw}, 'value', '');\
+                     __sol_setProperty({placeholder_raw}, 'disabled', '');\
+                     __sol_setProperty({placeholder_raw}, 'selected', '');\
+                     __sol_setProperty({placeholder_raw}, 'hidden', '');\
+                     __sol_insertNode({placeholder_raw}, __sol_createTextNode('Choose..'), null);\
+                     __sol_insertNode({select_raw}, {placeholder_raw}, null);\
+                     __sol_setProperty({first_raw}, 'value', 'option1');\
+                     __sol_insertNode({first_raw}, __sol_createTextNode('First Option'), null);\
+                     __sol_insertNode({select_raw}, {first_raw}, null);"
                 ))
                 .unwrap();
 
@@ -1279,7 +1321,8 @@ mod tests {
 
             let _: Value = ctx
                 .eval(format!(
-                    "__sol_setProperty({select_id}, 'value', 'option1')"
+                    "__sol_setProperty({}, 'value', 'option1')",
+                    select_id.as_u64()
                 ))
                 .unwrap();
 
@@ -1312,9 +1355,12 @@ mod tests {
         let (_, handlers, bridge, _rt, ctx) = setup();
         ctx.with(|ctx| {
             bridge.install(ctx.clone()).unwrap();
-            let node_id: usize = ctx.eval("__sol_createElement('button')").unwrap();
+            let JsNodeId(node_id) = ctx.eval("__sol_createElement('button')").unwrap();
             let _: Value = ctx
-                .eval(format!("__sol_setProperty({node_id}, 'onClick', () => 42)"))
+                .eval(format!(
+                    "__sol_setProperty({}, 'onClick', () => 42)",
+                    node_id.as_u64()
+                ))
                 .unwrap();
             let map = handlers.borrow();
             assert!(
@@ -1330,10 +1376,11 @@ mod tests {
         let (_, handlers, bridge, _rt, ctx) = setup();
         ctx.with(|ctx| {
             bridge.install(ctx.clone()).unwrap();
-            let node_id: usize = ctx.eval("__sol_createElement('button')").unwrap();
+            let JsNodeId(node_id) = ctx.eval("__sol_createElement('button')").unwrap();
             let _: Value = ctx
                 .eval(format!(
-                    "__sol_setProperty({node_id}, 'on:mousedown', () => 0)"
+                    "__sol_setProperty({}, 'on:mousedown', () => 0)",
+                    node_id.as_u64()
                 ))
                 .unwrap();
             let map = handlers.borrow();
@@ -1345,12 +1392,11 @@ mod tests {
     #[test]
     fn handler_callable_via_persistent() {
         let (_, handlers, bridge, _rt, ctx) = setup();
-        let node_id: usize = ctx.with(|ctx| {
+        let node_id = ctx.with(|ctx| {
             bridge.install(ctx.clone()).unwrap();
-            let nid: usize = ctx.eval("__sol_createElement('button')").unwrap();
+            let JsNodeId(nid) = ctx.eval("__sol_createElement('button')").unwrap();
             let _: Value = ctx
-                .eval(format!(
-                    "globalThis.__count = 0; __sol_setProperty({nid}, 'onClick', () => {{ __count++ }})"
+                .eval(format!("globalThis.__count = 0; __sol_setProperty({}, 'onClick', () => {{ __count++ }})", nid.as_u64()
                 ))
                 .unwrap();
             nid
@@ -1379,9 +1425,12 @@ mod tests {
         let (_, handlers, bridge, _rt, ctx) = setup();
         ctx.with(|ctx| {
             bridge.install(ctx.clone()).unwrap();
-            let node_id: usize = ctx.eval("__sol_createElement('button')").unwrap();
+            let JsNodeId(node_id) = ctx.eval("__sol_createElement('button')").unwrap();
             let _: Value = ctx
-                .eval(format!("__sol_setProperty({node_id}, 'onClick', () => 1)"))
+                .eval(format!(
+                    "__sol_setProperty({}, 'onClick', () => 1)",
+                    node_id.as_u64()
+                ))
                 .unwrap();
             assert!(
                 handlers
@@ -1390,7 +1439,10 @@ mod tests {
             );
             // Passing null removes the handler (and drops the Persistent inside ctx.with).
             let _: Value = ctx
-                .eval(format!("__sol_setProperty({node_id}, 'onClick', null)"))
+                .eval(format!(
+                    "__sol_setProperty({}, 'onClick', null)",
+                    node_id.as_u64()
+                ))
                 .unwrap();
             assert!(
                 !handlers
@@ -1409,7 +1461,7 @@ impl super::JsContext {
             let Ok(take) = ctx.globals().get::<_, Function>("__sol_takeDetachedRows") else {
                 return;
             };
-            let Ok(roots) = take.call::<_, Vec<usize>>(()) else {
+            let Ok(roots) = take.call::<_, Vec<JsNodeId>>(()) else {
                 return;
             };
             if roots.is_empty() {
@@ -1418,7 +1470,7 @@ impl super::JsContext {
             let mut released = std::collections::HashSet::new();
             {
                 let mut doc = self.doc.borrow_mut();
-                for root in roots {
+                for JsNodeId(root) in roots {
                     if doc.get_node(root).is_none_or(|n| n.parent.is_some()) {
                         continue;
                     }
@@ -1444,11 +1496,15 @@ impl super::JsContext {
             self.selects
                 .borrow_mut()
                 .retain(|id, _| !released.contains(id));
+            let mut generations = self.node_generations.borrow_mut();
+            let mut images = self.img_watcher.borrow_mut();
             for &id in &released {
-                self.img_watcher.borrow_mut().clear(id);
+                generations.remove(&id);
+                images.clear(id);
             }
             if let Ok(forget) = ctx.globals().get::<_, Function>("__sol_forgetHandles") {
-                let _ = forget.call::<_, ()>((released.into_iter().collect::<Vec<_>>(),));
+                let _ =
+                    forget.call::<_, ()>((released.into_iter().map(JsNodeId).collect::<Vec<_>>(),));
             }
         });
     }

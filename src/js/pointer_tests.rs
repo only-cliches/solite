@@ -12,6 +12,7 @@ fn pointer_dispatch_propagates_and_reports_cancellation_consumption() {
     let js = JsContext::new(Rc::clone(&doc), base).expect("JS context");
     let state = StateHandle::new(json!({}));
     let (tx, _) = mpsc::unbounded_channel();
+    let root = doc.borrow().root_node().id;
     js.mount(
         r#"
       export default function App() {
@@ -29,14 +30,14 @@ fn pointer_dispatch_propagates_and_reports_cancellation_consumption() {
       return parent;
       }
     "#,
-        0,
+        root,
         &state,
         None,
         tx,
     )
     .expect("mount bridge");
 
-    let child: usize = js.context.with(|ctx| ctx.eval("__child.__solId")).unwrap();
+    let JsNodeId(child) = js.context.with(|ctx| ctx.eval("__child.__solId")).unwrap();
     let result = js.dispatch_pointer_event(
         child,
         "pointerdown",

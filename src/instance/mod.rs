@@ -1,7 +1,9 @@
+use blitz_dom::UserAgentStylesheet;
 mod constructor;
 mod controls;
 mod runtime;
 
+use blitz_dom::NodeId;
 use std::cell::RefCell;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
@@ -236,6 +238,9 @@ pub struct InstanceCore {
     height: u32,
     scale_factor: f64,
     viewport: ViewportEnvironment,
+    keyboard_frame: Option<crate::KeyboardFrame>,
+    text_input_session: u64,
+    text_input_activation: u64,
     device: Arc<wgpu::Device>,
     doc: Rc<RefCell<BaseDocument>>,
     js: JsContext,
@@ -246,12 +251,12 @@ pub struct InstanceCore {
     synced: crate::synced::SyncRegistry,
     #[allow(dead_code)]
     event_tx: tokio::sync::mpsc::UnboundedSender<Event>,
-    container_id: usize,
+    container_id: NodeId,
     document_scroll: bool,
     pointers: runtime::PointerRegistry,
-    hovered_node_id: Option<usize>,
-    active_node_id: Option<usize>,
-    focused_node_id: Option<usize>,
+    hovered_node_id: Option<NodeId>,
+    active_node_id: Option<NodeId>,
+    focused_node_id: Option<NodeId>,
     focus: runtime::FocusState,
     clipboard: Option<Arc<dyn crate::Clipboard>>,
     editor_gesture: runtime::EditorGesture,
@@ -261,7 +266,7 @@ pub struct InstanceCore {
     needs_paint: bool,
     animation_origin: web_time::Instant,
     wake: Arc<tokio::sync::Notify>,
-    stylesheets: HashMap<StylesheetId, String>,
+    stylesheets: HashMap<StylesheetId, UserAgentStylesheet>,
     next_stylesheet_id: u64,
     /// Scrollbar regions computed at the last `render()`. Reused by
     /// `dispatch_mouse` for hit-testing scrollbar thumbs / tracks before

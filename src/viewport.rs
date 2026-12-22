@@ -230,7 +230,7 @@ impl ViewportEnvironment {
         )
     }
 
-    pub(crate) fn css_variables(self) -> [(&'static str, String); 10] {
+    pub(crate) fn css_variables(self) -> [(&'static str, String); 11] {
         let env = self.normalized();
         [
             (
@@ -260,16 +260,20 @@ impl ViewportEnvironment {
                 format_px(env.keyboard_inset),
             ),
             (
+                "--solite-bottom-occlusion",
+                format_px(env.safe_area.bottom.max(env.keyboard_inset)),
+            ),
+            (
                 "--solite-text-scale-factor",
                 format_number(env.text_scale_factor as f64),
             ),
             (
                 "--solite-usable-height",
                 format_px(
-                    env.logical_height as f32
+                    (env.logical_height as f32
                         - env.safe_area.top
-                        - env.safe_area.bottom
-                        - env.keyboard_inset,
+                        - env.safe_area.bottom.max(env.keyboard_inset))
+                    .max(0.),
                 ),
             ),
         ]
@@ -562,7 +566,7 @@ mod tests {
         let vars = env.css_variables();
         assert!(vars.contains(&("--solite-viewport-width", "390px".to_string())));
         assert!(vars.contains(&("--solite-keyboard-inset-bottom", "301px".to_string())));
-        assert!(vars.contains(&("--solite-usable-height", "462px".to_string())));
+        assert!(vars.contains(&("--solite-usable-height", "496px".to_string())));
 
         let attrs = env.data_attributes();
         assert!(attrs.contains(&("data-solite-orientation", "portrait")));

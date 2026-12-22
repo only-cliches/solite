@@ -30,6 +30,63 @@ import { createRenderer } from "@solidjs/universal";
 import { createStore } from "solid-js";
 import { VirtualGrid, VirtualList } from "./collections";
 
+export interface KeyboardFrame {
+  readonly occlusion: Readonly<{ x: number; y: number; width: number; height: number }> | null;
+  readonly visible: boolean;
+  readonly docked: boolean;
+  readonly phase: "idle" | "opening" | "closing" | "interactive";
+  readonly transition: number;
+  readonly capabilities: Readonly<{ nativeAccessory: boolean; overlayAboveKeyboard: boolean; interactiveDismissal: boolean }>;
+}
+
+const [keyboardFrame, setKeyboardFrame] = createSignal<KeyboardFrame>({
+  occlusion: null, visible: false, docked: false, phase: "idle", transition: 0,
+  capabilities: { nativeAccessory: false, overlayAboveKeyboard: false, interactiveDismissal: false },
+});
+(globalThis as any).__sol_publish_keyboard = (json: string) => setKeyboardFrame(JSON.parse(json));
+export function useKeyboard(): () => KeyboardFrame { return keyboardFrame; }
+
+/** Apply to a keyboard-aware form, footer, or chat composer. */
+export function keyboardStyle(mode: "resize" | "padding" | "sticky", offset = 0): Record<string, string> {
+  const gap = Number.isFinite(offset) ? Math.max(0, offset) : 0;
+  if (mode === "resize") return { "max-height": `max(0px, calc(var(--solite-usable-height) - ${gap}px))` };
+  if (mode === "padding") return { "padding-bottom": `calc(var(--solite-bottom-occlusion) + ${gap}px)` };
+  return { transform: `translateY(calc(var(--solite-safe-area-inset-bottom) - var(--solite-bottom-occlusion) - ${gap}px))` };
+}
+
+export interface KeyboardChatOptions {
+  lift?: "always" | "whenAtEnd" | "never";
+  /** Use with a column-reverse scrollport whose latest message is at offset zero. */
+  inverted?: boolean;
+}
+
+/** Keep the end anchored across post-layout size changes. Forward user scroll
+ * and pointer events via the returned handlers and dispose on unmount. */
+export function bindKeyboardChat(scrollport: NodeHandle, options: KeyboardChatOptions = {}) {
+  const contacts = new Set<number>();
+  const end = () => options.inverted ? 0 : Math.max(0, scrollport.scrollHeight - scrollport.clientHeight);
+  const atEnd = () => Math.abs(end() - scrollport.scrollTop) <= 2;
+  let pinned = atEnd();
+  const reconcile = () => {
+    const lift = options.lift ?? "whenAtEnd";
+    if (contacts.size || lift === "never" || (lift === "whenAtEnd" && !pinned)) return;
+    const target = end();
+    if (Math.abs(target - scrollport.scrollTop) > 0.5) scrollport.scrollTo(scrollport.scrollLeft, target);
+  };
+  const unobserve = scrollport.observeLayout(reconcile);
+  const pointerEnd = (event: { pointerId: number }) => {
+    contacts.delete(event.pointerId);
+    if (!contacts.size) pinned = atEnd();
+  };
+  return {
+    onScroll: () => { pinned = atEnd(); },
+    onPointerDown: (event: { pointerId: number }) => { contacts.add(event.pointerId); },
+    onPointerUp: pointerEnd,
+    onPointerCancel: pointerEnd,
+    dispose: unobserve,
+  };
+}
+
 // Opaque wrapper for a Rust-side blitz-dom node ID.
 export interface NodeHandle {
   readonly __solId: number;

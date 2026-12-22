@@ -35,13 +35,13 @@ fn direction_overrides_wrapping_focus_visibility_and_scrolling() {
         .unwrap()
         .parent
         .unwrap();
-    assert!(ui.doc.borrow().get_node(panel).unwrap().scroll_offset.y > 0.);
+    assert!(ui.doc.borrow().get_node(panel).unwrap().scroll_offset().y > 0.);
     assert!(
         ui.doc
             .borrow()
             .get_node(last.node_id())
             .unwrap()
-            .element_state
+            .element_state()
             .contains(style_dom::ElementState::FOCUSRING)
     );
     ui.dispatch_navigation(Down).unwrap();
@@ -59,7 +59,7 @@ fn direction_overrides_wrapping_focus_visibility_and_scrolling() {
             .borrow()
             .get_node(first.node_id())
             .unwrap()
-            .element_state
+            .element_state()
             .contains(style_dom::ElementState::FOCUSRING)
     );
     ui.blur().unwrap();
@@ -71,7 +71,7 @@ fn direction_overrides_wrapping_focus_visibility_and_scrolling() {
             .borrow()
             .get_node(first.node_id())
             .unwrap()
-            .element_state
+            .element_state()
             .contains(style_dom::ElementState::FOCUSRING)
     );
     assert!(ui.focus(second).unwrap().consumed);

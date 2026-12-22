@@ -26,8 +26,8 @@ impl TextEditAction {
 
 pub(in crate::instance) struct EditorMenu {
     pub(super) owner: ElementHandle,
-    root: usize,
-    rows: [usize; ACTIONS.len()],
+    root: NodeId,
+    rows: [NodeId; ACTIONS.len()],
     enabled: [bool; ACTIONS.len()],
     bounds: SurfaceRect,
     active: Option<usize>,
@@ -88,7 +88,7 @@ impl InstanceCore {
 
     pub(super) fn apply_editor_shortcut(
         &self,
-        id: usize,
+        id: NodeId,
         event: &KeyboardEvent,
     ) -> Option<(bool, bool)> {
         if event.alt_key || !(event.ctrl_key || event.meta_key) {
@@ -104,7 +104,7 @@ impl InstanceCore {
         Some(self.apply_editor_action(id, action))
     }
 
-    fn apply_editor_action(&self, id: usize, action: TextEditAction) -> (bool, bool) {
+    fn apply_editor_action(&self, id: NodeId, action: TextEditAction) -> (bool, bool) {
         let mut inputs = self.js.inputs.borrow_mut();
         let Some(input) = inputs.get_mut(&id).filter(|input| action.enabled(input)) else {
             return (false, false);
@@ -120,8 +120,7 @@ impl InstanceCore {
                     return (false, false);
                 };
                 let copied = if let Some(clipboard) = &self.clipboard {
-                    clipboard.write_text(&text);
-                    true
+                    clipboard.try_write_text(&text)
                 } else {
                     shell.set_clipboard_text(text).is_ok()
                 };
@@ -130,10 +129,10 @@ impl InstanceCore {
                     && input.edit(false, |s| s.delete_selection())
             }
             TextEditAction::Paste => {
-                let text = match &self.clipboard {
-                    Some(clipboard) => clipboard.read_text(),
-                    None => shell.get_clipboard_text().ok(),
-                };
+                let text = self
+                    .clipboard
+                    .as_ref()
+                    .and_then(|clipboard| clipboard.read_text());
                 text.is_some_and(|text| input.replace_text(&text, false))
             }
             TextEditAction::SelectAll => unreachable!(),
@@ -301,7 +300,7 @@ impl InstanceCore {
         result
     }
 
-    fn run_editor_menu_action(&mut self, id: usize, action: TextEditAction) -> InputResult {
+    fn run_editor_menu_action(&mut self, id: NodeId, action: TextEditAction) -> InputResult {
         let (edited, emits_input) = self.apply_editor_action(id, action);
         if edited {
             self.refresh_input_text(id);

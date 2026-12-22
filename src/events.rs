@@ -1,4 +1,5 @@
 /// Button pressed during a mouse event.
+use blitz_dom::NodeId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseButton {
     Left,
@@ -233,12 +234,12 @@ impl From<TouchEvent> for PointerEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ElementHandle {
     pub(crate) instance: u64,
-    pub(crate) node: usize,
+    pub(crate) node: NodeId,
     pub(crate) generation: u64,
 }
 
 impl ElementHandle {
-    pub fn node_id(self) -> usize {
+    pub fn node_id(self) -> NodeId {
         self.node
     }
 }

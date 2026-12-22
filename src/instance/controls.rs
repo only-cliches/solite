@@ -1,13 +1,14 @@
 use crate::events::KeyboardEvent;
 use crate::js::TickResult;
+use blitz_dom::NodeId;
 use blitz_dom::{LocalName, QualName, ns};
 
 impl super::InstanceCore {
     pub(super) fn apply_radio_navigation_key(
         &mut self,
-        input_id: usize,
+        input_id: NodeId,
         event: &KeyboardEvent,
-    ) -> (bool, bool, Option<usize>) {
+    ) -> (bool, bool, Option<NodeId>) {
         let direction = match event.key.as_str() {
             "ArrowLeft" | "ArrowUp" => Some(-1),
             "ArrowRight" | "ArrowDown" => Some(1),
@@ -319,7 +320,7 @@ impl super::InstanceCore {
     /// Mirrors the Space/Enter path in `apply_input_key`: toggles the
     /// `InputState`, syncs blitz-dom's `CheckboxInput`, deselects radio group
     /// siblings, and dispatches an `"input"` event.
-    pub(super) fn handle_checked_input_click(&mut self, input_id: usize) -> TickResult {
+    pub(super) fn handle_checked_input_click(&mut self, input_id: NodeId) -> TickResult {
         let toggle_info = {
             let mut map = self.js.inputs.borrow_mut();
             let Some(state) = map.get_mut(&input_id) else {
@@ -359,7 +360,7 @@ impl super::InstanceCore {
         if is_radio {
             if let Some(ref group) = group_name {
                 // InputState side.
-                let sibling_ids: Vec<usize> = {
+                let sibling_ids: Vec<NodeId> = {
                     let map = self.js.inputs.borrow();
                     map.iter()
                         .filter(|(id, s)| {
@@ -409,7 +410,7 @@ impl super::InstanceCore {
     /// label and `change` event need to fire.
     pub(super) fn apply_select_key(
         &mut self,
-        select_id: usize,
+        select_id: NodeId,
         event: &KeyboardEvent,
     ) -> (bool, bool) {
         let outcome = {
@@ -438,7 +439,7 @@ impl super::InstanceCore {
     }
 
     /// Handle a mouse click on a select element: toggle open state.
-    pub(super) fn handle_select_click(&mut self, select_id: usize) -> TickResult {
+    pub(super) fn handle_select_click(&mut self, select_id: NodeId) -> TickResult {
         let was_open = match self.js.selects.borrow().get(&select_id) {
             Some(state) if !state.disabled() => state.is_open(),
             _ => return TickResult::default(),
@@ -455,7 +456,7 @@ impl super::InstanceCore {
     /// Open or close `select_id`'s dropdown. Keeps `SelectState.open` and the
     /// DOM popup overlay in sync — never call `state.set_open` directly from
     /// outside the select state itself.
-    pub(super) fn set_select_open(&mut self, select_id: usize, open: bool) {
+    pub(super) fn set_select_open(&mut self, select_id: NodeId, open: bool) {
         let was_open = {
             let mut map = self.js.selects.borrow_mut();
             let Some(state) = map.get_mut(&select_id) else {
@@ -492,7 +493,7 @@ impl super::InstanceCore {
     /// of the select. Stores the popup root and per-option node ids on the
     /// `SelectState` so mouse hit-tests can map a hovered node back to an
     /// option index.
-    fn mount_select_popup(&mut self, select_id: usize) {
+    fn mount_select_popup(&mut self, select_id: NodeId) {
         // Snapshot what the popup needs without holding the selects borrow
         // while we mutate the DOM. `hidden` options keep their slot in the
         // snapshot so indices line up with `SelectState::options`.
@@ -504,7 +505,7 @@ impl super::InstanceCore {
         )> = self.js.selects.borrow().get(&select_id).and_then(|s| {
             let doc = self.doc.borrow();
             let select_node = doc.get_node(select_id)?;
-            let layout = select_node.final_layout;
+            let layout = select_node.final_layout();
             let popup_left = -(layout.border.left + layout.padding.left);
             let popup_top =
                 layout.content_box_height() + layout.padding.bottom + layout.border.bottom;
@@ -542,7 +543,7 @@ impl super::InstanceCore {
             &popup_style,
         );
 
-        let mut option_ids: Vec<Option<usize>> = Vec::with_capacity(entries.len());
+        let mut option_ids: Vec<Option<NodeId>> = Vec::with_capacity(entries.len());
         for (i, (label, disabled, hidden)) in entries.iter().enumerate() {
             if *hidden {
                 option_ids.push(None);
@@ -587,7 +588,7 @@ impl super::InstanceCore {
 
     /// Remove the popup overlay rooted at the recorded popup id and clear the
     /// stored ids on the `SelectState`.
-    fn unmount_select_popup(&mut self, select_id: usize) {
+    fn unmount_select_popup(&mut self, select_id: NodeId) {
         let popup_id = {
             let mut map = self.js.selects.borrow_mut();
             let Some(state) = map.get_mut(&select_id) else {
@@ -607,7 +608,7 @@ impl super::InstanceCore {
     /// Rewrite the popup option class lists so the active/selected highlights
     /// match the current `SelectState`. Called after keyboard or mouse
     /// navigation while the popup is open.
-    pub(super) fn sync_select_popup_highlights(&mut self, select_id: usize) {
+    pub(super) fn sync_select_popup_highlights(&mut self, select_id: NodeId) {
         let snapshot = self.js.selects.borrow().get(&select_id).map(|s| {
             (
                 s.option_node_ids.clone(),
@@ -646,7 +647,7 @@ impl super::InstanceCore {
     /// Map a hovered node back to the popup option it belongs to, walking up
     /// the parent chain until we hit a popup option whose id was recorded by
     /// `mount_select_popup`. Returns `(select_id, option_index)`.
-    pub(super) fn popup_option_for_hit(&self, hit_id: usize) -> Option<(usize, usize)> {
+    pub(super) fn popup_option_for_hit(&self, hit_id: NodeId) -> Option<(NodeId, usize)> {
         let doc = self.doc.borrow();
         let selects = self.js.selects.borrow();
         let mut current = Some(hit_id);
@@ -667,7 +668,7 @@ impl super::InstanceCore {
 
     /// Returns the id of the select that owns `hit_id`, treating both the
     /// select element itself and the open popup overlay as belonging to it.
-    pub(super) fn select_owning_hit(&self, hit_id: usize) -> Option<usize> {
+    pub(super) fn select_owning_hit(&self, hit_id: NodeId) -> Option<NodeId> {
         let doc = self.doc.borrow();
         let selects = self.js.selects.borrow();
         let mut current = Some(hit_id);
@@ -691,14 +692,14 @@ impl super::InstanceCore {
     /// range input or the value didn't change.
     pub(super) fn update_range_from_x(
         &mut self,
-        input_id: usize,
+        input_id: NodeId,
         doc_x: f32,
     ) -> Option<TickResult> {
         // Compute the fraction from the element's absolute position.
         let (abs_x, content_h, pad_left, pad_right, size_w) = {
             let doc = self.doc.borrow();
             let node = doc.get_node(input_id)?;
-            let l = &node.final_layout;
+            let l = &node.final_layout();
             let abs = node.absolute_position(0.0, 0.0);
             let content_h =
                 l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom;
@@ -759,7 +760,7 @@ impl super::InstanceCore {
     /// `input` event. Mirrors `update_range_from_x` for spinner button clicks.
     pub(super) fn step_number_input(
         &mut self,
-        node_id: usize,
+        node_id: NodeId,
         direction: i8,
     ) -> Option<crate::js::TickResult> {
         let changed = {

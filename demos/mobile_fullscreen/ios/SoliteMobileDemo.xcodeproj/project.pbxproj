@@ -9,20 +9,32 @@
 /* Begin PBXBuildFile section */
 		2E647A0675ABA2B2842F028E /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 89C144D3FDC5DB1EE7371DF2 /* main.m */; };
 		79F6149E533C2B9E44DBEDC2 /* SoliteMobileDemoHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DF025B0A8C62EE74387EA6C /* SoliteMobileDemoHost.swift */; };
+		5D33C844AFAE21A33D65DF68 /* SoliteTextInputAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76E6F0680338D2243D9DDF3C /* SoliteTextInputAdapter.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		6DF025B0A8C62EE74387EA6C /* SoliteMobileDemoHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoliteMobileDemoHost.swift; sourceTree = "<group>"; };
 		70C8774E8596747337CEEAFF /* SoliteMobileDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SoliteMobileDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		89C144D3FDC5DB1EE7371DF2 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		76E6F0680338D2243D9DDF3C /* SoliteTextInputAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoliteTextInputAdapter.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
+		9C9FD3E35F289CFC903D6A05 /* ios */ = {
+			isa = PBXGroup;
+			children = (
+				76E6F0680338D2243D9DDF3C /* SoliteTextInputAdapter.swift */,
+			);
+			name = ios;
+			path = ../../../platform/ios;
+			sourceTree = "<group>";
+		};
 		DA8239F88CB0E36EE12970AE = {
 			isa = PBXGroup;
 			children = (
 				89C144D3FDC5DB1EE7371DF2 /* main.m */,
 				6DF025B0A8C62EE74387EA6C /* SoliteMobileDemoHost.swift */,
+				9C9FD3E35F289CFC903D6A05 /* ios */,
 				FD891E3F671607E5183149C5 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -110,6 +122,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				79F6149E533C2B9E44DBEDC2 /* SoliteMobileDemoHost.swift in Sources */,
+				5D33C844AFAE21A33D65DF68 /* SoliteTextInputAdapter.swift in Sources */,
 				2E647A0675ABA2B2842F028E /* main.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -182,7 +195,6 @@
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
-					"-force_load",
 					"$(PROJECT_DIR)/../target/aarch64-apple-ios-sim/release/libsolite_mobile_fullscreen_demo.a",
 					"-framework",
 					UIKit,
@@ -293,7 +305,6 @@
 				MTL_FAST_MATH = YES;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
-					"-force_load",
 					"$(PROJECT_DIR)/../target/aarch64-apple-ios-sim/release/libsolite_mobile_fullscreen_demo.a",
 					"-framework",
 					UIKit,

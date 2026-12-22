@@ -5,6 +5,7 @@ use crate::{
     Event, FontFormat, FullscreenViewport, Insets, KeyboardEvent, MouseButton, MouseEvent,
     ViewportColorScheme, ViewportEnvironment,
 };
+use blitz_dom::CopyStyleGetters;
 use blitz_dom::LocalName;
 use parley::{Affinity, Cursor, Selection};
 use std::sync::Arc;
@@ -547,11 +548,11 @@ fn dispatch_mouse_move_updates_hover_state_and_handlers() {
     assert_eq!(state.get("enter"), Some(json!(1)));
     assert_eq!(state.get("hover"), Some(json!(1)));
     assert_eq!(state.get("hoverEnter"), Some(json!(1)));
-    assert_eq!(state.get("hoverCurrent"), Some(json!(btn_id)));
+    assert_eq!(state.get("hoverCurrent"), Some(json!(btn_id.as_u64())));
     assert_eq!(state.get("hoverEnterRelated"), Some(json!(null)));
-    assert_eq!(state.get("overTarget"), Some(json!(btn_id)));
+    assert_eq!(state.get("overTarget"), Some(json!(btn_id.as_u64())));
     assert_eq!(state.get("overRelated"), Some(json!(null)));
-    assert_eq!(state.get("enterCurrent"), Some(json!(btn_id)));
+    assert_eq!(state.get("enterCurrent"), Some(json!(btn_id.as_u64())));
     assert_eq!(state.get("enterRelated"), Some(json!(null)));
 
     let _ = instance.render();
@@ -581,9 +582,9 @@ fn dispatch_mouse_move_updates_hover_state_and_handlers() {
     assert_eq!(state.get("out"), Some(json!(1)));
     assert_eq!(state.get("leave"), Some(json!(1)));
     assert_eq!(state.get("hoverLeave"), Some(json!(1)));
-    assert_eq!(state.get("outTarget"), Some(json!(btn_id)));
+    assert_eq!(state.get("outTarget"), Some(json!(btn_id.as_u64())));
     assert_eq!(state.get("outRelated"), Some(json!(null)));
-    assert_eq!(state.get("leaveCurrent"), Some(json!(btn_id)));
+    assert_eq!(state.get("leaveCurrent"), Some(json!(btn_id.as_u64())));
     assert_eq!(state.get("leaveRelated"), Some(json!(null)));
     assert_eq!(state.get("hoverLeaveRelated"), Some(json!(null)));
 }
@@ -620,7 +621,7 @@ fn dispatch_wheel_scrolls_and_dispatches_events() {
         .borrow()
         .get_node(outer_id)
         .expect("outer node exists")
-        .scroll_offset
+        .scroll_offset()
         .y;
 
     let result = instance.dispatch_wheel(10.0, 10.0, 0.0, 40.0).unwrap();
@@ -631,7 +632,7 @@ fn dispatch_wheel_scrolls_and_dispatches_events() {
         .borrow()
         .get_node(outer_id)
         .expect("outer node exists")
-        .scroll_offset
+        .scroll_offset()
         .y;
 
     assert_eq!(state.get("wheel"), Some(json!(1)));
@@ -938,7 +939,7 @@ fn first_child_color(instance: &mut Instance) -> Option<(u8, u8, u8)> {
     node_color(&doc, child_id)
 }
 
-fn node_color(doc: &BaseDocument, node_id: usize) -> Option<(u8, u8, u8)> {
+fn node_color(doc: &BaseDocument, node_id: NodeId) -> Option<(u8, u8, u8)> {
     let styles = doc.get_node(node_id)?.primary_styles()?;
     let srgb = styles
         .clone_color()
@@ -1628,7 +1629,7 @@ fn scrollbar_thumb_drag_moves_scroll_offset() {
         .borrow()
         .get_node(outer_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .y;
     assert!(scrolled > 0.0, "expected scroll to advance, got {scrolled}");
 
@@ -1714,7 +1715,7 @@ fn track_click_pages_scroll_offset() {
         .borrow()
         .get_node(region.node_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .y;
     assert!(
         after > 0.0,
@@ -1760,7 +1761,7 @@ fn document_scroll_scrolls_root_container() {
         .borrow()
         .get_node(instance.container_id())
         .expect("container exists")
-        .scroll_offset
+        .scroll_offset()
         .y;
 
     // Wheel down (negative winit delta → content scrolls down).
@@ -1772,7 +1773,7 @@ fn document_scroll_scrolls_root_container() {
         .borrow()
         .get_node(instance.container_id())
         .expect("container exists")
-        .scroll_offset
+        .scroll_offset()
         .y;
 
     assert!(
@@ -2093,7 +2094,7 @@ fn scrollbar_tracks_are_local_to_each_scene_surface() {
         .borrow()
         .get_node(left_region.node_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .y;
     let before_right_scroll = scene.surfaces()[1]
         .instance
@@ -2101,7 +2102,7 @@ fn scrollbar_tracks_are_local_to_each_scene_surface() {
         .borrow()
         .get_node(right_region.node_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .y;
 
     let _ = scene.dispatch_mouse(
@@ -2129,7 +2130,7 @@ fn scrollbar_tracks_are_local_to_each_scene_surface() {
         .borrow()
         .get_node(left_region.node_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .y;
     let after_right_scroll = scene.surfaces()[1]
         .instance
@@ -2137,7 +2138,7 @@ fn scrollbar_tracks_are_local_to_each_scene_surface() {
         .borrow()
         .get_node(right_region.node_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .y;
 
     assert_eq!(
@@ -2244,7 +2245,7 @@ fn horizontal_scrollbar_tracks_are_local_to_each_scene_surface() {
         .borrow()
         .get_node(left_region.node_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .x;
     let before_right_scroll = scene.surfaces()[1]
         .instance
@@ -2252,7 +2253,7 @@ fn horizontal_scrollbar_tracks_are_local_to_each_scene_surface() {
         .borrow()
         .get_node(right_region.node_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .x;
 
     let _ = scene.dispatch_mouse(
@@ -2280,7 +2281,7 @@ fn horizontal_scrollbar_tracks_are_local_to_each_scene_surface() {
         .borrow()
         .get_node(left_region.node_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .x;
     let after_right_scroll = scene.surfaces()[1]
         .instance
@@ -2288,7 +2289,7 @@ fn horizontal_scrollbar_tracks_are_local_to_each_scene_surface() {
         .borrow()
         .get_node(right_region.node_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .x;
 
     assert_eq!(
@@ -2375,7 +2376,7 @@ fn inline_overflow_emits_horizontal_scrollbar() {
               __sol_setProperty(wrap, "style",
                 "display:block; width:200px; height:20px; overflow:auto; white-space: nowrap;");
               const child = __sol_createElement("span");
-              __sol_setProperty(child, "style", "display:inline-block; width:400px; height:20px;");
+              __sol_setProperty(child, "style", "display:inline-block; vertical-align:top; width:400px; height:20px;");
               __sol_insertNode(wrap, child, null);
               return wrap;
             }
@@ -2567,7 +2568,7 @@ fn document_scroll_with_inner_scroll_still_scrolls() {
         .borrow()
         .get_node(container_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .y;
 
     // Wheel over the top of the panel (well above the inner .rows).
@@ -2578,7 +2579,7 @@ fn document_scroll_with_inner_scroll_still_scrolls() {
         .borrow()
         .get_node(container_id)
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .y;
     assert!(
         after > before,
@@ -2677,7 +2678,7 @@ fn type_key(key: &str) -> KeyboardEvent {
     }
 }
 
-fn input_child_text(instance: &Instance, input_id: usize) -> String {
+fn input_child_text(instance: &Instance, input_id: NodeId) -> String {
     let doc = instance.doc.borrow();
     let child = doc
         .get_node(input_id)
@@ -2727,7 +2728,7 @@ fn assert_input_selection_matches_layout(
     let input_id = instance
         .doc
         .borrow()
-        .get_node(1)
+        .get_node(instance.container_id())
         .and_then(|root| root.children.first().copied())
         .unwrap();
 
@@ -2753,13 +2754,13 @@ fn assert_input_selection_matches_layout(
             .element_data()
             .and_then(|element| element.text_input_data())
             .unwrap();
-        let layout = node.final_layout;
+        let layout = node.final_layout();
         let input_origin = node.absolute_position(0.0, 0.0);
         let content_x = input_origin.x + layout.border.left + layout.padding.left;
         let content_y = input_origin.y + layout.border.top + layout.padding.top;
         let content_w = layout.content_box_width().max(0.0);
         let content_h = layout.content_box_height().max(1.0);
-        let y_offset = node.text_input_v_centering_offset(1.0) as f32;
+        let y_offset = node.text_input_v_centering_offset() as f32;
         let display_text = instance
             .js
             .inputs
@@ -3083,7 +3084,7 @@ fn open_select_arrow_enter_and_escape_match_keyboard_behavior() {
     let select_id = instance
         .doc
         .borrow()
-        .get_node(1)
+        .get_node(instance.container_id())
         .and_then(|root| root.children.first().copied())
         .expect("select should exist");
 
@@ -3262,7 +3263,7 @@ fn input_space_and_caret_movement_refresh_rendered_caret() {
     let input_id = instance
         .doc
         .borrow()
-        .get_node(1)
+        .get_node(instance.container_id())
         .and_then(|root| root.children.first().copied())
         .unwrap();
 
@@ -3368,7 +3369,7 @@ fn input_range_responds_to_step_and_extremes() {
     let input_id = instance
         .doc
         .borrow()
-        .get_node(1)
+        .get_node(instance.container_id())
         .and_then(|root| root.children.first().copied())
         .unwrap();
 
@@ -3522,7 +3523,7 @@ fn input_checkbox_and_radio_types_toggle() {
     let ids = [
         state_node_id(ids[0].as_ref(), "radio1"),
         state_node_id(ids[1].as_ref(), "radio2"),
-    ] as [usize; 2];
+    ];
 
     let (radio1_x, radio1_y, radio2_x, radio2_y) = {
         let doc = instance.doc.borrow();
@@ -3574,7 +3575,7 @@ fn input_named_space_key_is_treated_as_space() {
     let input_id = instance
         .doc
         .borrow()
-        .get_node(1)
+        .get_node(instance.container_id())
         .and_then(|root| root.children.first().copied())
         .unwrap();
     let _ = instance.dispatch_key_down(type_key("Space"));
@@ -3599,7 +3600,7 @@ fn input_value_attribute_seeds_rust_state() {
     let id = instance
         .doc
         .borrow()
-        .get_node(1)
+        .get_node(instance.container_id())
         .and_then(|root| root.children.first().copied())
         .unwrap();
     assert_eq!(instance.input_value(id).as_deref(), Some("preset"));
@@ -3660,7 +3661,7 @@ fn blink_toggles_visible_text_on_tick() {
     let id = instance
         .doc
         .borrow()
-        .get_node(1)
+        .get_node(instance.container_id())
         .and_then(|root| root.children.first().copied())
         .unwrap();
     let _ = instance.dispatch_mouse(
@@ -4248,10 +4249,10 @@ fn focused_tag(instance: &Instance) -> Option<String> {
         .borrow()
         .get_node(id)
         .and_then(|n| n.element_data())
-        .map(|e| e.name.local.as_ref().to_owned())
+        .map(|e| (&*e.name.local).to_owned())
 }
 
-fn js_node_id(instance: &Instance, var: &str) -> usize {
+fn js_node_id(instance: &Instance, var: &str) -> NodeId {
     // The runtime.ts wraps every node-creating bridge call so app code
     // sees `{ __solId: n }` instead of a raw number. Unwrap here so test
     // helpers can write idiomatic `__sol_a = make(...)` and still get the
@@ -4259,11 +4260,11 @@ fn js_node_id(instance: &Instance, var: &str) -> usize {
     let code = format!(
         "(function() {{ var v = globalThis.__sol_{var}; if (v && typeof v === 'object' && typeof v.__solId === 'number') return v.__solId; if (typeof v === 'number') return v; throw new Error('not a node handle: ' + (typeof v) + ' value=' + v); }})()"
     );
-    let mut out: Option<usize> = None;
+    let mut out: Option<NodeId> = None;
     instance
         .js
-        .context_with(|ctx| match ctx.eval::<i32, _>(code.as_str()) {
-            Ok(v) => out = Some(v as usize),
+        .context_with(|ctx| match ctx.eval::<u64, _>(code.as_str()) {
+            Ok(v) => out = Some(NodeId::from_u64(v)),
             Err(err) => {
                 let exception = ctx.catch();
                 panic!("js_node_id eval failed for __sol_{var}: {err}; exception={exception:?}");
@@ -4272,16 +4273,16 @@ fn js_node_id(instance: &Instance, var: &str) -> usize {
     out.expect("js_node_id read")
 }
 
-fn state_node_id(value: Option<&serde_json::Value>, label: &str) -> usize {
+fn state_node_id(value: Option<&serde_json::Value>, label: &str) -> NodeId {
     let Some(value) = value else {
         panic!("{label} missing");
     };
     if let Some(id) = value.as_u64() {
-        return id as usize;
+        return NodeId::from_u64(id);
     }
     if let Some(map) = value.as_object() {
         if let Some(id) = map.get("__solId").and_then(Value::as_u64) {
-            return id as usize;
+            return NodeId::from_u64(id);
         }
     }
     panic!("invalid {label} node handle: {value:?}");
@@ -4289,7 +4290,7 @@ fn state_node_id(value: Option<&serde_json::Value>, label: &str) -> usize {
 
 #[derive(Debug, Clone)]
 struct DomSig {
-    id: usize,
+    id: NodeId,
     kind: &'static str,
     name: String,
     class: Option<String>,
@@ -4297,8 +4298,8 @@ struct DomSig {
     text: Option<String>,
 }
 
-fn collect_dom_signature(doc: &BaseDocument, root_id: usize) -> Vec<DomSig> {
-    fn walk(doc: &BaseDocument, node_id: usize, out: &mut Vec<DomSig>) {
+fn collect_dom_signature(doc: &BaseDocument, root_id: NodeId) -> Vec<DomSig> {
+    fn walk(doc: &BaseDocument, node_id: NodeId, out: &mut Vec<DomSig>) {
         let Some(node) = doc.get_node(node_id) else {
             return;
         };
@@ -4316,7 +4317,7 @@ fn collect_dom_signature(doc: &BaseDocument, root_id: usize) -> Vec<DomSig> {
             .map(|value| value.to_string());
         let name = node
             .element_data()
-            .map(|el| el.name.local.as_ref().to_string())
+            .map(|el| (&*el.name.local).to_string())
             .unwrap_or_default();
         let text = node.text_data().map(|text| text.content.clone());
         let child_count = node.children.len();
@@ -4359,14 +4360,14 @@ fn assert_structural_dom_signature_eq(expected: &[DomSig], actual: &[DomSig]) {
     }
 }
 
-fn text_for_node<'a>(sig: &'a [DomSig], node_id: usize) -> Option<&'a str> {
+fn text_for_node<'a>(sig: &'a [DomSig], node_id: NodeId) -> Option<&'a str> {
     sig.iter()
         .find(|entry| entry.id == node_id)?
         .text
         .as_deref()
 }
 
-fn ids_from_state(state: &StateHandle, path: &str) -> Vec<usize> {
+fn ids_from_state(state: &StateHandle, path: &str) -> Vec<NodeId> {
     let Some(value) = state.get(path) else {
         return Vec::new();
     };
@@ -4374,15 +4375,12 @@ fn ids_from_state(state: &StateHandle, path: &str) -> Vec<usize> {
         return Vec::new();
     };
     arr.iter()
-        .filter_map(|value| value.as_u64().map(|id| id as usize))
+        .filter_map(|value| value.as_u64().map(NodeId::from_u64))
         .collect()
 }
 
-fn id_from_state(state: &StateHandle, path: &str) -> usize {
-    state
-        .get(path)
-        .and_then(|v| v.as_u64())
-        .unwrap_or_else(|| panic!("{path} should be present as a node id")) as usize
+fn id_from_state(state: &StateHandle, path: &str) -> NodeId {
+    state_node_id(state.get(path).as_ref(), path)
 }
 
 /// Mutation canary component that updates text and list nodes from Rust-driven
@@ -4672,12 +4670,12 @@ fn state_mutation_matrix_keeps_unrelated_dom_nodes_stable() {
             "title": "rooted",
             "nested": { "value": "replaced" },
             "rows": ["a", "b", "c"],
-            "canaryRootId": root,
-            "canaryTitleTextId": title_text_id,
-            "canaryNestedTextId": nested_text_id,
-            "canaryStatusTextId": id_from_state(&state, "canaryStatusTextId"),
-            "canaryRowNodeIds": oob_row_node_ids,
-            "canaryRowTextIds": oob_row_text_ids,
+            "canaryRootId": root.as_u64(),
+            "canaryTitleTextId": title_text_id.as_u64(),
+            "canaryNestedTextId": nested_text_id.as_u64(),
+            "canaryStatusTextId": id_from_state(&state, "canaryStatusTextId").as_u64(),
+            "canaryRowNodeIds": oob_row_node_ids.iter().map(|id| id.as_u64()).collect::<Vec<_>>(),
+            "canaryRowTextIds": oob_row_text_ids.iter().map(|id| id.as_u64()).collect::<Vec<_>>(),
         }),
     );
     let root_replace = run_and_capture(&mut instance);
@@ -5213,7 +5211,7 @@ fn make_select_nav_instance() -> Instance {
     instance
 }
 
-fn select_value(instance: &Instance, sel_id: usize) -> Option<String> {
+fn select_value(instance: &Instance, sel_id: NodeId) -> Option<String> {
     instance
         .js
         .selects
@@ -5303,7 +5301,7 @@ mod todo_example {
     const TODO_JSX: &str = include_str!("../../examples/todo_app.jsx");
     const TODO_CSS: &str = include_str!("../../examples/todo_app.css");
 
-    fn find_descendants_by_class(doc: &BaseDocument, root: usize, class: &str) -> Vec<usize> {
+    fn find_descendants_by_class(doc: &BaseDocument, root: NodeId, class: &str) -> Vec<NodeId> {
         let mut out = Vec::new();
         let mut stack = vec![root];
         let class_ln = LocalName::from("class");
@@ -5323,20 +5321,20 @@ mod todo_example {
         out
     }
 
-    fn first_by_class(doc: &BaseDocument, root: usize, class: &str) -> usize {
+    fn first_by_class(doc: &BaseDocument, root: NodeId, class: &str) -> NodeId {
         *find_descendants_by_class(doc, root, class)
             .first()
             .unwrap_or_else(|| panic!("missing element with class '{class}'"))
     }
 
-    fn center_of(doc: &BaseDocument, node_id: usize) -> (f32, f32) {
+    fn center_of(doc: &BaseDocument, node_id: NodeId) -> (f32, f32) {
         let node = doc.get_node(node_id).expect("node");
         let pos = node.absolute_position(0.0, 0.0);
-        let size = node.final_layout.size;
+        let size = node.final_layout().size;
         (pos.x + size.width / 2.0, pos.y + size.height / 2.0)
     }
 
-    fn has_class(doc: &BaseDocument, node_id: usize, class: &str) -> bool {
+    fn has_class(doc: &BaseDocument, node_id: NodeId, class: &str) -> bool {
         let class_ln = LocalName::from("class");
         doc.get_node(node_id)
             .and_then(|n| n.attr(class_ln))
@@ -5344,7 +5342,7 @@ mod todo_example {
             .unwrap_or(false)
     }
 
-    fn text_of(doc: &BaseDocument, node_id: usize) -> String {
+    fn text_of(doc: &BaseDocument, node_id: NodeId) -> String {
         doc.get_node(node_id)
             .map(|n| n.text_content())
             .unwrap_or_default()
@@ -6084,7 +6082,7 @@ fn rust_synced_value_updates_reactive_ui() {
     let _ = instance.render();
     let root = instance.doc.borrow();
     let text = root
-        .get_node(1)
+        .get_node(instance.container_id())
         .and_then(|node| node.children.first().copied())
         .and_then(|id| root.get_node(id))
         .map(|node| node.text_content());
@@ -6096,7 +6094,7 @@ fn rust_synced_value_updates_reactive_ui() {
     let _ = instance.render();
     let root = instance.doc.borrow();
     let text = root
-        .get_node(1)
+        .get_node(instance.container_id())
         .and_then(|node| node.children.first().copied())
         .and_then(|id| root.get_node(id))
         .map(|node| node.text_content());
@@ -6178,7 +6176,7 @@ fn accessibility_form_labels_values_and_actions_follow_live_controls() {
         &[],
     );
     instance.render();
-    let id = |name| NodeId(js_node_id(&instance, name) as u64);
+    let id = |name| NodeId(js_node_id(&instance, name).as_u64());
     let (label, email, password, locked, disabled, range, choice) = (
         id("emailLabel"),
         id("email"),

@@ -18,12 +18,24 @@ pub use url::Url;
 /// This may be over the network via http(s), via the filesystem, or some other method.
 pub trait NetProvider: Send + Sync + 'static {
     fn fetch(&self, doc_id: usize, request: Request, handler: Box<dyn NetHandler>);
+
+    /// Whether this provider is a no-op (e.g. `DummyNetProvider`) that will never
+    /// deliver resources. When true, callers must NOT register resources as
+    /// "pending critical" — doing so blocks painting forever, since the
+    /// completion callback never fires. Used by integrations that feed a
+    /// pre-rendered DOM and perform no sub-fetches (e.g. aginxbrowser).
+    fn is_noop(&self) -> bool {
+        false
+    }
 }
 
 /// A type that parses raw bytes from a network request into a Data and then calls
 /// the NetCallack with the result.
 pub trait NetHandler: Send + Sync + 'static {
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes);
+
+    /// Called when fetching fails, including HTTP error statuses and cancellation.
+    fn error(self: Box<Self>, _url: String, _error: String) {}
 }
 
 /// A callback which gets called every time a network request completes
@@ -158,12 +170,53 @@ impl From<PathBuf> for EntryValue {
 pub struct DummyNetProvider;
 impl NetProvider for DummyNetProvider {
     fn fetch(&self, _doc_id: usize, _request: Request, _handler: Box<dyn NetHandler>) {}
+    fn is_noop(&self) -> bool {
+        true
+    }
+}
+
+/// A [`NetProvider`] implementation that only supports `data:` URIs.
+#[cfg(feature = "data-uri")]
+#[cfg_attr(docsrs, doc(cfg(feature = "data-uri")))]
+#[derive(Default)]
+pub struct DataUriNetProvider {
+    #[allow(unused)]
+    waker: Option<Arc<dyn NetWaker>>,
+}
+
+#[cfg(feature = "data-uri")]
+#[cfg_attr(docsrs, doc(cfg(feature = "data-uri")))]
+impl DataUriNetProvider {
+    pub fn new(waker: Option<Arc<dyn NetWaker>>) -> Self {
+        Self { waker }
+    }
+
+    pub fn shared(waker: Option<Arc<dyn NetWaker>>) -> Arc<dyn NetProvider> {
+        Arc::new(Self::new(waker))
+    }
+}
+
+#[cfg(feature = "data-uri")]
+#[cfg_attr(docsrs, doc(cfg(feature = "data-uri")))]
+impl NetProvider for DataUriNetProvider {
+    fn fetch(&self, _doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
+        if request.url.scheme() == "data" {
+            let Ok(data_url) = data_url::DataUrl::process(request.url.as_str()) else {
+                return;
+            };
+            let Ok(decoded) = data_url.decode_to_vec() else {
+                return;
+            };
+            let bytes = Bytes::from(decoded.0);
+            handler.bytes(request.url.to_string(), bytes);
+        }
+    }
 }
 
 /// The AbortController interface represents a controller object that
 /// allows you to abort one or more Web requests as and when desired.
 ///
-/// https://developer.mozilla.org/en-US/docs/Web/API/AbortController
+/// <https://developer.mozilla.org/en-US/docs/Web/API/AbortController>
 #[derive(Debug, Default)]
 pub struct AbortController {
     pub signal: AbortSignal,
@@ -174,7 +227,7 @@ impl AbortController {
     /// an asynchronous operation before it has completed.
     /// This is able to abort fetch requests.
     ///
-    /// https://developer.mozilla.org/en-US/docs/Web/API/AbortController/abort
+    /// <https://developer.mozilla.org/en-US/docs/Web/API/AbortController/abort>
     pub fn abort(self) {
         self.signal.0.store(true, Ordering::SeqCst);
     }
@@ -184,7 +237,7 @@ impl AbortController {
 /// communicate with an asynchronous operation (such as a fetch request) and
 /// abort it if required via an AbortController object.
 ///
-/// https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal
+/// <https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal>
 #[derive(Debug, Default, Clone)]
 pub struct AbortSignal(Arc<AtomicBool>);
 
@@ -193,7 +246,7 @@ impl AbortSignal {
     /// the asynchronous operations the signal is communicating with are
     /// aborted (true) or not (false).
     ///
-    /// https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/aborted
+    /// <https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/aborted>
     pub fn aborted(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }

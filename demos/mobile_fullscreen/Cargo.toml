@@ -29,6 +29,7 @@ winit = "0.30"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
 winit = { version = "0.30", features = ["android-native-activity"] }
 # rquickjs does not ship bindings for Android's Rust target triples.
 rquickjs = { version = "0.14", features = ["bindgen"] }

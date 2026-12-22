@@ -2,7 +2,7 @@
 name = "solite"
 version = "0.4.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.96"
 description = "Embeddable, GPU-accelerated UI for games and native apps: SolidJS reactivity + real HTML/CSS, rendered with Blitz on wgpu."
 repository = "https://github.com/only-cliches/solite"
 license = "MIT"
@@ -18,7 +18,7 @@ resolver = "2"
 
 [features]
 default = ["with_system_fonts"]
-with_system_fonts = ["blitz-dom/system_fonts"]
+with_system_fonts = ["blitz-dom/system-fonts"]
 jsx-compiler = ["dep:solite-build"]
 # Optional screenshot capture helper (`solite::capture`) with opt-in `image` support.
 # Reads back the rendered GPU texture into a PNG.
@@ -41,17 +41,17 @@ gamepad = ["dep:gilrs", "dep:web-sys", "dep:js-sys", "dep:wasm-bindgen"]
 
 [dependencies]
 cursor-icon = "1"
-blitz-dom = { version = "=0.3.0-alpha.6", path = "vendor/blitz/packages/blitz-dom", default-features = false, features = ["svg", "woff", "accessibility", "file_input", "custom-widget", "incremental"] }
-blitz-paint = { version = "=0.3.0-alpha.6", path = "vendor/blitz/packages/blitz-paint" }
-blitz-traits = { version = "=0.3.0-alpha.6", path = "vendor/blitz/packages/blitz-traits" }
-anyrender = "0.11"
+blitz-dom = { version = "=0.3.0-beta.8", path = "vendor/blitz/packages/blitz-dom", default-features = false, features = ["svg", "woff", "accessibility", "file-input", "custom-widget"] }
+blitz-paint = { version = "=0.3.0-beta.8", path = "vendor/blitz/packages/blitz-paint" }
+blitz-traits = { version = "=0.3.0-beta.8", path = "vendor/blitz/packages/blitz-traits" }
+anyrender = "0.16"
 vello = { version = "0.12.1", features = ["wgpu"] }
 kurbo = "0.13"
 peniko = "0.6"
-parley = { version = "0.10", default-features = false, features = ["std"] }
-stylo = "0.18"
+parley = { version = "0.14", default-features = false, features = ["std"] }
+stylo = "0.26"
 unicode-segmentation = "1.12"
-style_dom = { version = "0.18", package = "stylo_dom" }
+style_dom = { version = "0.26", package = "stylo_dom" }
 relative-path = "1"
 wgpu = "30.0.1"
 web-time = "1"
@@ -65,11 +65,9 @@ bytes = "1"
 solite-build = { version = "0.4.0", path = "solite-build", default-features = false, optional = true }
 winit = { version = "0.30", optional = true }
 image = { version = "0.25", optional = true }
-# Pinned to the accesskit version blitz-dom's accessibility feature already
-# resolves (0.24.1) so there is a single accesskit in the tree. accesskit_winit
-# 0.33 depends on this exact accesskit and on winit 0.30.
-accesskit = { version = "=0.24", optional = true }
-accesskit_winit = { version = "0.33", optional = true }
+# Match Blitz’s AccessKit version.
+accesskit = { version = "=0.25", optional = true }
+accesskit_winit = { version = "0.34", optional = true }
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_render", "bevy_core_pipeline", "bevy_ui_render", "bevy_window"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -90,8 +88,8 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 # indirect compute dispatch required by Vello. Keep this on the iOS target so
 # desktop and Android builds do not pick up Skia's native build.
 [target.'cfg(target_os = "ios")'.dependencies]
-anyrender_skia = "=0.9.0"
-skia-safe = { version = "0.97.2", default-features = false, features = ["metal", "textlayout"] }
+anyrender_skia = "=0.14.0"
+skia-safe = { version = "0.157.0", default-features = false, features = ["metal", "textlayout"] }
 
 [dev-dependencies]
 winit = "0.30"
@@ -101,7 +99,7 @@ oxc_allocator = "0.135.0"
 oxc_parser = "0.135.0"
 oxc_span = "0.135.0"
 image = "0.25"
-stylo = "0.18"
+stylo = "0.26"
 arboard = "3.4"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dev-dependencies]

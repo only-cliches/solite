@@ -15,6 +15,7 @@
 //!    reported via [`crate::net::FetchEvent`] — produce an [`ImgEvent::Error`].
 //!    Each transition is emitted at most once per `(node_id, src)` pair.
 
+use blitz_dom::NodeId;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -41,15 +42,15 @@ struct ImgEntry {
 /// Event emitted to the JS layer for an image lifecycle transition.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImgEvent {
-    Load { node_id: usize },
-    Error { node_id: usize },
+    Load { node_id: NodeId },
+    Error { node_id: NodeId },
 }
 
 #[derive(Default)]
 pub(crate) struct ImgWatcher {
     /// `node_id` → current entry. Cleared if the node is dropped (best-effort:
     /// stale ids are ignored by [`collect_pending`]).
-    entries: HashMap<usize, ImgEntry>,
+    entries: HashMap<NodeId, ImgEntry>,
     /// Resolved URLs the provider reported as failed but the watcher hasn't
     /// drained yet. Holding a set is fine — only one error event per URL.
     failed_urls: HashSet<String>,
@@ -65,7 +66,7 @@ impl ImgWatcher {
     /// Track `node_id` with a fresh `resolved_url`. Resets the dispatch state
     /// so the next successful load fires another `load` event (matching
     /// browser semantics for `src` mutation).
-    pub(crate) fn register(&mut self, node_id: usize, resolved_url: String) {
+    pub(crate) fn register(&mut self, node_id: NodeId, resolved_url: String) {
         // If the URL hasn't changed, keep the existing dispatch flags so we
         // don't double-fire on benign reassignments.
         if let Some(existing) = self.entries.get(&node_id) {
@@ -84,7 +85,7 @@ impl ImgWatcher {
     }
 
     /// Stop tracking a node — called when `src` is cleared.
-    pub(crate) fn clear(&mut self, node_id: usize) {
+    pub(crate) fn clear(&mut self, node_id: NodeId) {
         self.entries.remove(&node_id);
     }
 
@@ -149,7 +150,7 @@ mod tests {
     use crate::net::FetchEvent;
     use blitz_dom::{BaseDocument, DocumentConfig, LocalName, QualName, ns};
 
-    fn img_doc(initial_src: Option<&str>) -> (BaseDocument, usize) {
+    fn img_doc(initial_src: Option<&str>) -> (BaseDocument, NodeId) {
         let mut doc = BaseDocument::new(DocumentConfig::default());
         let attrs = match initial_src {
             Some(src) => vec![blitz_dom::Attribute {
@@ -168,7 +169,7 @@ mod tests {
     #[test]
     fn fresh_register_starts_unflagged() {
         let mut w = ImgWatcher::default();
-        w.register(7, "file:///a.png".into());
+        w.register(NodeId::from_u64(7), "file:///a.png".into());
         assert_eq!(w.tracked_count(), 1);
     }
 
@@ -221,9 +222,9 @@ mod tests {
     #[test]
     fn clear_removes_node_from_tracking() {
         let mut w = ImgWatcher::default();
-        w.register(1, "file:///a.png".into());
+        w.register(NodeId::from_u64(1), "file:///a.png".into());
         assert_eq!(w.tracked_count(), 1);
-        w.clear(1);
+        w.clear(NodeId::from_u64(1));
         assert_eq!(w.tracked_count(), 0);
     }
 
@@ -232,7 +233,7 @@ mod tests {
         let doc = BaseDocument::new(DocumentConfig::default());
         let mut w = ImgWatcher::default();
         // Register a node id that doesn't exist in `doc`.
-        w.register(999, "file:///a.png".into());
+        w.register(NodeId::from_u64(999), "file:///a.png".into());
         // collect_pending should drop the stale entry rather than panic.
         assert!(w.collect_pending(&doc).is_empty());
         assert_eq!(w.tracked_count(), 0);

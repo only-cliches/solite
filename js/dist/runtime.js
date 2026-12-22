@@ -6776,6 +6776,52 @@ function compareValues(a, b) {
 }
 
 // runtime.ts
+var [keyboardFrame, setKeyboardFrame] = createSignal2({
+  occlusion: null,
+  visible: false,
+  docked: false,
+  phase: "idle",
+  transition: 0,
+  capabilities: { nativeAccessory: false, overlayAboveKeyboard: false, interactiveDismissal: false }
+});
+globalThis.__sol_publish_keyboard = (json) => setKeyboardFrame(JSON.parse(json));
+function useKeyboard() {
+  return keyboardFrame;
+}
+function keyboardStyle(mode, offset = 0) {
+  const gap = Number.isFinite(offset) ? Math.max(0, offset) : 0;
+  if (mode === "resize") return { "max-height": `max(0px, calc(var(--solite-usable-height) - ${gap}px))` };
+  if (mode === "padding") return { "padding-bottom": `calc(var(--solite-bottom-occlusion) + ${gap}px)` };
+  return { transform: `translateY(calc(var(--solite-safe-area-inset-bottom) - var(--solite-bottom-occlusion) - ${gap}px))` };
+}
+function bindKeyboardChat(scrollport, options = {}) {
+  const contacts = /* @__PURE__ */ new Set();
+  const end = () => options.inverted ? 0 : Math.max(0, scrollport.scrollHeight - scrollport.clientHeight);
+  const atEnd = () => Math.abs(end() - scrollport.scrollTop) <= 2;
+  let pinned = atEnd();
+  const reconcile2 = () => {
+    const lift = options.lift ?? "whenAtEnd";
+    if (contacts.size || lift === "never" || lift === "whenAtEnd" && !pinned) return;
+    const target = end();
+    if (Math.abs(target - scrollport.scrollTop) > 0.5) scrollport.scrollTo(scrollport.scrollLeft, target);
+  };
+  const unobserve = scrollport.observeLayout(reconcile2);
+  const pointerEnd = (event) => {
+    contacts.delete(event.pointerId);
+    if (!contacts.size) pinned = atEnd();
+  };
+  return {
+    onScroll: () => {
+      pinned = atEnd();
+    },
+    onPointerDown: (event) => {
+      contacts.add(event.pointerId);
+    },
+    onPointerUp: pointerEnd,
+    onPointerCancel: pointerEnd,
+    dispose: unobserve
+  };
+}
 var WeakHandle = globalThis.WeakRef;
 var handleCache = /* @__PURE__ */ new Map();
 var handleFinalizer = typeof globalThis.FinalizationRegistry === "function" ? new globalThis.FinalizationRegistry((id) => {
@@ -7396,6 +7442,7 @@ export {
   TreeView,
   VirtualGrid,
   VirtualList,
+  bindKeyboardChat,
   createComponent2 as createComponent,
   createEffect2 as createEffect,
   createElement,
@@ -7407,6 +7454,7 @@ export {
   flush,
   insert,
   insertNode,
+  keyboardStyle,
   memo2 as memo,
   mergeProps,
   onCleanup,
@@ -7414,5 +7462,6 @@ export {
   spread,
   synced,
   untrack,
-  use
+  use,
+  useKeyboard
 };

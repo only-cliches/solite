@@ -11,6 +11,12 @@ pub enum TextInputEvent {
     },
     /// Replace the current selection (or marked text) and finish composition.
     Commit(String),
+    /// Replace an explicit range of committed UTF-8 bytes, e.g. autocorrection.
+    ReplaceRange {
+        start: usize,
+        end: usize,
+        text: String,
+    },
     SetSelection {
         anchor: usize,
         focus: usize,
@@ -24,7 +30,8 @@ pub enum TextInputEvent {
     Submit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TextInputPurpose {
     Text,
     Multiline,
@@ -40,6 +47,13 @@ pub enum TextInputPurpose {
 pub struct TextInputState {
     /// Instance-local logical pixels.
     pub caret: SurfaceRect,
+    /// Changes on every logical focus handoff.
+    pub session: u64,
+    /// Increments when a user taps the already focused editor.
+    pub activation: u64,
+    pub multiline: bool,
+    pub input_mode: Option<String>,
+    pub enter_key_hint: Option<String>,
     pub purpose: TextInputPurpose,
     /// Empty for password fields. Selection offsets are also redacted.
     pub surrounding_text: String,
@@ -54,6 +68,12 @@ pub struct TextInputState {
 pub trait Clipboard: Send + Sync {
     fn read_text(&self) -> Option<String>;
     fn write_text(&self, text: &str);
+
+    /// Report whether clipboard ownership was acquired before cutting text.
+    fn try_write_text(&self, text: &str) -> bool {
+        self.write_text(text);
+        true
+    }
 }
 
 /// Commands shared by keyboard shortcuts and text-field context menus.

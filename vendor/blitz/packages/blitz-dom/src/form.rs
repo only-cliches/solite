@@ -1,3 +1,4 @@
+use blitz_traits::node_id::NodeId;
 use markup5ever::{LocalName, local_name};
 
 use crate::{
@@ -5,11 +6,17 @@ use crate::{
     traversal::{AncestorTraverser, TreeTraverser},
 };
 use blitz_traits::{
+    events::{BlitzResetEvent, BlitzSubmitEvent, DomEventData},
     navigation::NavigationOptions,
     net::{Body, Entry, EntryValue, FormData, Method},
+    time::Timestamp,
 };
 use core::str::FromStr;
 use std::fmt::Display;
+use style_dom::ElementState;
+
+#[cfg(feature = "file-input")]
+pub(crate) const EMPTY_FILE_INPUT_LABEL: &str = "No File Selected";
 
 /// https://url.spec.whatwg.org/#default-encode-set
 const DEFAULT_ENCODE_SET: percent_encoding::AsciiSet = percent_encoding::CONTROLS
@@ -33,7 +40,7 @@ impl BaseDocument {
     /// * `node_id` - The ID of the node whose form owner needs to be reset
     ///
     /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#reset-the-form-owner>
-    pub fn reset_form_owner(&mut self, node_id: usize) {
+    pub fn reset_form_owner(&mut self, node_id: NodeId) {
         let node = &self.nodes[node_id];
         let Some(element) = node.element_data() else {
             return;
@@ -42,8 +49,7 @@ impl BaseDocument {
         // First try explicit form attribute
         let final_owner_id = element
             .attr(local_name!("form"))
-            .and_then(|owner| self.nodes_to_id.get(owner))
-            .copied()
+            .and_then(|owner| self.get_element_by_id(owner))
             .filter(|owner_id| {
                 self.get_node(*owner_id)
                     .is_some_and(|node| node.data.is_element_with_tag_name(&local_name!("form")))
@@ -61,6 +67,121 @@ impl BaseDocument {
         }
     }
 
+    pub(crate) fn queue_submit_form(
+        &mut self,
+        form_id: NodeId,
+        submitter_id: Option<NodeId>,
+        timestamp: Timestamp,
+    ) {
+        self.queue_ua_event(
+            form_id,
+            DomEventData::Submit(BlitzSubmitEvent {
+                submitter: submitter_id,
+            }),
+            timestamp,
+        );
+    }
+
+    pub(crate) fn queue_reset_form(&mut self, form_id: NodeId, timestamp: Timestamp) {
+        self.queue_ua_event(form_id, DomEventData::Reset(BlitzResetEvent), timestamp);
+    }
+
+    /// Restore the default values of the controls owned by this form.
+    pub fn reset_form(&mut self, form_id: NodeId) {
+        if !self
+            .get_node(form_id)
+            .is_some_and(|node| node.data.is_element_with_tag_name(&local_name!("form")))
+        {
+            return;
+        }
+
+        let controls: Vec<_> = self
+            .controls_to_form
+            .iter()
+            .filter_map(|(&id, &owner)| (owner == form_id).then_some(id))
+            .collect();
+        let mut changed = false;
+        for id in controls {
+            let Some(node) = self.get_node(id).filter(|node| node.flags.is_in_document()) else {
+                continue;
+            };
+            let Some(element) = node.element_data() else {
+                continue;
+            };
+            if let Some(input) = element.text_input_data() {
+                let value = if element.name.local == local_name!("textarea") {
+                    node.text_content()
+                } else {
+                    element.attr(local_name!("value")).unwrap_or("").to_string()
+                };
+                if input.editor.raw_text() != value {
+                    let input = self.nodes[id]
+                        .element_data_mut()
+                        .unwrap()
+                        .text_input_data_mut()
+                        .unwrap();
+                    let previous = input.selection_endpoints();
+                    input.set_text(
+                        &mut self.font_ctx.lock().unwrap(),
+                        &mut self.layout_ctx,
+                        &value,
+                    );
+                    if input.selection_endpoints() != previous {
+                        self.queue_selectionchange(id, self.frame_time());
+                    }
+                    if self.focus_node_id == Some(id) {
+                        self.focused_input_committed_value = Some(value);
+                    }
+                    self.clamp_text_input_scroll(id);
+                    changed = true;
+                }
+            } else if let Some(checked) = element.checkbox_input_checked() {
+                let default_checked = element.has_attr(local_name!("checked"));
+                if checked != default_checked {
+                    self.snapshot_node_and(id, ElementState::CHECKED, |node| {
+                        node.element_data_mut()
+                            .unwrap()
+                            .set_checkbox_input_checked(default_checked);
+                        node.mark_ancestors_dirty();
+                    });
+                    changed = true;
+                }
+            }
+
+            #[cfg(feature = "file-input")]
+            if self.nodes[id]
+                .element_data()
+                .is_some_and(|element| element.file_data().is_some())
+            {
+                let label_text = self.nodes[id]
+                    .children
+                    .get(1)
+                    .and_then(|&label_id| self.nodes[label_id].children.first())
+                    .copied();
+                self.nodes[id].element_data_mut().unwrap().special_data =
+                    crate::node::SpecialElementData::None;
+                let mut mutator = self.mutate();
+                mutator.clear_attribute(id, crate::qual_name!("value", html));
+                if let Some(text_id) = label_text {
+                    mutator.set_node_text(text_id, EMPTY_FILE_INPUT_LABEL);
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.shell_provider.request_redraw();
+        }
+    }
+
+    /// Construct the form data entry list for `form_id`.
+    pub fn construct_form_entry_list(
+        &self,
+        form_id: NodeId,
+        submitter_id: Option<NodeId>,
+    ) -> FormData {
+        construct_entry_list(self, form_id, submitter_id.unwrap_or(form_id))
+    }
+
     /// Submits a form with the given form node ID and submitter node ID
     ///
     /// # Arguments
@@ -68,8 +189,10 @@ impl BaseDocument {
     /// * `submitter_id` - The ID of the node that triggered the submission
     ///
     /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm>
-    pub fn submit_form(&self, node_id: usize, submitter_id: usize) {
-        let node = &self.nodes[node_id];
+    pub fn submit_form(&self, node_id: NodeId, submitter_id: NodeId) {
+        let Some(node) = self.get_node(node_id) else {
+            return;
+        };
         let Some(element) = node.element_data() else {
             return;
         };
@@ -95,7 +218,9 @@ impl BaseDocument {
         )
         .unwrap_or_default();
 
-        let mut parsed_action = self.resolve_url(action);
+        let Some(mut parsed_action) = self.resolve_url(action) else {
+            return;
+        };
 
         let scheme = parsed_action.scheme();
 
@@ -112,17 +237,18 @@ impl BaseDocument {
         let mut post_resource = Body::Empty;
 
         match (scheme, method) {
-            ("http" | "https" | "data", FormMethod::Get) => {
+            ("http" | "https" | "data" | "mailto", FormMethod::Get) => {
                 let pairs = convert_to_list_of_name_value_pairs(entry);
                 let mut query = String::new();
                 url::form_urlencoded::Serializer::new(&mut query).extend_pairs(pairs);
+                // HTML's "mail with headers" uses %20 for spaces. Literal plus
+                // signs have already been escaped as %2B by the serializer.
+                if scheme == "mailto" {
+                    query = query.replace('+', "%20");
+                }
                 parsed_action.set_query(Some(&query));
             }
             ("http" | "https", FormMethod::Post) => post_resource = Body::Form(entry),
-            ("mailto", FormMethod::Get) => {
-                let pairs = convert_to_list_of_name_value_pairs(entry);
-                parsed_action.query_pairs_mut().extend_pairs(pairs);
-            }
             ("mailto", FormMethod::Post) => {
                 let pairs = convert_to_list_of_name_value_pairs(entry);
                 let body = match enctype {
@@ -163,8 +289,8 @@ impl BaseDocument {
 
         let navigation_options =
             NavigationOptions::new(parsed_action, Some(enctype.to_string()), self.id())
-                .set_document_resource(post_resource)
-                .set_method(method);
+                .with_document_resource(post_resource)
+                .with_method(method);
 
         self.navigation_provider.navigate_to(navigation_options)
     }
@@ -181,7 +307,7 @@ impl BaseDocument {
 /// Returns an EntryList containing all valid form control entries
 ///
 /// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constructing-the-form-data-set
-fn construct_entry_list(doc: &BaseDocument, form_id: usize, submitter_id: usize) -> FormData {
+fn construct_entry_list(doc: &BaseDocument, form_id: NodeId, submitter_id: NodeId) -> FormData {
     let mut entry_list = FormData::new();
 
     let mut create_entry = |name: &str, value: EntryValue| {
@@ -191,7 +317,7 @@ fn construct_entry_list(doc: &BaseDocument, form_id: usize, submitter_id: usize)
         });
     };
 
-    fn datalist_ancestor(doc: &BaseDocument, node_id: usize) -> bool {
+    fn datalist_ancestor(doc: &BaseDocument, node_id: NodeId) -> bool {
         AncestorTraverser::new(doc, node_id).any(|node_id| {
             doc.nodes[node_id]
                 .data
@@ -229,11 +355,13 @@ fn construct_entry_list(doc: &BaseDocument, form_id: usize, submitter_id: usize)
         //  then continue.
         if datalist_ancestor(doc, node.id)
             || element.attr(local_name!("disabled")).is_some()
+            || element.is_reset_button()
             || (element.name.local == local_name!("button") && node.id != submitter_id)
             || element.name.local == local_name!("input")
                 && ((matches!(element_type, Some("checkbox" | "radio"))
                     && !element.checkbox_input_checked().unwrap_or(false))
-                    || matches!(element_type, Some("submit" | "button")))
+                    || element_type == Some("button")
+                    || (element.is_submit_button() && node.id != submitter_id))
         {
             continue;
         }
@@ -284,7 +412,7 @@ fn construct_entry_list(doc: &BaseDocument, form_id: usize, submitter_id: usize)
             continue;
         }
         // Otherwise, if the field element is an input element whose type attribute is in the File Upload state, then:
-        #[cfg(feature = "file_input")]
+        #[cfg(feature = "file-input")]
         if element.name.local == local_name!("input") && matches!(element_type, Some("file")) {
             // If there are no selected files, then create an entry with name and a new File object with an empty name, application/octet-stream as type, and an empty body, and append it to entry list.
             let Some(files) = element.file_data() else {
@@ -314,7 +442,7 @@ fn construct_entry_list(doc: &BaseDocument, form_id: usize, submitter_id: usize)
         }
         // Otherwise, create an entry with name and the value of the field element, and append it to entry list.
         else if let Some(text) = element.text_input_data() {
-            create_entry(name, text.editor.text().to_string().as_str().into());
+            create_entry(name, text.editor.text().as_ref().into());
         } else if let Some(value) = element.attr(local_name!("value")) {
             create_entry(name, value.into());
         }
@@ -326,7 +454,7 @@ fn get_form_attr<'a>(
     doc: &'a BaseDocument,
     form: &'a ElementData,
     form_local: impl PartialEq<LocalName>,
-    submitter_id: usize,
+    submitter_id: NodeId,
     submitter_local: impl PartialEq<LocalName>,
 ) -> Option<&'a str> {
     get_submitter_attr(doc, submitter_id, submitter_local).or_else(|| form.attr(form_local))
@@ -334,20 +462,13 @@ fn get_form_attr<'a>(
 
 fn get_submitter_attr(
     doc: &BaseDocument,
-    submitter_id: usize,
+    submitter_id: NodeId,
     local_name: impl PartialEq<LocalName>,
 ) -> Option<&str> {
     doc.get_node(submitter_id)
         .and_then(|node| node.element_data())
-        .and_then(|element_data| {
-            if element_data.name.local == local_name!("button")
-                && element_data.attr(local_name!("type")) == Some("submit")
-            {
-                element_data.attr(local_name)
-            } else {
-                None
-            }
-        })
+        .filter(|element_data| element_data.is_submit_button())
+        .and_then(|element_data| element_data.attr(local_name))
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

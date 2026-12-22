@@ -10,7 +10,7 @@ pub struct ClipboardError;
 /// to access that functionality without depending on a specific shell environment.
 pub trait ShellProvider: Send + Sync + 'static {
     fn request_redraw(&self) {}
-    fn set_cursor(&self, icon: CursorIcon) {
+    fn set_cursor(&self, icon: Option<CursorIcon>) {
         let _ = icon;
     }
     fn set_window_title(&self, title: String) {
@@ -25,7 +25,9 @@ pub trait ShellProvider: Send + Sync + 'static {
         let _ = width;
         let _ = height;
     }
-    fn get_clipboard_text(&self) -> Result<String, ClipboardError> {
+    /// Request clipboard text, delivered asynchronously to the document as a `UiEvent`.
+    /// The text is applied to whichever text input is focused when it arrives.
+    fn request_clipboard_text(&self) -> Result<(), ClipboardError> {
         Err(ClipboardError)
     }
     fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
@@ -60,6 +62,11 @@ pub trait ShellProvider: Send + Sync + 'static {
     /// Begin an interactive user-driven move of the window (call from a
     /// mousedown handler on a drag region)
     fn drag_window(&self) {}
+
+    /// Open developer tools inspecting the document with the given id
+    fn open_devtools(&self, doc_id: usize) {
+        let _ = doc_id;
+    }
 }
 
 pub struct DummyShellProvider;
@@ -114,6 +121,16 @@ impl Viewport {
     /// Same as [`scale`](Self::scale) but `f64` instead of `f32`
     pub fn scale_f64(&self) -> f64 {
         self.scale() as f64
+    }
+
+    /// The viewport size in CSS pixels (physical window size divided by the
+    /// total scale factor)
+    pub fn logical_size(&self) -> (f32, f32) {
+        let scale = self.scale();
+        (
+            self.window_size.0 as f32 / scale,
+            self.window_size.1 as f32 / scale,
+        )
     }
 
     /// Set hidpi scale factor

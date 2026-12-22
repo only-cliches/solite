@@ -18,7 +18,6 @@ settings:
       - "$(PROJECT_DIR)/../target/aarch64-apple-ios-sim/release"
     OTHER_LDFLAGS:
       - "$(inherited)"
-      - "-force_load"
       - "$(PROJECT_DIR)/../target/aarch64-apple-ios-sim/release/libsolite_mobile_fullscreen_demo.a"
       - "-framework UIKit"
       - "-framework Foundation"
@@ -39,6 +38,7 @@ targets:
     sources:
       - path: main.m
       - path: SoliteMobileDemoHost.swift
+      - path: ../../../platform/ios/SoliteTextInputAdapter.swift
     preBuildScripts:
       - name: Build Rust demo for iOS Simulator
         script: |

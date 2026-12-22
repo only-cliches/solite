@@ -1,3 +1,5 @@
+use blitz_dom::NodeId;
+use blitz_dom::UserAgentStylesheet;
 use std::cell::RefCell;
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
@@ -156,9 +158,7 @@ impl super::InstanceCore {
         // Create a <body>-like container element directly under the document root.
         let container_id = {
             let mut d = doc.borrow_mut();
-            let cid = create_container_element(&mut d);
-            d.mutate().append_children(0, &[cid]);
-            cid
+            create_container_element(&mut d, document_scroll)
         };
 
         apply_viewport_environment_styles(
@@ -199,6 +199,9 @@ impl super::InstanceCore {
             height: viewport_environment.logical_height,
             scale_factor: viewport_environment.scale_factor,
             viewport: viewport_environment,
+            keyboard_frame: None,
+            text_input_session: 0,
+            text_input_activation: 0,
             device,
             doc,
             js,
@@ -337,9 +340,7 @@ impl super::InstanceCore {
         // Create a <body>-like container element directly under the document root.
         let container_id = {
             let mut d = doc.borrow_mut();
-            let cid = create_container_element(&mut d);
-            d.mutate().append_children(0, &[cid]);
-            cid
+            create_container_element(&mut d, document_scroll)
         };
 
         apply_viewport_environment_styles(
@@ -385,6 +386,9 @@ impl super::InstanceCore {
             height: viewport_environment.logical_height,
             scale_factor: viewport_environment.scale_factor,
             viewport: viewport_environment,
+            keyboard_frame: None,
+            text_input_session: 0,
+            text_input_activation: 0,
             device,
             doc,
             js,
@@ -541,9 +545,7 @@ impl super::InstanceCore {
         // Create a <body>-like container element directly under the document root.
         let container_id = {
             let mut d = doc.borrow_mut();
-            let cid = create_container_element(&mut d);
-            d.mutate().append_children(0, &[cid]);
-            cid
+            create_container_element(&mut d, document_scroll)
         };
 
         apply_viewport_environment_styles(
@@ -585,6 +587,9 @@ impl super::InstanceCore {
             height: viewport_environment.logical_height,
             scale_factor: viewport_environment.scale_factor,
             viewport: viewport_environment,
+            keyboard_frame: None,
+            text_input_session: 0,
+            text_input_activation: 0,
             device,
             doc,
             js,
@@ -653,8 +658,8 @@ impl super::InstanceCore {
     /// Set the document shell provider after construction.
     ///
     /// This is used by hosts that need clipboard / redraw hooks or other
-    /// shell integration. Solite's editors use the provider's clipboard unless
-    /// an explicit clipboard service is installed with `set_clipboard`.
+    /// shell integration. Install a Solite clipboard with `set_clipboard`
+    /// to enable paste in Solite's editors.
     pub fn set_shell_provider(&self, shell_provider: Arc<dyn ShellProvider>) {
         self.doc.borrow_mut().set_shell_provider(shell_provider);
     }
@@ -712,7 +717,8 @@ impl super::InstanceCore {
             doc.mutate().append_children(self.container_id, &[style_id]);
             doc.process_style_element(style_id);
         }
-        self.stylesheets.insert(id, registered.css);
+        self.stylesheets
+            .insert(id, UserAgentStylesheet::parse(&registered.css));
         self.needs_paint = true;
         id
     }
@@ -798,15 +804,24 @@ impl super::InstanceCore {
 fn register_initial_stylesheets(
     doc: &Rc<RefCell<BaseDocument>>,
     sources: &[String],
-) -> (std::collections::HashMap<StylesheetId, String>, u64) {
+) -> (
+    std::collections::HashMap<StylesheetId, UserAgentStylesheet>,
+    u64,
+) {
     let mut map = std::collections::HashMap::new();
     let mut d = doc.borrow_mut();
     // Always register the select popup UA stylesheet first so host stylesheets
     // can override it. It is intentionally not tracked in the host-visible
     // stylesheet map.
-    d.add_user_agent_stylesheet(crate::select::POPUP_UA_CSS);
-    d.add_user_agent_stylesheet(
+    d.add_user_agent_stylesheet(UserAgentStylesheet::parse(crate::select::POPUP_UA_CSS));
+    d.add_user_agent_stylesheet(UserAgentStylesheet::parse(
         r#"
+        button, input[type="submit"], input[type="reset"], input[type="button"] {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+        }
         :where(button, [role="button"], input:is([type="button" i], [type="submit" i], [type="reset" i], [type="image" i])) {
             cursor: pointer;
         }
@@ -814,17 +829,18 @@ fn register_initial_stylesheets(
             cursor: text;
         }
         "#,
-    );
+    ));
     for (i, css) in sources.iter().enumerate() {
-        d.add_user_agent_stylesheet(css);
-        map.insert(StylesheetId(i as u64), css.clone());
+        let sheet = UserAgentStylesheet::parse(css);
+        d.add_user_agent_stylesheet(sheet.clone());
+        map.insert(StylesheetId(i as u64), sheet);
     }
     (map, sources.len() as u64)
 }
 
 fn apply_viewport_environment_styles(
     doc: &Rc<RefCell<BaseDocument>>,
-    container_id: usize,
+    container_id: NodeId,
     environment: ViewportEnvironment,
     document_scroll: bool,
 ) {
@@ -847,11 +863,21 @@ fn apply_viewport_environment_styles(
     }
 }
 
-fn create_container_element(doc: &mut BaseDocument) -> usize {
-    doc.mutate().create_element(
-        QualName::new(None, ns!(html), LocalName::from("div")),
-        vec![],
-    )
+fn create_container_element(doc: &mut BaseDocument, document_scroll: bool) -> NodeId {
+    let root = doc.root_node().id;
+    let mut dom = doc.mutate();
+    let container = dom.create_element(blitz_dom::qual_name!("div"), vec![]);
+    let parent = if document_scroll {
+        // Blitz propagates root overflow to the viewport. Keep Solite's
+        // scroll container inside the root so it retains its own offset.
+        let html = dom.create_element(blitz_dom::qual_name!("html"), vec![]);
+        dom.append_children(root, &[html]);
+        html
+    } else {
+        root
+    };
+    dom.append_children(parent, &[container]);
+    container
 }
 
 fn font_face_style_qual() -> QualName {

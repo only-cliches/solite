@@ -39,14 +39,17 @@ pub mod world;
 // The JSX/TS compiler and AOT bundler live in the lightweight `solite-build`
 // crate (so it can be a build-dependency without pulling in the renderer). Their
 // public API is re-exported here, unchanged, for application code.
+pub use blitz_dom::NodeId;
 pub use cursor_icon::CursorIcon;
 pub use events::*;
+mod keyboard;
 pub use fonts::FontFormat;
 #[cfg(not(target_arch = "wasm32"))]
 pub use instance::{FileWatch, RegisterFontError, RegisterImageError, SourceChangeSummary};
 pub use instance::{Instance, InstanceConfig, InstanceError, StylesheetId};
 pub use js::TickResult;
 pub use js::VirtualSourceFile;
+pub use keyboard::{KeyboardCapabilities, KeyboardFrame, KeyboardPhase};
 pub use scene::{Scene, SceneSurface, SurfaceId, SurfaceRect};
 pub use scrollbar::ScrollbarTheme;
 #[cfg(feature = "jsx-compiler")]

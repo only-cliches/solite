@@ -14,9 +14,9 @@ pub(in crate::instance) struct FocusState {
 }
 
 impl FocusState {
-    pub(super) fn apply_visibility(&self, doc: &mut BaseDocument, id: usize) {
-        doc.snapshot_node_and(id, |node| {
-            node.element_state
+    pub(super) fn apply_visibility(&self, doc: &mut BaseDocument, id: NodeId) {
+        doc.snapshot_node_and(id, ElementState::FOCUSRING, |node| {
+            node.element_state_mut()
                 .set(ElementState::FOCUSRING, self.keyboard);
             node.set_restyle_hint(RestyleHint::restyle_subtree());
         });
@@ -24,7 +24,7 @@ impl FocusState {
 }
 
 impl InstanceCore {
-    fn eligible_for_focus(&self, id: usize) -> bool {
+    fn eligible_for_focus(&self, id: NodeId) -> bool {
         let doc = self.doc.borrow();
         !is_hidden_in_document(&doc, id)
             && !disabled_control_at(&doc, id)
@@ -34,7 +34,7 @@ impl InstanceCore {
                 .is_none_or(|modal| is_within(&doc, id, modal))
     }
 
-    pub(super) fn control_order(&self) -> Vec<usize> {
+    pub(super) fn control_order(&self) -> Vec<NodeId> {
         let doc = self.doc.borrow();
         let mut order = crate::focus::collect_tab_order(&doc, &self.js.inputs, &self.js.selects);
         if let Some(modal) = self.pointers.modal {
@@ -113,7 +113,7 @@ impl InstanceCore {
         true
     }
 
-    pub(super) fn navigate_to(&mut self, id: usize) -> InputResult {
+    pub(super) fn navigate_to(&mut self, id: NodeId) -> InputResult {
         self.set_keyboard_mode(true);
         let tick = self.set_focused_node(Some(id), 0., 0.);
         navigation::reveal(&mut self.doc.borrow_mut(), id);
@@ -176,7 +176,7 @@ impl InstanceCore {
 
     pub(super) fn route_navigation_handler(
         &mut self,
-        id: usize,
+        id: NodeId,
         action: NavigationAction,
         result: &mut InputResult,
     ) -> bool {

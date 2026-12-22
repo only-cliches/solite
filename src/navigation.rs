@@ -5,6 +5,8 @@
 //! selection, per-element overrides, navigation groups and scroll reveal.
 
 use blitz_dom::BaseDocument;
+use blitz_dom::CopyStyleGetters;
+use blitz_dom::NodeId;
 use style::values::specified::box_::Overflow;
 
 use crate::NavigationAction;
@@ -17,10 +19,10 @@ use crate::NavigationAction;
 /// take precedence over geometric selection.
 pub(crate) fn choose(
     doc: &BaseDocument,
-    order: &[usize],
-    focused: Option<usize>,
+    order: &[NodeId],
+    focused: Option<NodeId>,
     action: NavigationAction,
-) -> Option<usize> {
+) -> Option<NodeId> {
     let eligible = eligible_order(doc, order);
     let focused = focused.filter(|id| eligible.contains(id))?;
 
@@ -38,7 +40,7 @@ pub(crate) fn choose(
 
     let current_rect = rect(doc, focused)?;
     let current_group = navigation_group(doc, focused);
-    let mut candidates: Vec<(usize, f32, f32, usize)> = Vec::new();
+    let mut candidates: Vec<(NodeId, f32, f32, usize)> = Vec::new();
     for (order_index, &candidate) in eligible.iter().enumerate() {
         if candidate == focused || !same_group(doc, current_group, candidate) {
             continue;
@@ -72,10 +74,10 @@ pub(crate) fn choose(
 /// Pick the initial focus target, honoring the first visible `autofocus`.
 /// A non-boolean value on `autofocus` is treated as an explicit element ID;
 /// otherwise the element carrying the attribute receives focus.
-pub(crate) fn initial(doc: &BaseDocument, order: &[usize]) -> Option<usize> {
+pub(crate) fn initial(doc: &BaseDocument, order: &[NodeId]) -> Option<NodeId> {
     let eligible = eligible_order(doc, order);
     let modal = crate::focus::active_modal(doc);
-    let available = |id: usize| {
+    let available = |id: NodeId| {
         doc.get_node(id).is_some_and(|node| {
             !crate::focus::is_disabled_control(node)
                 && !crate::focus::is_hidden_in_document(doc, id)
@@ -142,11 +144,11 @@ pub(crate) fn initial(doc: &BaseDocument, order: &[usize]) -> Option<usize> {
 
 /// Reveal the focused border box in each scrolling ancestor, from the
 /// innermost out. The position changes each time an inner region scrolls.
-pub(crate) fn reveal(doc: &mut BaseDocument, node_id: usize) {
+pub(crate) fn reveal(doc: &mut BaseDocument, node_id: NodeId) {
     reveal_above_keyboard(doc, node_id, 0.);
 }
 
-pub(crate) fn reveal_above_keyboard(doc: &mut BaseDocument, node_id: usize, inset: f32) {
+pub(crate) fn reveal_above_keyboard(doc: &mut BaseDocument, node_id: NodeId, inset: f32) {
     fn delta(start: f32, size: f32, viewport_start: f32, extent: f32) -> f64 {
         let offset = start - viewport_start;
         if offset < 0. || size >= extent {
@@ -187,7 +189,7 @@ pub(crate) fn reveal_above_keyboard(doc: &mut BaseDocument, node_id: usize, inse
             0.
         };
         if dx != 0. || dy != 0. {
-            doc.scroll_node_by(id, dx, dy, |_| {});
+            doc.scroll_node_by(id, dx, dy);
         }
     }
     let Some(target) = rect(doc, node_id) else {
@@ -219,7 +221,7 @@ pub(crate) fn reveal_above_keyboard(doc: &mut BaseDocument, node_id: usize, inse
     }
 }
 
-fn eligible_order(doc: &BaseDocument, order: &[usize]) -> Vec<usize> {
+fn eligible_order(doc: &BaseDocument, order: &[NodeId]) -> Vec<NodeId> {
     let modal = crate::focus::active_modal(doc);
     order
         .iter()
@@ -236,10 +238,10 @@ fn eligible_order(doc: &BaseDocument, order: &[usize]) -> Vec<usize> {
 
 fn sequential_target(
     doc: &BaseDocument,
-    order: &[usize],
-    focused: usize,
+    order: &[NodeId],
+    focused: NodeId,
     action: NavigationAction,
-) -> Option<usize> {
+) -> Option<NodeId> {
     if order.is_empty() {
         return None;
     }
@@ -290,10 +292,10 @@ fn sequential_target(
 
 fn explicit_target(
     doc: &BaseDocument,
-    focused: usize,
+    focused: NodeId,
     action: NavigationAction,
-    eligible: &[usize],
-) -> Option<usize> {
+    eligible: &[NodeId],
+) -> Option<NodeId> {
     let names: &[&str] = match action {
         NavigationAction::Up => &["navup", "nav-up"],
         NavigationAction::Down => &["navdown", "nav-down"],
@@ -338,13 +340,13 @@ fn directional_gaps(from: Rect, to: Rect, action: NavigationAction) -> Option<(f
 
 fn wrapped_target(
     doc: &BaseDocument,
-    order: &[usize],
-    focused: usize,
+    order: &[NodeId],
+    focused: NodeId,
     from: Rect,
     action: NavigationAction,
-    group: Option<usize>,
-) -> Option<usize> {
-    let mut candidates: Vec<(usize, f32, usize)> = order
+    group: Option<NodeId>,
+) -> Option<NodeId> {
+    let mut candidates: Vec<(NodeId, f32, usize)> = order
         .iter()
         .enumerate()
         .filter_map(|(i, &id)| {
@@ -366,7 +368,7 @@ fn wrapped_target(
     candidates.first().map(|candidate| candidate.0)
 }
 
-fn navigation_group(doc: &BaseDocument, node_id: usize) -> Option<usize> {
+fn navigation_group(doc: &BaseDocument, node_id: NodeId) -> Option<NodeId> {
     let mut current = Some(node_id);
     while let Some(id) = current {
         if attr(doc, id, &["navgroup", "nav-group"]).is_some() {
@@ -377,17 +379,17 @@ fn navigation_group(doc: &BaseDocument, node_id: usize) -> Option<usize> {
     None
 }
 
-fn same_group(doc: &BaseDocument, group: Option<usize>, candidate: usize) -> bool {
+fn same_group(doc: &BaseDocument, group: Option<NodeId>, candidate: NodeId) -> bool {
     group.is_none() || navigation_group(doc, candidate) == group
 }
 
-fn group_wraps(doc: &BaseDocument, node_id: usize) -> bool {
+fn group_wraps(doc: &BaseDocument, node_id: NodeId) -> bool {
     navigation_group(doc, node_id).is_some_and(|group| {
         attr(doc, group, &["navwrap", "nav-wrap"]).is_some_and(|value| is_true(value.trim()))
     })
 }
 
-fn attr<'a>(doc: &'a BaseDocument, id: usize, names: &[&str]) -> Option<&'a str> {
+fn attr<'a>(doc: &'a BaseDocument, id: NodeId, names: &[&str]) -> Option<&'a str> {
     let element = doc.get_node(id)?.element_data()?;
     element
         .attrs
@@ -395,7 +397,7 @@ fn attr<'a>(doc: &'a BaseDocument, id: usize, names: &[&str]) -> Option<&'a str>
         .find(|attribute| {
             names
                 .iter()
-                .any(|name| attribute.name.local.as_ref().eq_ignore_ascii_case(name))
+                .any(|name| (&*attribute.name.local).eq_ignore_ascii_case(name))
         })
         .map(|attribute| attribute.value.as_ref())
 }
@@ -418,14 +420,14 @@ impl Rect {
     }
 }
 
-fn rect(doc: &BaseDocument, id: usize) -> Option<Rect> {
+fn rect(doc: &BaseDocument, id: NodeId) -> Option<Rect> {
     let node = doc.get_node(id)?;
-    let abs = node.absolute_position(node.scroll_offset.x as f32, node.scroll_offset.y as f32);
+    let abs = node.absolute_position(node.scroll_offset().x as f32, node.scroll_offset().y as f32);
     Some(Rect {
         x: abs.x,
         y: abs.y,
-        w: node.final_layout.size.width,
-        h: node.final_layout.size.height,
+        w: node.final_layout().size.width,
+        h: node.final_layout().size.height,
     })
 }
 
@@ -444,7 +446,7 @@ mod tests {
     use super::*;
     use blitz_dom::{Attribute, DocumentConfig, LocalName, QualName, ns};
 
-    fn element(doc: &mut BaseDocument, tag: &str, attrs: &[(&str, &str)]) -> usize {
+    fn element(doc: &mut BaseDocument, tag: &str, attrs: &[(&str, &str)]) -> NodeId {
         let attrs = attrs
             .iter()
             .map(|(name, value)| Attribute {
@@ -490,5 +492,85 @@ mod tests {
         doc.mutate().append_children(dialog, &[settings]);
 
         assert_eq!(initial(&doc, &[settings]), Some(settings));
+    }
+}
+
+/// Reveal the caret using the current clipped scrollports and keyboard sample.
+pub(crate) fn reveal_keyboard_caret(
+    doc: &mut BaseDocument,
+    id: NodeId,
+    mut caret: crate::SurfaceRect,
+    keyboard: crate::KeyboardFrame,
+    safe_area: crate::Insets,
+    gap: f32,
+) {
+    let Some(occlusion) = keyboard.occlusion else {
+        return;
+    };
+    let viewport = doc.viewport();
+    let height = viewport.window_size.1 as f32 / viewport.scale();
+    let mut top = safe_area.top;
+    let mut bottom = height - safe_area.bottom;
+    if keyboard.docked {
+        bottom = bottom.min(occlusion.y - gap);
+    } else if caret.x < occlusion.x + occlusion.width
+        && caret.x + caret.width > occlusion.x
+        && caret.y < occlusion.y + occlusion.height
+        && caret.y + caret.height > occlusion.y - gap
+    {
+        let lower = occlusion.y + occlusion.height + gap;
+        if bottom - lower >= caret.height && lower - caret.y < caret.y + caret.height - occlusion.y
+        {
+            top = top.max(lower);
+        } else {
+            bottom = bottom.min(occlusion.y - gap);
+        }
+    }
+    let delta = |caret: crate::SurfaceRect, top: f32, bottom: f32| {
+        if bottom <= top {
+            return 0.;
+        }
+        if caret.height >= bottom - top || caret.y < top {
+            caret.y - top
+        } else {
+            (caret.y + caret.height - bottom).max(0.)
+        }
+    };
+
+    let mut parent = doc.get_node(id).and_then(|node| node.parent);
+    while let Some(parent_id) = parent {
+        let Some(node) = doc.get_node(parent_id) else {
+            break;
+        };
+        parent = node.parent;
+        if !node.primary_styles().is_some_and(|style| {
+            matches!(style.clone_overflow_y(), Overflow::Auto | Overflow::Scroll)
+        }) {
+            continue;
+        }
+        let Some(bounds) = doc.get_client_bounding_rect(parent_id) else {
+            continue;
+        };
+        let offset = node.scroll_offset().y;
+        let scroll_top = bounds.y as f32 + offset as f32 + node.final_layout().border.top;
+        let scroll_bottom = scroll_top + node.client_height();
+        let dy = delta(caret, top.max(scroll_top), bottom.min(scroll_bottom));
+        if dy != 0. {
+            doc.scroll_by(parent_id, 0., dy as f64, blitz_dom::ScrollBehavior::Instant);
+            let after = doc.get_node(parent_id).unwrap().scroll_offset().y;
+            caret.y -= (after - offset) as f32;
+        }
+    }
+
+    let dy = delta(caret, top, bottom);
+    if dy != 0. {
+        let previous = doc.viewport_scroll().y;
+        doc.scroll_viewport_by(0., -(dy as f64));
+        if dy > 0. {
+            let mut offset = doc.viewport_scroll();
+            // Fixed-height surfaces need temporary viewport travel while the IME covers them.
+            offset.y = (previous + dy as f64).min(offset.y + occlusion.height as f64);
+            doc.set_viewport_scroll(offset);
+        }
     }
 }

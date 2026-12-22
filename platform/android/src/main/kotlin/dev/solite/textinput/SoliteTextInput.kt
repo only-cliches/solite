@@ -3,16 +3,22 @@ package dev.solite.textinput
 import android.app.Activity
 import android.content.Context
 import android.os.Build
+import android.os.CancellationSignal
+import android.graphics.Insets
 import android.graphics.Rect
 import android.text.Editable
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Selection
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.WindowInsetsAnimation
+import android.view.WindowInsetsAnimationController
+import android.view.WindowInsetsAnimationControlListener
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -38,6 +44,7 @@ sealed interface SoliteTextInputEvent {
 interface SoliteTextInputListener {
     fun onTextInputEvent(event: SoliteTextInputEvent)
     fun onKeyboardInsetChanged(bottomPixels: Float)
+    fun onKeyboardFrame(bottomPixels: Float, phase: Int) { onKeyboardInsetChanged(bottomPixels) }
     fun onInputFocusChanged(focused: Boolean)
     fun onInputAction(action: String)
 }
@@ -62,6 +69,19 @@ class SoliteTextInputAdapter(
     private var suppressCallbacks = false
     private var attached = false
     private var lastKeyboardInset = 0f
+    private var lastPhase = 0
+    private var generation = 0
+    private var inputMode: String? = null
+    private var enterKeyHint: String? = null
+    private var accessory: View? = null
+    private var overlay: View? = null
+    private var dismissalHandle: View? = null
+    private var dismissalSignal: CancellationSignal? = null
+    private val settleInsets = Runnable {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && attached) {
+            rootWindowInsets?.let { publishImeInsets(it, 0) }
+        }
+    }
     private var legacyImeListener: ViewTreeObserver.OnGlobalLayoutListener? = null
 
     init {
@@ -82,10 +102,31 @@ class SoliteTextInputAdapter(
         attached = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             setOnApplyWindowInsetsListener { _, insets ->
-                val bottom = insets.getInsets(WindowInsets.Type.ime()).bottom.toFloat()
-                publishInset(bottom)
+                if (lastPhase == 0) publishImeInsets(insets, 0)
+                scheduleInsetRecovery()
                 insets
             }
+            setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onPrepare(animation: WindowInsetsAnimation) {
+                    if (animation.typeMask and WindowInsets.Type.ime() != 0) {
+                        lastPhase = 3
+                        scheduleInsetRecovery()
+                    }
+                }
+                override fun onProgress(insets: WindowInsets, runningAnimations: MutableList<WindowInsetsAnimation>): WindowInsets {
+                    if (runningAnimations.any { it.typeMask and WindowInsets.Type.ime() != 0 }) {
+                        publishImeInsets(insets, 3)
+                        scheduleInsetRecovery()
+                    }
+                    return insets
+                }
+                override fun onEnd(animation: WindowInsetsAnimation) {
+                    if (animation.typeMask and WindowInsets.Type.ime() != 0) {
+                        removeCallbacks(settleInsets)
+                        settleInsets.run()
+                    }
+                }
+            })
             requestApplyInsets()
         } else {
             val listener = ViewTreeObserver.OnGlobalLayoutListener {
@@ -109,10 +150,151 @@ class SoliteTextInputAdapter(
                 ?.removeOnGlobalLayoutListener(listener)
         }
         legacyImeListener = null
+        removeCallbacks(settleInsets)
+        setAccessoryView(null)
+        setOverlayView(null)
+        setInteractiveDismissalHandle(null)
         (parent as? ViewGroup)?.removeView(this)
         attached = false
+        generation++
         publishInset(0f)
         listener.onInputFocusChanged(false)
+    }
+
+    @android.annotation.TargetApi(30)
+    private fun publishImeInsets(insets: WindowInsets, phase: Int) {
+        val bottom = if (insets.isVisible(WindowInsets.Type.ime()) || phase != 0)
+            insets.getInsets(WindowInsets.Type.ime()).bottom else 0
+        publishInset(bottom.toFloat(), phase)
+    }
+
+    private fun scheduleInsetRecovery() {
+        removeCallbacks(settleInsets)
+        postDelayed(settleInsets, 500)
+    }
+
+    fun beginSession() {
+        generation++
+        suppressCallbacks = true
+        clearComposingText()
+        editable.clear()
+        Selection.setSelection(editable, 0)
+        suppressCallbacks = false
+        if (hasFocus()) inputMethodManager()?.restartInput(this)
+    }
+
+    /** Host-owned, non-editor content in an app panel above the IME. */
+    fun setAccessoryView(view: View?) {
+        if (accessory === view) return
+        accessory?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        accessory = view
+        val decor = activity.window.decorView as? ViewGroup ?: return
+        if (view != null) {
+            view.isFocusable = false
+            decor.addView(view, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            ))
+            positionAccessory()
+        }
+    }
+
+    /** Present non-editor content in the app window above the keyboard panel. */
+    fun setOverlayView(view: View?) {
+        if (overlay === view) return
+        overlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        overlay = view
+        if (view != null) {
+            val decor = activity.window.decorView as? ViewGroup ?: return
+            view.isFocusable = false
+            decor.addView(view, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        }
+        positionAccessory()
+    }
+
+    /** Attach interactive dismissal to an app-owned drag handle on Android 11+.
+     * Passing null releases the gesture, including any pending IME control request.
+     * Enable this only after verifying the selected IME/device combination. */
+    fun setInteractiveDismissalHandle(handle: View?) {
+        dismissalSignal?.cancel()
+        dismissalSignal = null
+        dismissalHandle?.setOnTouchListener(null)
+        dismissalHandle = handle
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && handle != null) {
+            installInteractiveDismissal(handle)
+        }
+    }
+
+    @android.annotation.TargetApi(30)
+    private fun installInteractiveDismissal(handle: View) {
+        var controller: WindowInsetsAnimationController? = null
+        var start = 0f
+        var delta = 0f
+        fun move() {
+            val current = controller ?: return
+            if (current.isCancelled || current.isFinished) return
+            val shown = current.shownStateInsets
+            val hidden = current.hiddenStateInsets
+            val range = (shown.bottom - hidden.bottom).coerceAtLeast(1)
+            val travel = delta.coerceIn(0f, range.toFloat())
+            current.setInsetsAndAlpha(
+                Insets.of(shown.left, shown.top, shown.right, shown.bottom - travel.toInt()),
+                1f, travel / range)
+            publishInset(shown.bottom - travel, 3)
+        }
+        handle.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (!hasFocus() || lastKeyboardInset <= 0f) return@setOnTouchListener false
+                    dismissalSignal?.cancel()
+                    val host = windowInsetsController ?: return@setOnTouchListener false
+                    start = event.rawY
+                    delta = 0f
+                    val signal = CancellationSignal()
+                    dismissalSignal = signal
+                    host.controlWindowInsetsAnimation(WindowInsets.Type.ime(), -1, null, signal,
+                        object : WindowInsetsAnimationControlListener {
+                            override fun onReady(value: WindowInsetsAnimationController, types: Int) {
+                                if (dismissalSignal === signal) { controller = value; move() }
+                            }
+                            override fun onFinished(value: WindowInsetsAnimationController) {
+                                if (dismissalSignal === signal) {
+                                    controller = null
+                                    dismissalSignal = null
+                                    scheduleInsetRecovery()
+                                }
+                            }
+                            override fun onCancelled(value: WindowInsetsAnimationController?) {
+                                if (dismissalSignal === signal) {
+                                    controller = null
+                                    dismissalSignal = null
+                                    scheduleInsetRecovery()
+                                }
+                            }
+                        })
+                }
+                MotionEvent.ACTION_MOVE -> { delta = event.rawY - start; move() }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val current = controller
+                    if (current != null && !current.isCancelled && !current.isFinished) {
+                        val distance = current.shownStateInsets.bottom - current.hiddenStateInsets.bottom
+                        current.finish(event.actionMasked == MotionEvent.ACTION_CANCEL || delta < distance / 2f)
+                    } else {
+                        dismissalSignal?.cancel()
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    private fun positionAccessory() {
+        accessory?.let { view ->
+            view.visibility = if (lastKeyboardInset > 0) VISIBLE else GONE
+            view.translationY = -lastKeyboardInset
+        }
+        overlay?.translationY = -lastKeyboardInset - if (lastKeyboardInset > 0) (accessory?.height ?: 0) else 0
     }
 
     /** Synchronize the editor mirror. Indices are UTF-8 byte offsets. */
@@ -122,11 +304,18 @@ class SoliteTextInputAdapter(
         focus: Int,
         purpose: SoliteInputPurpose,
         multiline: Boolean = false,
+        inputMode: String? = null,
+        enterKeyHint: String? = null,
     ) {
+        val traitsChanged = this.purpose != purpose || this.multiline != multiline ||
+            this.inputMode != inputMode || this.enterKeyHint != enterKeyHint
+        this.inputMode = inputMode
+        this.enterKeyHint = enterKeyHint
         val password = purpose == SoliteInputPurpose.Password
         this.purpose = purpose
         this.multiline = multiline
         redacted = password
+        if (!traitsChanged && composingStart >= 0) return
         suppressCallbacks = true
         try {
             if (!password && editable.toString() != text) {
@@ -141,6 +330,7 @@ class SoliteTextInputAdapter(
         } finally {
             suppressCallbacks = false
         }
+        if (traitsChanged && hasFocus()) inputMethodManager()?.restartInput(this)
         inputMethodManager()?.updateSelection(
             this,
             Selection.getSelectionStart(editable),
@@ -209,7 +399,24 @@ class SoliteTextInputAdapter(
             SoliteInputPurpose.Telephone -> InputType.TYPE_CLASS_PHONE
             else -> InputType.TYPE_CLASS_TEXT or (if (multiline) InputType.TYPE_TEXT_FLAG_MULTI_LINE else InputType.TYPE_TEXT_VARIATION_NORMAL)
         }
+        if (!redacted) {
+            outAttrs.inputType = when (inputMode) {
+                "numeric" -> InputType.TYPE_CLASS_NUMBER
+                "decimal" -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                "tel" -> InputType.TYPE_CLASS_PHONE
+                "email" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                "url" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                else -> outAttrs.inputType
+            }
+        }
         val action = when {
+            enterKeyHint == "enter" -> EditorInfo.IME_ACTION_NONE
+            enterKeyHint == "next" -> EditorInfo.IME_ACTION_NEXT
+            enterKeyHint == "previous" -> EditorInfo.IME_ACTION_PREVIOUS
+            enterKeyHint == "done" -> EditorInfo.IME_ACTION_DONE
+            enterKeyHint == "send" -> EditorInfo.IME_ACTION_SEND
+            enterKeyHint == "search" -> EditorInfo.IME_ACTION_SEARCH
+            enterKeyHint == "go" -> EditorInfo.IME_ACTION_GO
             multiline -> EditorInfo.IME_ACTION_NONE
             purpose == SoliteInputPurpose.Search -> EditorInfo.IME_ACTION_SEARCH
             else -> EditorInfo.IME_ACTION_DONE
@@ -217,7 +424,7 @@ class SoliteTextInputAdapter(
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or action
         outAttrs.initialSelStart = selectionStart
         outAttrs.initialSelEnd = selectionEnd
-        return SoliteTextInputConnection(this, editable)
+        return SoliteTextInputConnection(this, editable, ++generation)
     }
 
     internal fun onPreedit() {
@@ -263,17 +470,19 @@ class SoliteTextInputAdapter(
     internal fun currentEditable(): Editable = editable
     internal fun isRedacted() = redacted
     internal fun publishSelection() = onSelectionChanged()
-    internal fun publishInset(bottom: Float) {
-        if (bottom == lastKeyboardInset) return
+    internal fun publishInset(bottom: Float, phase: Int = 0) {
+        if (bottom == lastKeyboardInset && phase == lastPhase) return
         lastKeyboardInset = bottom
-        listener.onKeyboardInsetChanged(bottom)
+        lastPhase = phase
+        positionAccessory()
+        listener.onKeyboardFrame(bottom, phase)
     }
 
     private val composingStart get() = BaseInputConnection.getComposingSpanStart(editable)
     private val composingEnd get() = BaseInputConnection.getComposingSpanEnd(editable)
     private val selectionStart get() = Selection.getSelectionStart(editable)
     private val selectionEnd get() = Selection.getSelectionEnd(editable)
-    private fun inputMethodManager() = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+    private fun inputMethodManager() = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
 
     private fun clearComposingText() {
         BaseInputConnection.removeComposingSpans(editable)
@@ -303,10 +512,12 @@ class SoliteTextInputAdapter(
     private inner class SoliteTextInputConnection(
         private val view: SoliteTextInputAdapter,
         private val text: Editable,
+        private val connectionGeneration: Int,
     ) : BaseInputConnection(view, true) {
-        override fun getEditable(): Editable = text
+        override fun getEditable(): Editable? = text.takeIf { generation == connectionGeneration }
 
         override fun commitText(value: CharSequence?, newCursorPosition: Int): Boolean {
+            if (generation != connectionGeneration) return false
             val committed = value ?: ""
             super.commitText(committed, newCursorPosition)
             view.onCommit(committed)
@@ -315,18 +526,21 @@ class SoliteTextInputAdapter(
         }
 
         override fun setComposingText(value: CharSequence?, newCursorPosition: Int): Boolean {
+            if (generation != connectionGeneration) return false
             super.setComposingText(value ?: "", newCursorPosition)
             view.onPreedit()
             return true
         }
 
         override fun setComposingRegion(start: Int, end: Int): Boolean {
+            if (generation != connectionGeneration) return false
             val result = super.setComposingRegion(start, end)
             view.onPreedit()
             return result
         }
 
         override fun finishComposingText(): Boolean {
+            if (generation != connectionGeneration) return false
             val start = BaseInputConnection.getComposingSpanStart(text)
             val end = BaseInputConnection.getComposingSpanEnd(text)
             val committed = if (start >= 0 && end >= start) text.subSequence(start, end).toString() else ""
@@ -336,17 +550,20 @@ class SoliteTextInputAdapter(
         }
 
         override fun setSelection(start: Int, end: Int): Boolean {
+            if (generation != connectionGeneration) return false
             val result = super.setSelection(start, end)
             view.publishSelection()
             return result
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            if (generation != connectionGeneration) return false
             view.onDelete(beforeLength, afterLength)
             return super.deleteSurroundingText(beforeLength, afterLength)
         }
 
         override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+            if (generation != connectionGeneration) return false
             val start = Selection.getSelectionStart(text).coerceAtLeast(0)
             val end = Selection.getSelectionEnd(text).coerceAtLeast(start)
             val value = text.toString()
@@ -359,12 +576,15 @@ class SoliteTextInputAdapter(
         }
 
         override fun performEditorAction(actionCode: Int): Boolean {
-            if (actionCode == EditorInfo.IME_ACTION_DONE || actionCode == EditorInfo.IME_ACTION_GO || actionCode == EditorInfo.IME_ACTION_SEARCH) {
-                view.listener.onInputAction(if (actionCode == EditorInfo.IME_ACTION_SEARCH) "search" else "submit")
-                view.hideKeyboard()
-                return true
+            if (generation != connectionGeneration) return false
+            when (actionCode) {
+                EditorInfo.IME_ACTION_NEXT -> view.listener.onInputAction("next")
+                EditorInfo.IME_ACTION_PREVIOUS -> view.listener.onInputAction("previous")
+                EditorInfo.IME_ACTION_DONE, EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEARCH,
+                EditorInfo.IME_ACTION_SEND -> view.listener.onInputAction("submit")
+                else -> return super.performEditorAction(actionCode)
             }
-            return super.performEditorAction(actionCode)
+            return true
         }
     }
 }

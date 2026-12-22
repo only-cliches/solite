@@ -5,7 +5,32 @@ history before this changelog was introduced; the repository has no release tags
 
 ## 0.4.1 Unreleased
 
+### Changed
+
+- Upgrade the vendored Blitz engine to 0.3.0-beta.8. Solite now requires Rust
+  1.96 or later. Rust APIs that accept or return DOM node IDs use
+  `solite::NodeId`, which includes the node's generation.
+- Install a `Clipboard` via `Instance::set_clipboard` to enable paste in
+  Solite editors. Blitz shell providers use an asynchronous clipboard API.
+
+### Added
+
+- Add surface-local native keyboard frames, focus sessions for asynchronous IME
+  edits, and Solid helpers for keyboard avoidance and chat scroll anchoring.
+- Add native editor, toolbar, form, and chat examples to the mobile fullscreen demo.
+
 ### Fixed
+
+- Fix double scaling on high-density displays and a duplicate-symbol linker
+  error in the iOS demo.
+- Keep iOS editor updates in order when native typing overlaps a redraw.
+- Close the software keyboard when the iOS demo’s Done button clears focus.
+- Preserve the iPad split keyboard across editor redraws.
+- Keep the keyboard demo’s editor visible in landscape on iOS and Android.
+- Show the Android demo’s keyboard toolbar above the game surface.
+
+- Count overlapping keyboard and safe-area insets once and reveal the focused
+  caret inside its scrollport.
 
 - Apply Bevy dashboard button actions in the frame that receives the click
   and update world UI textures before that frame is drawn.

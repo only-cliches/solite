@@ -180,3 +180,5 @@ The portable Rust core can be checked on desktop:
 ```sh
 cargo test --manifest-path demos/mobile_fullscreen/Cargo.toml --lib
 ```
+
+Use **Keyboard demo** in the HUD to exercise native form and chat input, keyboard geometry, and the app overlay. See [mobile keyboard hosting](../../docs/MOBILE_KEYBOARD.md) for adapter integration and release checks.

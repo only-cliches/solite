@@ -9,6 +9,7 @@
 //! character offsets to UTF-8 bytes at the host and Parley boundaries.
 
 mod editor;
+use blitz_dom::NodeId;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1122,7 +1123,7 @@ fn is_word_char(ch: char) -> bool {
 /// Map of node-id → InputState, shared between the bridge (where inputs are
 /// created and value-attribute assignments routed) and the Instance (where
 /// key events are intercepted and event payloads are built).
-pub(crate) type InputRegistry = Rc<RefCell<HashMap<usize, InputState>>>;
+pub(crate) type InputRegistry = Rc<RefCell<HashMap<NodeId, InputState>>>;
 
 pub(crate) fn new_registry() -> InputRegistry {
     Rc::new(RefCell::new(HashMap::new()))
