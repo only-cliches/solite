@@ -3,7 +3,7 @@
 User-facing changes are recorded here. Version 0.1.0 summarizes the repository
 history before this changelog was introduced; the repository has no release tags.
 
-## 0.5.0 Unreleased
+## 0.5.0 Dec 22, 2026
 
 ### Changed
 

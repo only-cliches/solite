@@ -8,7 +8,7 @@ Add `solite-build` as a build dependency:
 
 ```toml
 [build-dependencies]
-solite-build = { version = "0.4.0", default-features = false }
+solite-build = { version = "0.5.0", default-features = false }
 ```
 
 Keep the UI source in a directory such as `ui/`. The entry module can import other TSX modules and CSS files:
@@ -71,7 +71,7 @@ To load TSX and CSS files from disk while the game runs, enable Solite's runtime
 
 ```toml
 [dependencies]
-solite = { version = "0.4.0", features = ["jsx-compiler"] }
+solite = { version = "0.5.0", features = ["jsx-compiler"] }
 ```
 
 This includes `solite-build` in the game binary and compiles source files at runtime. See the [Solite README](../README.md#optional-compile-jsxtsx-from-files-at-runtime) for the `SourceProject::mount_live` example and tradeoffs.

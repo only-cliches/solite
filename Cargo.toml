@@ -1,6 +1,6 @@
 [package]
 name = "solite"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.96"
 description = "Embeddable, GPU-accelerated UI for games and native apps: SolidJS reactivity + real HTML/CSS, rendered with Blitz on wgpu."
@@ -62,7 +62,7 @@ serde_json = "1"
 url = "2"
 data-url = "0.3"
 bytes = "1"
-solite-build = { version = "0.4.0", path = "solite-build", default-features = false, optional = true }
+solite-build = { version = "0.5.0", path = "solite-build", default-features = false, optional = true }
 winit = { version = "0.30", optional = true }
 image = { version = "0.25", optional = true }
 # Match Blitz’s AccessKit version.

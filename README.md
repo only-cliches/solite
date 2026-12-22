@@ -37,10 +37,10 @@ Use Solite as a runtime dependency and its JSX/TSX compiler as a Cargo build dep
 
 ```toml
 [dependencies]
-solite = "0.4.0"
+solite = "0.5.0"
 
 [build-dependencies]
-solite-build = { version = "0.4.0", default-features = false }
+solite-build = { version = "0.5.0", default-features = false }
 ```
 
 Replace the scaffolded `ui/index.tsx` with your component. It can import other components and stylesheets.
@@ -196,7 +196,7 @@ By default, Solite compiles and embeds the JSX/TSX modules and CSS in your game 
 
 ```toml
 [dependencies]
-solite = { version = "0.4.0", features = ["jsx-compiler"] }
+solite = { version = "0.5.0", features = ["jsx-compiler"] }
 ```
 
 Use the `ui/` files scaffolded in the Quickstart, or run `solite-build init ui` for a fresh source directory. The scaffold includes `index.tsx`, `styles.css`, `tsconfig.json`, and `runtime.d.ts` (plus example host files). The TypeScript config and declarations provide editor and type-checking support for Solite's runtime; the runtime compiler does not read them. Keep the UI source files on disk at the path passed to `SourceProject` so they can be edited after building the game.
@@ -235,3 +235,52 @@ let (mut ui, mut events) = project.mount_live(config)?;
 ```
 
 Solite is in alpha. The core crate requires Rust 1.96+ and wgpu 30. The standalone `solite-build` crate requires Rust 1.95+; the Bevy feature requires Rust 1.97.1+. [Examples](examples) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+
+
+There are quite a few documented examples of larger game companies copying a smaller developer's game, leveraging their distribution, marketing budget, or existing player base, and ultimately becoming more commercially successful than the original.
+
+I'd distinguish between direct clones and games that merely popularized an existing genre. Minecraft, for example, was heavily inspired by Infiniminer, but evolved into something substantially different.
+
+## **1. Direct clones and commercially successful copies**
+
+These are the closest examples to the Ketchapp situation.
+
+| Original game  | Commercial copy | Company behind copy | Year | Outcome                                                                                                      |
+| -------------- | --------------- | ------------------- | ---- | ------------------------------------------------------------------------------------------------------------ |
+| Threes! / 2048 | 2048            | Ketchapp            | 2014 | Became one of the biggest mobile games of 2014.                                                              |
+| Donut County   | Hole.io         | Voodoo              | 2018 | Reached #1 on the App Store before the original was even released.                                           |
+| Farm Town      | FarmVille       | Zynga               | 2009 | Became a dominant Facebook game and spawned a major franchise.                                               |
+| Mob Wars       | Mafia Wars      | Zynga               | 2008 | Became a flagship Zynga game. The original developer sued and reportedly received a $7–9 million settlement. |
+
+These cases have been extensively covered by gaming publications and academic research.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.engadget.com\&sz=32)
+
+Engadget+3
+
+
+
+**Hole.io is a particularly egregious example.** The original developer had spent approximately six years developing Donut County. Voodoo released its free alternative two months before the original launched, and it became the fifth most downloaded free iPhone game of 2018.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://gamesbeat.com\&sz=32)
+
+GamesBeat+1
+
+
+
+| Original game                 | Commercial copy           | Company behind copy       | Year | Outcome                                                                                                                             |
+| ----------------------------- | ------------------------- | ------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Puzz Loop                     | Zuma                      | PopCap                    | 2003 | Sold 17 million copies by 2010.                                                                                                     |
+| Restaurant City               | Café World                | Zynga                     | 2009 | Reached approximately 32 million monthly active users within its first month. Comparative lifetime revenue is unverified.           |
+| Dota Auto Chess               | Teamfight Tactics         | Riot Games                | 2019 | Achieved 3.6 times the original's first-week mobile downloads.                                                                      |
+| PUBG                          | Fortnite Battle Royale    | Epic Games                | 2017 | Generated over $9 billion in revenue during 2018 and 2019 alone, surpassing PUBG in mainstream popularity.                          |
+| Defense of the Ancients       | League of Legends         | Riot Games                | 2009 | Reached 100 million monthly active players by 2016 and became one of the world's largest esports franchises.                        |
+| Bejeweled                     | Candy Crush Saga          | King                      | 2012 | Surpassed $20 billion in lifetime revenue by 2023, substantially exceeding Bejeweled's commercial success.                          |
+| H1Z1: King of the Kill        | PUBG                      | Bluehole                  | 2017 | Surpassed 75 million paid copies before becoming free-to-play, achieving a record 3.25 million concurrent Steam players.            |
+| DayZ                          | H1Z1                      | Sony Online Entertainment | 2015 | Sold over one million copies within two months. However, it failed to maintain long-term market dominance over DayZ.                |
+| PlayerUnknown's Battlegrounds | Free Fire                 | Garena / 111dots Studio   | 2017 | Became the world's most downloaded mobile game for three consecutive years, from 2019 through 2021.                                 |
+| League of Legends             | Mobile Legends: Bang Bang | Moonton                   | 2016 | Surpassed one billion downloads by 2020 and established mobile MOBA dominance in Southeast Asia.                                    |
+
+**Important qualifications:** H1Z1 did not ultimately outperform DayZ, Mojang was not a larger company when Minecraft launched, and Mobile Legends primarily dominated the mobile market rather than displacing League of Legends outright. Several entries represent gameplay imitation rather than blatant cloning.
+
+The historical figures above are approximate and have not been independently reverified for this revision.
