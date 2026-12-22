@@ -126,19 +126,20 @@ fn axis_content_size(node: &Node, axis: ScrollAxis, scale: f32) -> f32 {
     let Some(inline_layout) = element_data.inline_layout_data.as_ref() else {
         return content_size;
     };
-    let mut inline_layout = inline_layout.clone();
-
-    let inline_size = if scale.is_finite() && scale > 0.0 {
-        match axis {
-            ScrollAxis::Horizontal => inline_layout.content_widths().max / scale,
-            ScrollAxis::Vertical => inline_layout.layout.height() / scale,
-        }
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
     } else {
-        match axis {
-            ScrollAxis::Horizontal => inline_layout.content_widths().max,
-            ScrollAxis::Vertical => inline_layout.layout.height(),
-        }
+        1.0
     };
+    let inline_size = match axis {
+        ScrollAxis::Horizontal => {
+            inline_layout
+                .content_widths
+                .unwrap_or_else(|| inline_layout.layout.calculate_content_widths())
+                .max
+        }
+        ScrollAxis::Vertical => inline_layout.layout.height(),
+    } / scale;
     content_size = content_size.max(inline_size);
 
     content_size
@@ -181,13 +182,21 @@ fn collect_recursive(
         // taffy's `scroll_{width,height}()` return the max scrollable
         // distance (content_size - size, floored at 0). Total content size
         // along the axis is `visible + max_scroll`.
-        let max_scroll_y = max_scroll_distance(node, ScrollAxis::Vertical, scale);
-        let max_scroll_x = max_scroll_distance(node, ScrollAxis::Horizontal, scale);
+        let max_scroll_y = if y_scrollable {
+            max_scroll_distance(node, ScrollAxis::Vertical, scale)
+        } else {
+            0.0
+        };
+        let max_scroll_x = if x_scrollable {
+            max_scroll_distance(node, ScrollAxis::Horizontal, scale)
+        } else {
+            0.0
+        };
         // When both axes scroll, the bars meet in the bottom-right corner;
         // shorten each track by the other bar's thickness so they don't
         // overlap or hide content underneath the corner square.
-        let needs_vbar = y_scrollable && max_scroll_y > 0.0;
-        let needs_hbar = x_scrollable && max_scroll_x > 0.0;
+        let needs_vbar = max_scroll_y > 0.0;
+        let needs_hbar = max_scroll_x > 0.0;
         let v_inset = if needs_hbar { SCROLLBAR_WIDTH } else { 0.0 };
         let h_inset = if needs_vbar { SCROLLBAR_WIDTH } else { 0.0 };
 

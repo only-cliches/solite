@@ -1,13 +1,11 @@
-use rquickjs::{Ctx, Function, Result as JsResult};
+use rquickjs::{Ctx, Function, IntoJs, Result as JsResult};
 
 use crate::state::StateHandle;
 
-/// Install `__sol_state_set` and `__sol_apply_state_patch` globals.
+/// Install the Rust state mirror and seed the JS store.
 ///
 /// - `__sol_state_set(path, value_json)` – called by the JS store when the user
 ///   mutates state directly in JS; mirrors the value into Rust without re-queuing.
-/// - `__sol_apply_state_patch` is called by `tick()` (Rust side) at JS eval time;
-///   it is not registered as a global—the Rust code evaluates the call directly.
 pub(crate) fn install<'js>(ctx: Ctx<'js>, state: &StateHandle) -> JsResult<()> {
     let globals = ctx.globals();
 
@@ -42,22 +40,17 @@ pub(crate) fn install<'js>(ctx: Ctx<'js>, state: &StateHandle) -> JsResult<()> {
     Ok(())
 }
 
-/// Emit a JS call to apply a Rust-side state patch.
-///
-/// Evaluates `__sol_apply_state_patch(path, json_value)` in the given context.
-pub(crate) fn apply_patch<'js>(
-    ctx: Ctx<'js>,
-    path: &str,
+/// Keep strings (including JSON-looking strings) distinct from structured data.
+pub(crate) fn js_value<'js>(
+    ctx: &Ctx<'js>,
     value: &serde_json::Value,
-) -> JsResult<()> {
-    let json = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
-    let code = format!(
-        r#"if (typeof __sol_apply_state_patch === 'function') {{
-            __sol_apply_state_patch({path:?}, {json});
-        }}"#,
-    );
-    let _: rquickjs::Value = ctx
-        .eval(code)
-        .unwrap_or(rquickjs::Value::new_null(ctx.clone()));
-    Ok(())
+) -> JsResult<rquickjs::Value<'js>> {
+    use serde_json::Value;
+    match value {
+        Value::Null => Ok(rquickjs::Value::new_null(ctx.clone())),
+        Value::Bool(b) => b.into_js(ctx),
+        Value::Number(n) => n.as_f64().expect("JSON number").into_js(ctx),
+        Value::String(s) => s.as_str().into_js(ctx),
+        Value::Array(_) | Value::Object(_) => ctx.json_parse(value.to_string()),
+    }
 }

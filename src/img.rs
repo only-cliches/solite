@@ -9,7 +9,7 @@
 //!    attribute lands on an `<img>` element. The watcher records the node id
 //!    plus the URL string the document resolved it to.
 //! 2. Each tick the [`Instance`](crate::Instance) calls
-//!    [`ImgWatcher::collect_pending`], which inspects every watched node's
+//!    [`ImgWatcher::collect_pending`], which inspects each pending node's
 //!    [`SpecialElementData`] (set to `Image` by blitz once the bytes are
 //!    decoded) and emits a [`ImgEvent::Load`]. URLs whose fetch failed —
 //!    reported via [`crate::net::FetchEvent`] — produce an [`ImgEvent::Error`].
@@ -25,20 +25,6 @@ use blitz_dom::node::SpecialElementData;
 
 use crate::net::FetchEvent;
 
-/// State per `<img>` node.
-#[derive(Debug, Clone, PartialEq)]
-struct ImgEntry {
-    /// Resolved URL the node is currently waiting on, or empty if `src` was
-    /// cleared. `resolved_url` is the same string blitz uses in its image
-    /// cache, so it can be matched against [`FetchEvent::resolved_url`].
-    resolved_url: String,
-    /// Whether we've already dispatched a `load` event for the
-    /// `(node_id, resolved_url)` pair.
-    loaded_dispatched: bool,
-    /// Whether we've already dispatched an `error` event.
-    errored_dispatched: bool,
-}
-
 /// Event emitted to the JS layer for an image lifecycle transition.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImgEvent {
@@ -50,7 +36,8 @@ pub(crate) enum ImgEvent {
 pub(crate) struct ImgWatcher {
     /// `node_id` → current entry. Cleared if the node is dropped (best-effort:
     /// stale ids are ignored by [`collect_pending`]).
-    entries: HashMap<NodeId, ImgEntry>,
+    entries: HashMap<NodeId, String>,
+    pending: HashSet<NodeId>,
     /// Resolved URLs the provider reported as failed but the watcher hasn't
     /// drained yet. Holding a set is fine — only one error event per URL.
     failed_urls: HashSet<String>,
@@ -67,26 +54,16 @@ impl ImgWatcher {
     /// so the next successful load fires another `load` event (matching
     /// browser semantics for `src` mutation).
     pub(crate) fn register(&mut self, node_id: NodeId, resolved_url: String) {
-        // If the URL hasn't changed, keep the existing dispatch flags so we
-        // don't double-fire on benign reassignments.
-        if let Some(existing) = self.entries.get(&node_id) {
-            if existing.resolved_url == resolved_url {
-                return;
-            }
+        if self.entries.get(&node_id) != Some(&resolved_url) {
+            self.entries.insert(node_id, resolved_url);
+            self.pending.insert(node_id);
         }
-        self.entries.insert(
-            node_id,
-            ImgEntry {
-                resolved_url,
-                loaded_dispatched: false,
-                errored_dispatched: false,
-            },
-        );
     }
 
     /// Stop tracking a node — called when `src` is cleared.
     pub(crate) fn clear(&mut self, node_id: NodeId) {
         self.entries.remove(&node_id);
+        self.pending.remove(&node_id);
     }
 
     /// Absorb provider events into `failed_urls`. Successful fetches don't
@@ -95,7 +72,9 @@ impl ImgWatcher {
     pub(crate) fn ingest_fetch_events(&mut self, events: Vec<FetchEvent>) {
         for ev in events {
             let _maybe_error = ev.error.as_ref();
-            if !ev.ok {
+            if ev.ok {
+                self.failed_urls.remove(&ev.resolved_url);
+            } else {
                 self.failed_urls.insert(ev.resolved_url);
             }
         }
@@ -106,34 +85,26 @@ impl ImgWatcher {
     /// repeat calls don't duplicate.
     pub(crate) fn collect_pending(&mut self, doc: &BaseDocument) -> Vec<ImgEvent> {
         let mut out = Vec::new();
-        let mut to_remove = Vec::new();
-        for (&node_id, entry) in self.entries.iter_mut() {
+        if self.pending.is_empty() {
+            return out;
+        }
+        self.pending.retain(|&node_id| {
             let Some(node) = doc.get_node(node_id) else {
-                to_remove.push(node_id);
-                continue;
+                self.entries.remove(&node_id);
+                return false;
             };
-            let Some(elem) = node.element_data() else {
-                continue;
-            };
-
-            // 1. Loaded? Blitz sets `SpecialElementData::Image` when bytes
-            //    decode successfully.
-            let has_image = matches!(elem.special_data, SpecialElementData::Image(_));
-            if has_image && !entry.loaded_dispatched {
-                entry.loaded_dispatched = true;
+            if node
+                .element_data()
+                .is_some_and(|e| matches!(e.special_data, SpecialElementData::Image(_)))
+            {
                 out.push(ImgEvent::Load { node_id });
-                continue;
-            }
-
-            // 2. Errored? Provider recorded the URL as failed.
-            if !entry.errored_dispatched && self.failed_urls.contains(&entry.resolved_url) {
-                entry.errored_dispatched = true;
+            } else if self.failed_urls.contains(&self.entries[&node_id]) {
                 out.push(ImgEvent::Error { node_id });
+            } else {
+                return true;
             }
-        }
-        for id in to_remove {
-            self.entries.remove(&id);
-        }
+            false
+        });
         out
     }
 
@@ -186,8 +157,10 @@ mod tests {
         }]);
         let first = w.collect_pending(&doc);
         assert_eq!(first, vec![ImgEvent::Error { node_id: id }]);
+        assert!(w.pending.is_empty());
         // Re-registering the SAME url should not fire again.
         w.register(id, "file:///a.png".into());
+        assert!(w.pending.is_empty());
         assert!(w.collect_pending(&doc).is_empty());
     }
 

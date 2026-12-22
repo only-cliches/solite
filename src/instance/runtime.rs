@@ -238,7 +238,10 @@ impl super::InstanceCore {
                 &self.spinners,
                 self.scrollbar_theme,
                 self.scale_factor,
+                #[cfg(target_os = "ios")]
                 &self.texture,
+                #[cfg(not(target_os = "ios"))]
+                &self.texture_view,
             );
             self.restore_blitz_text_input_focus_after_paint(&mut doc, masked_focus);
         }

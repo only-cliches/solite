@@ -819,8 +819,13 @@ impl JsContext {
         let has_patches = !patches.is_empty();
         if has_patches {
             self.context.with(|ctx| {
+                let Ok(apply) = ctx.globals().get::<_, Function>("__sol_apply_state_patch") else {
+                    return;
+                };
                 for (path, value) in &patches {
-                    let _ = state::apply_patch(ctx.clone(), path, value);
+                    if let Ok(value) = state::js_value(&ctx, value) {
+                        let _ = apply.call::<_, ()>((path.as_str(), value));
+                    }
                 }
             });
         }
@@ -1033,24 +1038,16 @@ impl JsContext {
         event_name: &str,
         payload: &serde_json::Value,
     ) -> TickResult {
-        let event_name_json =
-            serde_json::to_string(event_name).unwrap_or_else(|_| "\"\"".to_string());
-        let payload_json = serde_json::to_string(payload).unwrap_or_else(|_| "null".to_string());
-        let payload_arg =
-            serde_json::to_string(&payload_json).unwrap_or_else(|_| "\"null\"".into());
-        let code = format!(
-            r#"(() => {{
-                if (typeof __sol_dispatch_runtime_event !== 'function') {{
-                    return 0;
-                }}
-                return __sol_dispatch_runtime_event({event_name_json}, {payload_arg});
-            }})()"#,
-        );
-
         let mut listener_count = 0u32;
         let mut jobs_ran = 0u32;
         self.context.with(|ctx| {
-            listener_count = ctx.eval::<u32, _>(code.as_str()).unwrap_or(0);
+            if let Ok(dispatch) = ctx
+                .globals()
+                .get::<_, Function>("__sol_dispatch_runtime_event")
+                && let Ok(value) = state::js_value(&ctx, payload)
+            {
+                listener_count = dispatch.call::<_, u32>((event_name, value)).unwrap_or(0);
+            }
             for _ in 0..DEFAULT_JOB_BUDGET {
                 if !ctx.execute_pending_job() {
                     break;
@@ -2701,6 +2698,66 @@ mod tests {
                     samples[49], samples[94], samples[98]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn patches_preserve_json_types_and_unicode() {
+        let (_doc, js, container) = make_setup();
+        let state = StateHandle::new(json!({}));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        js.mount(
+            r#"export default function App() { return __sol_createElement("div"); }"#,
+            container,
+            &state,
+            None,
+            tx,
+        )
+        .unwrap();
+        // Inspect the real bridge argument before the store wraps collections
+        // in path proxies (whose targets are always plain objects).
+        js.context
+            .with(|ctx| {
+                ctx.eval::<(), _>(
+                    r#"
+            const apply = globalThis.__sol_apply_state_patch;
+            globalThis.__sol_apply_state_patch = (path, value) => {
+                globalThis.received = value;
+                apply(path, value);
+            };
+        "#,
+                )
+            })
+            .unwrap();
+        for value in [
+            json!("null"),
+            json!("007"),
+            json!("true"),
+            json!("[1]"),
+            json!("☀🌍"),
+            json!(false),
+            json!(42.5),
+            json!({"kids":[true, "🐿"]}),
+            json!([1, 2]),
+            json!(null),
+        ] {
+            state.set("prop", value.clone());
+            js.tick(&state, 256);
+            if value.is_object() {
+                assert!(
+                    js.context
+                        .with(|ctx| ctx.eval::<bool, _>("state.prop.kids[1] === '🐿'"))
+                        .unwrap()
+                );
+            }
+            let encoded = js
+                .context
+                .with(|ctx| ctx.eval::<String, _>("JSON.stringify(received)"))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&encoded).unwrap(),
+                value
+            );
         }
     }
 

@@ -282,7 +282,7 @@ declare const __sol_send_event: (name: string, payloadJson: string) => void;
 
 declare global {
   // Exported for host + app code.
-  var __sol_apply_state_patch: ((path: string, valueJson: string) => void) | undefined;
+  var __sol_apply_state_patch: ((path: string, value: unknown) => void) | undefined;
 }
 
 export interface SoliteBounds {
@@ -530,15 +530,7 @@ try {
 }
 
 // Rust side applies Rust-origin state patches here (no feedback through __sol_state_set).
-globalThis.__sol_apply_state_patch = (path: string, value_json: string) => {
-  let value: unknown = null;
-  try {
-    value = JSON.parse(value_json);
-  } catch (_err) {
-    value = value_json;
-  }
-  applyStatePatch(path, value);
-};
+globalThis.__sol_apply_state_patch = applyStatePatch;
 
 type SyncSource = "rust" | "js";
 type SyncListener = (value: unknown, source: SyncSource) => void;
@@ -664,13 +656,12 @@ export function createEventBridge<
   };
 }
 
-const dispatchRuntimeEvent = (type: string, payloadJson: string): number => {
+const dispatchRuntimeEvent = (type: string, payload: unknown): number => {
   const listeners = runtimeEventListeners.get(type);
   if (!listeners || listeners.size === 0) {
     return 0;
   }
 
-  const payload: unknown = JSON.parse(payloadJson);
   const snapshot = Array.from(listeners);
   for (const listener of snapshot) {
     try {

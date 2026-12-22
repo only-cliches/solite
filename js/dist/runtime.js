@@ -7127,15 +7127,7 @@ try {
 } catch (_err) {
   globalThis.__SOL_INITIAL_STATE = void 0;
 }
-globalThis.__sol_apply_state_patch = (path, value_json) => {
-  let value = null;
-  try {
-    value = JSON.parse(value_json);
-  } catch (_err) {
-    value = value_json;
-  }
-  applyStatePatch(path, value);
-};
+globalThis.__sol_apply_state_patch = applyStatePatch;
 var syncedSlots = /* @__PURE__ */ new Map();
 var syncedWrites = /* @__PURE__ */ new Map();
 function syncedSlot(name) {
@@ -7236,12 +7228,11 @@ function createEventBridge() {
     }
   };
 }
-var dispatchRuntimeEvent = (type, payloadJson) => {
+var dispatchRuntimeEvent = (type, payload) => {
   const listeners = runtimeEventListeners.get(type);
   if (!listeners || listeners.size === 0) {
     return 0;
   }
-  const payload = JSON.parse(payloadJson);
   const snapshot2 = Array.from(listeners);
   for (const listener of snapshot2) {
     try {

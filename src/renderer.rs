@@ -104,7 +104,8 @@ impl Painter {
         number_spinners: &[NumberSpinner],
         theme_override: Option<ScrollbarColors>,
         scale: f64,
-        target: &wgpu::Texture,
+        #[cfg(target_os = "ios")] target: &wgpu::Texture,
+        #[cfg(not(target_os = "ios"))] view: &wgpu::TextureView,
     ) {
         if self.width == 0 || self.height == 0 {
             return;
@@ -113,7 +114,6 @@ impl Painter {
         #[cfg(not(target_os = "ios"))]
         {
             // Build the Vello scene from the resolved document + overlays.
-            self.scene.reset();
             {
                 let _span = crate::profile::span("scene");
                 let mut scene = VelloScenePainter::new(
@@ -146,13 +146,12 @@ impl Painter {
             // readback, no re-upload. `target` must be `Rgba8Unorm` with
             // `STORAGE_BINDING` (see `Instance` texture allocation).
             let _span = crate::profile::span("submission");
-            let view = target.create_view(&wgpu::TextureViewDescriptor::default());
             self.vello
                 .render_to_texture(
                     &self.device,
                     &self.queue,
                     &self.scene,
-                    &view,
+                    view,
                     &vello::RenderParams {
                         base_color: peniko::Color::TRANSPARENT,
                         width: self.width,

@@ -158,7 +158,7 @@ declare global {
     __sol_forgetHandles: (nodes: number[]) => void;
     __sol_state_set: (path: string, valueJson: string) => void;
     __sol_state: { __init: (snapshot: unknown) => void };
-    __sol_apply_state_patch?: (path: string, valueJson: string) => void;
+    __sol_apply_state_patch?: (path: string, value: unknown) => void;
   }
 }
 
