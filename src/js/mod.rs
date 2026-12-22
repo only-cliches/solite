@@ -814,6 +814,7 @@ impl JsContext {
 
     /// Pump the JS job queue, applying pending state patches first.
     pub fn tick(&self, state: &StateHandle, budget: u32) -> TickResult {
+        let _span = crate::profile::span("javascript");
         let patches = state.drain_patches();
         let has_patches = !patches.is_empty();
         if has_patches {
@@ -2654,6 +2655,53 @@ mod tests {
         state.set("counter", json!(43));
         assert_eq!(state.drain_patches().len(), 1);
         assert_eq!(state.drain_patches(), vec![]);
+    }
+
+    #[test]
+    #[ignore = "local release timing"]
+    fn measure_state_bridge() {
+        let (_doc, js, container) = make_setup();
+        let state = StateHandle::new(json!({"idle":true}));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        js.mount(
+            r#"export default function App() { return __sol_createElement("div"); }"#,
+            container,
+            &state,
+            None,
+            tx,
+        )
+        .unwrap();
+        for count in [1, 100, 1000] {
+            let mut dispatch = Vec::new();
+            let mut search = Vec::new();
+            for run in 0..105 {
+                for i in 0..count {
+                    state.set("score", json!(run * count + i));
+                }
+                let start = web_time::Instant::now();
+                state.set("idle", json!(true));
+                let queued = start.elapsed();
+                let start = web_time::Instant::now();
+                js.tick(&state, 256);
+                let elapsed = start.elapsed();
+                if run >= 5 {
+                    search.push(queued);
+                    dispatch.push(elapsed);
+                }
+            }
+            let value = js
+                .context
+                .with(|ctx| ctx.eval::<i32, _>("state.score"))
+                .unwrap();
+            assert_eq!(value, 105 * count - 1);
+            for (name, mut samples) in [("dispatch", dispatch), ("duplicate search", search)] {
+                samples.sort_unstable();
+                eprintln!(
+                    "{count} patches {name}: p50 {:?} p95 {:?} p99 {:?}",
+                    samples[49], samples[94], samples[98]
+                );
+            }
+        }
     }
 
     #[test]

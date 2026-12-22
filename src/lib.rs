@@ -15,6 +15,7 @@ mod instance;
 mod js;
 mod navigation;
 mod net;
+mod profile;
 mod renderer;
 mod scene;
 mod scrollbar;

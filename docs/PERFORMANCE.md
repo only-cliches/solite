@@ -55,3 +55,32 @@ for GPU completion.
 With a concurrent WebAssembly release build on the same machine the median
 rose to 77.99 ms and p95 to 230.98 ms. Use an idle machine and release-mode
 measurements to estimate a game frame budget.
+
+## Published frames and throughput
+
+Build the native benchmark once, then time the executable directly. The arguments
+are item count, samples, physical width, physical height and warm-up frames.
+Scale is 1. The worker callback timestamps texture publication. One update per
+panel is in flight, with GPU execution pipelined across frames. FPS includes
+composition and a final device drain. Set SOLITE_WAIT_GPU to include a device
+drain per frame and measure latency. A static workload submits state unrelated
+to the document. The patches workload writes the same key in order.
+
+```sh
+cargo build --locked --release --features jsx-compiler --example perf_animate_elements
+bench=target/release/examples/perf_animate_elements
+for n in 100 1000 5000; do "$bench" "$n" 100 640 480 10; done
+for n in 1 50 500; do SOLITE_WORKLOAD=forms "$bench" "$n" 100 640 480 10; done
+for n in 100 1000 10000; do SOLITE_WORKLOAD=static "$bench" "$n" 100 640 480 10; done
+SOLITE_WORKLOAD=text "$bench" 100 100 640 480 10
+for n in 1 100 1000; do SOLITE_WORKLOAD=patches "$bench" "$n" 100 640 480 10; done
+for n in 1 4 16 64; do SOLITE_INSTANCES=$n /usr/bin/time -l "$bench" 10 100 320 180 10; done
+SOLITE_WAIT_GPU=1 "$bench" 100 100 640 480 10
+cargo test --release --lib --test instance_worker measure_ -- --ignored --nocapture --test-threads=1
+```
+
+On macOS, time -l reports process CPU and peak resident memory. Use time -v on
+Linux. For per-operation counts and durations, set SOLITE_PROFILE=1 **at
+compile time**. Each stderr record gives the stage and elapsed nanoseconds.
+Spans nest, so do not sum them. Logging perturbs timing. Compare throughput
+with profiling disabled, using the same adapter and warm-up on both builds.

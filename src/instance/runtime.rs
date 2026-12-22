@@ -42,6 +42,7 @@ impl super::InstanceCore {
     }
 
     pub fn tick(&mut self) -> TickResult {
+        let _span = crate::profile::span("tick");
         let published = self.js.publish_synced(&self.synced.begin_tick(), "rust");
         let mut result = self.js.tick(&self.state, 256);
         result.needs_paint |= published || self.js.focus_request.get().is_some();
@@ -146,6 +147,7 @@ impl super::InstanceCore {
     }
 
     fn resolve_layout_pass(&mut self) {
+        let _span = crate::profile::span("layout");
         self.sync_input_render_text_before_layout();
         self.doc
             .borrow_mut()
@@ -219,6 +221,7 @@ impl super::InstanceCore {
     }
 
     pub(super) fn paint_resolved_layout(&mut self) -> wgpu::TextureView {
+        let _span = crate::profile::span("paint");
         let input_selections = self.collect_input_selections();
         let mut input_carets = self.collect_input_carets();
         input_carets.extend(self.touch_handles(&input_selections));
@@ -1745,6 +1748,7 @@ impl super::InstanceCore {
     }
 
     fn sync_input_render_text_before_layout(&self) {
+        let _span = crate::profile::span("inputs");
         let focused_id = self.focused_node_id;
         let inputs = self.js.inputs.borrow();
         let mut doc = self.doc.borrow_mut();

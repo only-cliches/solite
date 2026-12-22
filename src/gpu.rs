@@ -456,6 +456,7 @@ impl BlitContext {
                 continue;
             }
 
+            let allocation = crate::profile::span("bind_group");
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("solite blit bind group"),
                 layout: &self.bind_group_layout,
@@ -471,6 +472,7 @@ impl BlitContext {
                 ],
             });
 
+            drop(allocation);
             pass.set_bind_group(0, &bind_group, &[]);
             pass.set_viewport(
                 x as f32,

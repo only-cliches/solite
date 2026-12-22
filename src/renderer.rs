@@ -115,6 +115,7 @@ impl Painter {
             // Build the Vello scene from the resolved document + overlays.
             self.scene.reset();
             {
+                let _span = crate::profile::span("scene");
                 let mut scene = VelloScenePainter::new(
                     &mut self.vello,
                     &mut self.texture_handles,
@@ -144,6 +145,7 @@ impl Painter {
             // Rasterize straight into the host texture on the host device. No CPU
             // readback, no re-upload. `target` must be `Rgba8Unorm` with
             // `STORAGE_BINDING` (see `Instance` texture allocation).
+            let _span = crate::profile::span("submission");
             let view = target.create_view(&wgpu::TextureViewDescriptor::default());
             self.vello
                 .render_to_texture(
@@ -174,6 +176,7 @@ impl Painter {
             );
             self.pixels.resize(image_info.compute_min_byte_size(), 0);
             {
+                let _span = crate::profile::span("skia");
                 let mut surface = surfaces::wrap_pixels(
                     &image_info,
                     &mut self.pixels,
@@ -199,7 +202,10 @@ impl Painter {
             // Skia's CPU surface stores premultiplied RGBA. Solite's public
             // texture and blit pipeline use straight alpha, so convert before
             // uploading to keep host-side composition over 3D content correct.
+            let convert = crate::profile::span("alpha");
             unpremultiply_rgba(&mut self.pixels);
+            drop(convert);
+            let _upload = crate::profile::span("upload");
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: target,
