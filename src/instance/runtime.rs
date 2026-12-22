@@ -126,6 +126,12 @@ impl super::InstanceCore {
             .is_some_and(|state| state.tick_blink(web_time::Instant::now()))
     }
 
+    /// Instance-local revision of resolved document and scroll geometry.
+    /// A caret blink or scrollbar recolor alone leaves this value unchanged.
+    pub fn document_revision(&self) -> u64 {
+        self.document_revision
+    }
+
     pub(super) fn invalidate_layout(&mut self) {
         self.needs_layout = true;
         self.needs_paint = true;
@@ -207,6 +213,7 @@ impl super::InstanceCore {
     }
 
     fn collect_controls(&mut self) {
+        self.document_revision = self.document_revision.wrapping_add(1);
         self.scrollbars = collect_scrollbar_regions(&self.doc.borrow());
         let number_input_ids: Vec<NodeId> = {
             let inputs = self.js.inputs.borrow();
@@ -1075,6 +1082,7 @@ impl super::InstanceCore {
                 .is_some_and(|state| state.is_text_like() && !state.disabled() && !state.readonly())
         {
             self.text_input_activation = self.text_input_activation.wrapping_add(1);
+            self.invalidate_layout();
         }
 
         if let Some((sel_id, opt_idx)) = self.popup_option_for_hit(id) {
@@ -2528,6 +2536,7 @@ impl super::InstanceCore {
         let mut result = TickResult::default();
         if editable {
             self.text_input_activation = self.text_input_activation.wrapping_add(1);
+            self.invalidate_layout();
             result = self.set_focused_node(Some(node_id), cx, cy);
         }
         let result = combine_tick_result(result, self.js.dispatch_event(node_id, "click", cx, cy));

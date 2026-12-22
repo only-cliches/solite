@@ -56,6 +56,7 @@ struct WorkerGate {
 }
 
 struct RenderOutput {
+    document_revision: u64,
     texture: Arc<wgpu::Texture>,
     view: Arc<wgpu::TextureView>,
 }
@@ -126,6 +127,7 @@ impl Instance {
                     events,
                 };
                 *worker_output.write().unwrap_or_else(|p| p.into_inner()) = Some(RenderOutput {
+                    document_revision: core.document_revision(),
                     texture: Arc::clone(&core.texture),
                     view,
                 });
@@ -222,6 +224,7 @@ impl Instance {
                         let view = Arc::new(core.render());
                         *worker_output.write().unwrap_or_else(|p| p.into_inner()) =
                             Some(RenderOutput {
+                                document_revision: core.document_revision(),
                                 texture: Arc::clone(&core.texture),
                                 view,
                             });
@@ -395,6 +398,17 @@ impl Instance {
             }
         }
         Self::pending_result()
+    }
+
+    /// Revision of the latest published document, without waiting for the worker.
+    /// Compare within one instance only. Paint-only caret blinks do not advance it.
+    pub fn document_revision(&self) -> u64 {
+        self.output
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .expect("initial output is published before construction completes")
+            .document_revision
     }
 
     /// Latest completed UI texture. This never waits for JavaScript or layout.

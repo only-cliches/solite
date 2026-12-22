@@ -3690,9 +3690,11 @@ fn blink_toggles_visible_text_on_tick() {
         .unwrap()
         .force_blink_for_test(std::time::Duration::from_millis(600));
     let passes = instance.layout_passes;
+    let revision = instance.document_revision();
     assert!(instance.tick().needs_paint);
     let _ = instance.render();
     assert_eq!(instance.layout_passes, passes);
+    assert_eq!(instance.document_revision(), revision);
     assert!(
         instance.collect_input_carets().is_empty(),
         "expected hidden caret overlay after blink"

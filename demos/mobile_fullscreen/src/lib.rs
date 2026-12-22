@@ -8,7 +8,8 @@
 use serde_json::json;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 mod mobile_accessibility;
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg_attr(test, allow(dead_code))]
 mod native_keyboard;
 
 use solite::{FullscreenViewport, Insets, StateHandle, ViewportColorScheme, ViewportEnvironment};

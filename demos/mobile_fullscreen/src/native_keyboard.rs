@@ -17,6 +17,9 @@ struct Mailbox {
     edits: VecDeque<(u64, String)>,
     submitted_edits: u64,
     consumed_edits: u64,
+    document_revision: Option<u64>,
+    published_edits: u64,
+    published_editor: Option<solite::TextInputState>,
     editor: String,
     forward_native: bool,
 }
@@ -26,6 +29,9 @@ static MAILBOX: Mutex<Mailbox> = Mutex::new(Mailbox {
     edits: VecDeque::new(),
     submitted_edits: 0,
     consumed_edits: 0,
+    document_revision: None,
+    published_edits: 0,
+    published_editor: None,
     editor: String::new(),
     forward_native: false,
 });
@@ -118,8 +124,31 @@ pub(crate) fn drain(instance: &mut Instance) {
 }
 
 pub(crate) fn update_editor(instance: &Instance) {
-    let editor = instance.text_input_state().ok().flatten();
+    let revision = instance.document_revision();
+    {
+        let state = MAILBOX.lock().unwrap();
+        if state.document_revision == Some(revision)
+            && state.published_edits == state.consumed_edits
+        {
+            return;
+        }
+    }
+    // Never hold the adapter lock while waiting for outstanding ordered edits.
+    let Ok(editor) = instance.text_input_state() else {
+        return;
+    };
     let mut state = MAILBOX.lock().unwrap();
+    state.document_revision = Some(revision);
+    publish_editor(&mut state, editor);
+}
+
+fn publish_editor(state: &mut Mailbox, editor: Option<solite::TextInputState>) -> bool {
+    if !state.editor.is_empty()
+        && state.published_editor == editor
+        && state.published_edits == state.consumed_edits
+    {
+        return false;
+    }
     let snapshot = editor.as_ref().map_or(Value::Null, |editor| json!({
         "session": editor.session, "text": editor.surrounding_text, "anchor": editor.anchor,
         "focus": editor.focus, "purpose": editor.purpose, "multiline": editor.multiline,
@@ -129,6 +158,9 @@ pub(crate) fn update_editor(instance: &Instance) {
     }));
     state.editor = snapshot.to_string();
     state.forward_native = editor.is_some();
+    state.published_edits = state.consumed_edits;
+    state.published_editor = editor;
+    true
 }
 
 pub(crate) fn push_edit(session: u64, edit: String) -> u64 {
@@ -192,4 +224,36 @@ pub unsafe extern "C" fn solite_mobile_ime_snapshot(out: *mut u8, capacity: usiz
         unsafe { std::ptr::copy_nonoverlapping(snapshot.as_ptr(), out, snapshot.len()) };
     }
     snapshot.len()
+}
+
+#[test]
+fn unchanged_snapshots_are_reused_but_acknowledgments_and_focus_are_published() {
+    let mut state = Mailbox::default();
+    assert!(publish_editor(&mut state, None));
+    assert!(!publish_editor(&mut state, None));
+    let mut editor = solite::TextInputState {
+        session: 12,
+        activation: 1,
+        multiline: false,
+        input_mode: None,
+        enter_key_hint: None,
+        caret: SurfaceRect::new(0., 0., 1., 14.),
+        purpose: solite::TextInputPurpose::Text,
+        surrounding_text: "test".into(),
+        anchor: 0,
+        focus: 4,
+        composing: false,
+    };
+    assert!(publish_editor(&mut state, Some(editor.clone())));
+    assert!(!publish_editor(&mut state, Some(editor.clone())));
+    state.consumed_edits += 1;
+    assert!(publish_editor(&mut state, Some(editor.clone())));
+    assert_eq!(
+        serde_json::from_str::<Value>(&state.editor).unwrap()["consumedEdits"],
+        1
+    );
+    editor.activation += 1;
+    assert!(publish_editor(&mut state, Some(editor)));
+    assert!(publish_editor(&mut state, None));
+    assert_eq!(state.editor, "null");
 }

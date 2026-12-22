@@ -121,15 +121,7 @@ impl Painter {
                     &mut self.texture_handles,
                     &mut self.scene,
                 );
-                blitz_paint::paint_scene(
-                    &mut scene,
-                    document,
-                    1.0,
-                    self.width,
-                    self.height,
-                    0,
-                    0,
-                );
+                blitz_paint::paint_scene(&mut scene, document, 1.0, self.width, self.height, 0, 0);
                 paint_input_selections(&mut scene, input_selections, scale);
                 paint_input_carets(&mut scene, input_carets, scale);
                 crate::scrollbar::paint_scrollbars(
@@ -235,10 +227,13 @@ impl Painter {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", test))]
 fn unpremultiply_rgba(pixels: &mut [u8]) {
     for rgba in pixels.chunks_exact_mut(4) {
         let alpha = u32::from(rgba[3]);
+        if alpha == 255 {
+            continue;
+        }
         if alpha == 0 {
             rgba[..3].fill(0);
             continue;
@@ -320,4 +315,11 @@ fn paint_input_carets<S: PaintScene>(scene: &mut S, carets: &[InputCaret], scale
             anyrender::AntiAliasing::Enabled,
         );
     }
+}
+
+#[test]
+fn ios_conversion_preserves_opaque_pixels_and_unpremultiplies_translucency() {
+    let mut bytes = [1, 2, 3, 255, 32, 64, 128, 128, 1, 1, 1, 0];
+    unpremultiply_rgba(&mut bytes);
+    assert_eq!(bytes, [1, 2, 3, 255, 64, 128, 255, 128, 0, 0, 0, 0]);
 }

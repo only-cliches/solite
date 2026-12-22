@@ -10,6 +10,7 @@ use solite::Instance;
 struct Mailbox {
     active: bool,
     sampled: Option<Instant>,
+    document_revision: Option<u64>,
     revision: u64,
     tree: Option<TreeUpdate>,
     actions: Vec<ActionRequest>,
@@ -18,6 +19,7 @@ struct Mailbox {
 static MAILBOX: Mutex<Mailbox> = Mutex::new(Mailbox {
     active: false,
     sampled: None,
+    document_revision: None,
     revision: 0,
     tree: None,
     actions: Vec::new(),
@@ -28,6 +30,8 @@ impl ActivationHandler for Activate {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
         let mut mailbox = MAILBOX.lock().unwrap();
         mailbox.active = true;
+        mailbox.document_revision = None;
+        mailbox.sampled = None;
         mailbox.tree.clone()
     }
 }
@@ -42,6 +46,7 @@ impl ActionHandler for QueueAction {
 pub(crate) fn reset() {
     let mut mailbox = MAILBOX.lock().unwrap();
     mailbox.tree = None;
+    mailbox.document_revision = None;
     mailbox.sampled = None;
     mailbox.actions.clear();
 }
@@ -54,9 +59,11 @@ pub(crate) fn drain(instance: &mut Instance) {
 }
 
 pub(crate) fn publish(instance: &Instance) {
+    let revision = instance.document_revision();
     {
         let mut mailbox = MAILBOX.lock().unwrap();
         if !mailbox.active
+            || mailbox.document_revision == Some(revision)
             || mailbox
                 .sampled
                 .is_some_and(|last| last.elapsed() < Duration::from_millis(60))
@@ -64,13 +71,17 @@ pub(crate) fn publish(instance: &Instance) {
             return;
         }
         mailbox.sampled = Some(Instant::now());
+        mailbox.document_revision = Some(revision);
     }
     let mut tree = instance.accessibility_tree();
     // The DOM walker visits nodes in document order and emits an unordered map.
     // Canonicalize the update so an unchanged tree can be reused.
     tree.nodes.sort_by_key(|(id, _)| id.0);
     let mut mailbox = MAILBOX.lock().unwrap();
-    if mailbox.tree.as_ref() != Some(&tree) {
+    if mailbox.active
+        && mailbox.document_revision == Some(revision)
+        && mailbox.tree.as_ref() != Some(&tree)
+    {
         mailbox.tree = Some(tree);
         mailbox.revision += 1;
     }
@@ -104,6 +115,7 @@ impl accesskit::DeactivationHandler for Deactivate {
         let mut mailbox = MAILBOX.lock().unwrap();
         mailbox.active = false;
         mailbox.tree = None;
+        mailbox.document_revision = None;
         mailbox.sampled = None;
         mailbox.actions.clear();
     }
