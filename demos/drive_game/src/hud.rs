@@ -200,6 +200,11 @@ impl Hud {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn sync_web_keyboard(&mut self, keyboard: &mut solite::web_keyboard::WebKeyboard) {
+        let _ = keyboard.sync(&mut self.instance);
+    }
+
     pub fn tick(&mut self) {
         let _ = self.instance.tick();
         self.poll_events();

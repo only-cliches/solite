@@ -29,6 +29,8 @@ struct App {
     blit: Option<BlitContext>,
     renderer: Option<GameRenderer>,
     hud: Option<Hud>,
+    #[cfg(target_arch = "wasm32")]
+    web_keyboard: Option<solite::web_keyboard::WebKeyboard>,
     bridge: WinitBridge,
     input: InputState,
     car: CarState,
@@ -55,6 +57,8 @@ impl App {
             blit: None,
             renderer: None,
             hud: None,
+            #[cfg(target_arch = "wasm32")]
+            web_keyboard: None,
             bridge: WinitBridge::new(),
             input: InputState::default(),
             car: CarState::default(),
@@ -137,6 +141,10 @@ impl App {
             return;
         };
 
+        #[cfg(target_arch = "wasm32")]
+        if let Some(keyboard) = &mut self.web_keyboard {
+            hud.sync_web_keyboard(keyboard);
+        }
         let configured = (gpu.config.width, gpu.config.height);
         let size = window.as_ref().map_or(configured, |window| {
             let size = window.inner_size();
@@ -343,6 +351,23 @@ impl ApplicationHandler<GpuReady> for App {
         self.blit = Some(blit);
         self.renderer = Some(renderer);
         self.hud = Some(hud);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let canvas = web_sys::window()
+                .unwrap()
+                .document()
+                .unwrap()
+                .query_selector("canvas")
+                .unwrap()
+                .unwrap();
+            let wake_window = window.clone();
+            self.web_keyboard = Some(solite::web_keyboard::WebKeyboard::with_wake(
+                &canvas,
+                move || {
+                    wake_window.request_redraw();
+                },
+            ));
+        }
         self.last_frame = Instant::now();
         self.request_redraw();
     }
@@ -393,6 +418,10 @@ impl ApplicationHandler<GpuReady> for App {
 
         if let (Some(hud), Some(window)) = (&mut self.hud, &self.window) {
             let response = self.bridge.handle_for_window(window, hud, &event);
+            #[cfg(target_arch = "wasm32")]
+            if let Some(keyboard) = &mut self.web_keyboard {
+                hud.sync_web_keyboard(keyboard);
+            }
             if response.needs_redraw || response.jobs_pending {
                 self.request_redraw();
             }

@@ -1,0 +1,66 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1" /><title>
+  Solite null renderer test
+</title>
+<style>
+  body {
+    margin: 0;
+    background: #fff;
+    font: 20px sans-serif;
+  }
+  canvas {
+    display: block;
+    width: min(300px, calc((100dvh - 90px) * 0.6));
+    height: auto;
+    background: #eee;
+    touch-action: none;
+  }
+  #value {
+    white-space: pre-wrap;
+  }
+</style>
+<div id="status">Loading Solite</div>
+<div id="value"></div>
+<canvas width="300" height="500" role="img" aria-label="Solite test surface"></canvas>
+<script type="module">
+  import init, { TestHost } from "./null_host.js";
+  const status = document.querySelector("#status"),
+    value = document.querySelector("#value"),
+    canvas = document.querySelector("canvas");
+  try {
+    await init();
+    const host = new TestHost(canvas);
+    status.textContent = "Tap the input region";
+    for (const [event, down] of [
+      ["pointerdown", true],
+      ["pointerup", false],
+    ])
+      canvas.addEventListener(event, (e) => {
+        let r = canvas.getBoundingClientRect();
+        host.pointer(
+          ((e.clientX - r.left) * 300) / r.width,
+          ((e.clientY - r.top) * 500) / r.height,
+          down,
+        );
+        status.textContent =
+          "Pointer " +
+          event +
+          " x" +
+          Math.round(((e.clientX - r.left) * 300) / r.width) +
+          " y" +
+          Math.round(((e.clientY - r.top) * 500) / r.height);
+      });
+    setInterval(() => {
+      value.textContent =
+        "Value: " +
+        host.poll() +
+        " Focus: " +
+        host.focused() +
+        " DOM: " +
+        document.activeElement.tagName;
+    }, 50);
+  } catch (e) {
+    status.textContent = "ERROR " + e;
+    console.error(e);
+  }
+</script>

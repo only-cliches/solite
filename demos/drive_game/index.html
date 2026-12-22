@@ -32,7 +32,15 @@
     if (!navigator.gpu) {
       alert("This demo needs WebGPU. Open it in a WebGPU browser on localhost or HTTPS.");
     } else {
-      await init();
+      try {
+        await init();
+      } catch (error) {
+        const message = document.createElement("pre");
+        message.textContent = `Unable to initialize Solite: ${error}`;
+        message.style.cssText = "color:white;white-space:pre-wrap;position:fixed;inset:1rem;z-index:10";
+        document.body.append(message);
+        throw error;
+      }
       if (document.fullscreenEnabled) {
         const button = document.querySelector("#fullscreen");
         button.hidden = false;

@@ -21,7 +21,7 @@ solite = { path = "../..", features = ["winit", "jsx-compiler"] }
 solite = { path = "../..", default-features = false, features = ["winit"] }
 console_error_panic_hook = "0.1"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["console"] }
+web-sys = { version = "0.3", features = ["console", "Window", "Document", "Element"] }
 
 [build-dependencies]
 solite-build = { path = "../../solite-build", default-features = false }

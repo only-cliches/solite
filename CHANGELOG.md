@@ -3,9 +3,12 @@
 User-facing changes are recorded here. Version 0.1.0 summarizes the repository
 history before this changelog was introduced; the repository has no release tags.
 
-## 0.4.1 Unreleased
+## 0.5.0 Unreleased
 
 ### Changed
+
+- Add a browser text-input adapter for WASM hosts, with mobile keyboard focus,
+  composition, selection and visual viewport reporting.
 
 - Repaint only the caret region on repeated blinks over a stable document.
 - Limit concurrent Vello submissions for instances that share a GPU device

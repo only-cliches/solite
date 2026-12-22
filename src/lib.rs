@@ -26,6 +26,8 @@ mod spinner;
 mod state;
 mod synced;
 mod text;
+#[cfg(target_arch = "wasm32")]
+pub mod web_keyboard;
 mod touch;
 pub use text::{
     Clipboard, TextContextMenu, TextEditAction, TextInputEvent, TextInputPurpose, TextInputState,

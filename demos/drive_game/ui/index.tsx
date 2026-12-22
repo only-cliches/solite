@@ -169,6 +169,7 @@ function App() {
           <div class="pill">{mode}</div>
         </div>
         <h1>Grid Runner</h1>
+        <input aria-label="Driver name" placeholder="Driver name" style="width:150px;height:36px;background:#fff;color:#111;" />
 
         <div class="speed-cluster">
           <div class="readout speed">

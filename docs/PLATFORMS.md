@@ -120,9 +120,31 @@ application and handle UI layout, hit testing, and rendering.
   Solite's render call is synchronous on Wasm, so reuse the texture between
   UI updates.
 - **Input.** Forward events in logical pixels. The optional winit bridge
-  works on the web. The browser host supplies text, composition, and
-  clipboard events and determines which IMEs and software keyboards are
-  available.
+  works on the web. Create `solite::web_keyboard::WebKeyboard` with the
+  canvas element and call `sync(&mut instance)` after forwarding pointer
+  events and on each frame. Use `WebKeyboard::with_wake` to request a redraw
+  when an idle host receives browser input or viewport changes. Call `sync`
+  synchronously during the pointer gesture so mobile browsers can open the
+  software keyboard. Drop the adapter when
+  removing the surface. The adapter supplies text, composition, selection,
+  input traits and keyboard overlap from the Virtual Keyboard API when
+  available, falling back to `visualViewport`. It does not change the browser's
+  keyboard overlay policy. Browser-resized canvases may already exclude the keyboard, resulting in
+  zero reported overlap. Browser keyboard behavior and clipboard permissions
+  depend on the browser and operating system. For an end-to-end check, open
+  the local drive demo in Chromium with remote debugging on port 9224 and run
+  `node platform/web/keyboard_e2e.mjs`. The adapter's browser input path was
+  exercised on iPhone 17, iPad mini A17 Pro and iPad mini 6 simulators in
+  portrait and landscape, and on Android 13 and 17 emulators. A separate
+  [null-GPU test host](../platform/web/test_host/README.md) also exercises
+  Solite hit testing and text entry on those five simulators and emulators in
+  portrait and landscape, including taps outside the input. It does not verify
+  rendered pixels. The full
+  Solite demo passed the Chromium WebGPU test on desktop. Full demo testing
+  on these mobile simulators is limited by unavailable WebGPU adapters.
+  Android 17's Chrome 145 and a Chromium 162 snapshot both returned no
+  adapter, including a compatibility-mode request in Chromium. WebKit's own simulator tests also document missing adapters in this
+  configuration. [WebKit test change](https://chromium.googlesource.com/external/github.com/WebKit/webkit/+/f8a8c64b76c28b76b1feac1deba7b74e726b2afe)
 - **Fonts and assets.** The web build includes
   [Fira Mono](../assets/FiraMono-LICENSE) for generic CSS font families.
   Register custom fonts and images from bytes. Set `InstanceConfig::base_url`

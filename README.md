@@ -12,6 +12,7 @@ Solite renders desktop and mobile app interfaces, game HUDs, and interactive 3D 
 
 - **Cross-platform support.** Target Windows, macOS, Linux, iOS, iPadOS, Android, and browsers with WebGPU. [Platform support](docs/PLATFORMS.md)
 - **Rust toolchain.** Compile and bundle JSX, TSX, and CSS with Cargo, without Node.js or Bun. Reload edits instantly while your game runs.
+- **Embedded images.** Bundle image assets with your app and load them from memory in `<img>` elements. [Image example](examples/images.rs)
 - **Reactive state and typed events.** Share state and send typed messages between Rust and TypeScript. [Event bridge](docs/EVENTS.md)
 - **UI composition.** Render multiple independent UI instances in the same frame. Place each anywhere in the window or on a mesh in your 3D scene. [World-space UI guide](docs/WORLD.md)
 - **Input.** Drag items with a mouse, touch, or pen and [navigate menus](docs/NAVIGATION.md) with a keyboard or controller.
@@ -19,17 +20,6 @@ Solite renders desktop and mobile app interfaces, game HUDs, and interactive 3D 
 - **Accessible controls.** Expose text fields, sliders, checkboxes, and other HTML-style controls to screen readers through AccessKit. The native demo integrates with VoiceOver and TalkBack. [Platform support](docs/PLATFORMS.md)
 - **[Virtualized collections](docs/COLLECTIONS.md).** Display large inventories, skill trees, and tables without rendering every item at once.
 - **[Small Binary size](#release-binary-size).** The library only adds ~20-26 MB to application binaries, dependong in features.
-
-
-## Try the driving demo
-
-Run the demo from the repository root.
-
-```sh
-cargo run -p solite-drive-game
-```
-
-Drive with the arrow keys. The speedometer reads from the Rust simulation, and dragging the speed-limit slider sends a new cap back to the car. You can edit the HUD’s TSX and CSS while the debug build is running. [Driving demo](demos/drive_game)
 
 
 ## Quickstart: Add a HUD to your game
@@ -122,16 +112,16 @@ blit.encode_blit_to_view(
 
 The draw rectangle is in physical pixels. If the scene animates while the HUD stays still, keep the last draw and composite it each frame. Refresh it on the first frame, when the HUD needs painting (`ui.tick().needs_paint`), or when its size changes. The driving demo shows how to run the HUD and the scene at different refresh rates. [Frame loop](demos/drive_game/src/main.rs)
 
-### Use your game’s fonts
+### Use your app’s fonts
 
-Bundle a font with your game and register it on the mounted instance before the first render. This example assumes `src/main.rs` and `assets/Cockpit.otf`:
+Bundle a font with your app and register it on the mounted instance before the first render. This example assumes `src/main.rs` and `assets/Cockpit.otf`:
 
 ```rust
 let font = include_bytes!("../assets/Cockpit.otf");
 ui.register_font_bytes("Cockpit", font.to_vec(), solite::FontFormat::Opentype);
 ```
 
-For example, use the registered family for a game's loading screen title:
+For example, use the registered family for a app's loading screen title:
 
 ```tsx
 export default function LoadingScreen() {
