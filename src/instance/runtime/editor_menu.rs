@@ -225,6 +225,7 @@ impl InstanceCore {
         });
         doc.mutate().append_children(root, &rows);
         doc.mutate().append_children(self.container_id, &[root]);
+        drop(doc);
         self.editor_menu = Some(EditorMenu {
             owner,
             root,
@@ -234,7 +235,7 @@ impl InstanceCore {
             active: None,
             pressed: None,
         });
-        self.needs_paint = true;
+        self.invalidate_layout();
         result.needs_paint = true;
         result.consumed = true;
         result
@@ -249,7 +250,7 @@ impl InstanceCore {
             .borrow_mut()
             .mutate()
             .remove_and_drop_node(menu.root);
-        self.needs_paint = true;
+        self.invalidate_layout();
         true
     }
 
@@ -282,8 +283,9 @@ impl InstanceCore {
             doc.mutate()
                 .set_style_property(menu.rows[index], "background-color", "#365880");
         }
+        drop(doc);
         menu.active = row;
-        self.needs_paint = true;
+        self.invalidate_layout();
     }
 
     fn activate_editor_menu(&mut self, row: Option<usize>) -> InputResult {
@@ -304,7 +306,7 @@ impl InstanceCore {
         let (edited, emits_input) = self.apply_editor_action(id, action);
         if edited {
             self.refresh_input_text(id);
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
         let mut result = InputResult {
             consumed: true,

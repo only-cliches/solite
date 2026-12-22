@@ -129,6 +129,7 @@ impl InstanceCore {
             return Ok(result);
         };
         let mut submit = false;
+        let mut selection_only = false;
         let changed = {
             let mut inputs = self.js.inputs.borrow_mut();
             let Some(input) = inputs
@@ -150,6 +151,7 @@ impl InstanceCore {
                     false
                 }
                 TextInputEvent::SetSelection { anchor, focus } => {
+                    selection_only = input.editing.preedit.is_none();
                     input.editing.preedit = None;
                     input.set_byte_selection(anchor, focus);
                     false
@@ -184,7 +186,13 @@ impl InstanceCore {
                 }
             }
         };
-        self.needs_paint = true;
+        if selection_only && !self.keyboard_frame().visible {
+            self.sync_input_render_text();
+            self.reveal_editor_cursor();
+            self.refresh_scroll();
+        } else {
+            self.invalidate_layout();
+        }
         result.needs_paint = true;
         if changed {
             self.refresh_input_text(id);
@@ -408,8 +416,10 @@ impl InstanceCore {
             let selection = driver.editor();
             range = Some((selection.selection_anchor(), selection.selection_focus()));
         });
+        drop(doc);
+        let mut inputs = self.js.inputs.borrow_mut();
         if let Some((anchor, focus)) = range
-            && let Some(input) = self.js.inputs.borrow_mut().get_mut(&id)
+            && let Some(input) = inputs.get_mut(&id)
         {
             input.editing.preedit = None;
             if input.is_password() {
@@ -417,7 +427,8 @@ impl InstanceCore {
             } else {
                 input.set_byte_selection(anchor, focus);
             }
-            self.needs_paint = true;
+            drop(inputs);
+            self.invalidate_layout();
         }
     }
 }
@@ -506,7 +517,7 @@ impl InstanceCore {
                 _ => return TickResult::default(),
             }
         };
-        self.needs_paint = true;
+        self.invalidate_layout();
         let mut result = TickResult::default();
         if edited {
             self.refresh_input_text(id);

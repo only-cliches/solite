@@ -398,7 +398,7 @@ impl super::InstanceCore {
             let mut result = self
                 .js
                 .dispatch_input_event(input_id, &value, checked, sel_start, sel_end);
-            self.needs_paint = true;
+            self.invalidate_layout();
             result.needs_paint = true;
             return result;
         }
@@ -433,7 +433,7 @@ impl super::InstanceCore {
             self.sync_select_popup_highlights(select_id);
         }
         if outcome.edited || outcome.open_popup || outcome.close_popup || outcome.sync_highlights {
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
         (outcome.edited, outcome.emits_change)
     }
@@ -486,7 +486,7 @@ impl super::InstanceCore {
         } else if !open && was_open {
             self.unmount_select_popup(select_id);
         }
-        self.needs_paint = true;
+        self.invalidate_layout();
     }
 
     /// Build the popup `<div>` for `select_id` and append it as the last child

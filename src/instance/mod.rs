@@ -264,6 +264,9 @@ pub struct InstanceCore {
     host_text_context_menu: bool,
     text_context_menu_request: Option<crate::TextContextMenu>,
     needs_paint: bool,
+    needs_layout: bool,
+    #[cfg(test)]
+    layout_passes: usize,
     animation_origin: web_time::Instant,
     wake: Arc<tokio::sync::Notify>,
     stylesheets: HashMap<StylesheetId, UserAgentStylesheet>,

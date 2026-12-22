@@ -50,9 +50,26 @@ impl InputType {
     }
 }
 
+/// Geometry and selection used for the last Parley synchronization. Compare
+/// the actual editor text separately to avoid retaining a second password.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Projection {
+    pub focused: bool,
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+    pub multiline: bool,
+    pub selection: (usize, usize),
+    pub anchor: usize,
+    pub caret: usize,
+    pub password: bool,
+    pub placeholder: bool,
+}
+
 /// Per-input editable state.
 #[derive(Debug, Clone)]
 pub(crate) struct InputState {
+    pub(crate) projection: std::cell::Cell<Option<Projection>>,
     pub(crate) editing: editor::Editing,
     value: String,
     /// Caret position as a **character** index, not a byte offset. Stored in
@@ -96,6 +113,7 @@ pub(crate) struct InputState {
 impl Default for InputState {
     fn default() -> Self {
         Self {
+            projection: Default::default(),
             editing: Default::default(),
             value: String::new(),
             caret_chars: 0,
@@ -118,6 +136,17 @@ impl Default for InputState {
 
 #[allow(dead_code)]
 impl InputState {
+    pub(crate) fn matches_projection(&self, text: &str) -> bool {
+        if self.value.is_empty() {
+            return text == self.placeholder.as_deref().unwrap_or("");
+        }
+        if self.masked || self.is_password() {
+            return text.len() == self.value.chars().count() * '•'.len_utf8()
+                && text.chars().all(|ch| ch == '•');
+        }
+        text == self.value
+    }
+
     pub fn value(&self) -> &str {
         &self.value
     }

@@ -223,7 +223,10 @@ impl super::InstanceCore {
             host_text_context_menu: false,
             text_context_menu_request: None,
             editor_gesture: Default::default(),
-            needs_paint: true, // first frame always paints
+            needs_paint: true,
+            needs_layout: true,
+            #[cfg(test)]
+            layout_passes: 0,
             animation_origin: web_time::Instant::now(),
             wake,
             stylesheets,
@@ -410,7 +413,10 @@ impl super::InstanceCore {
             host_text_context_menu: false,
             text_context_menu_request: None,
             editor_gesture: Default::default(),
-            needs_paint: true, // first frame always paints
+            needs_paint: true,
+            needs_layout: true,
+            #[cfg(test)]
+            layout_passes: 0,
             animation_origin: web_time::Instant::now(),
             wake,
             stylesheets,
@@ -611,7 +617,10 @@ impl super::InstanceCore {
             host_text_context_menu: false,
             text_context_menu_request: None,
             editor_gesture: Default::default(),
-            needs_paint: true, // first frame always paints
+            needs_paint: true,
+            needs_layout: true,
+            #[cfg(test)]
+            layout_passes: 0,
             animation_origin: web_time::Instant::now(),
             wake,
             stylesheets,
@@ -719,7 +728,7 @@ impl super::InstanceCore {
         }
         self.stylesheets
             .insert(id, UserAgentStylesheet::parse(&registered.css));
-        self.needs_paint = true;
+        self.invalidate_layout();
         id
     }
 

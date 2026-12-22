@@ -542,3 +542,26 @@ fn autocorrection_replaces_the_reported_range() {
     .unwrap();
     assert_eq!(ui.input_value(id).as_deref(), Some("a the phrase"));
 }
+
+#[test]
+fn selection_and_repeated_hit_tests_reuse_layout() {
+    let (mut ui, _) = field("input", "value:'hello'");
+    ui.render();
+    let initial = ui.layout_passes;
+    ui.dispatch_text_input(SetSelection {
+        anchor: 1,
+        focus: 4,
+    })
+    .unwrap();
+    ui.render();
+    assert_eq!(ui.layout_passes, initial);
+    assert_eq!(ui.text_input_state().unwrap().unwrap().focus, 4);
+    ui.resize(150, 125);
+    ui.hit_test(4., 12.).unwrap();
+    let resized = ui.layout_passes;
+    assert!(resized > initial);
+    ui.hit_test(8., 10.).unwrap();
+    ui.render();
+    assert_eq!(ui.layout_passes, resized);
+    assert!(!ui.tick().needs_paint);
+}

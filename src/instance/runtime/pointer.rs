@@ -8,6 +8,7 @@ use crate::instance::InstanceCore;
 
 pub(in crate::instance) struct PointerRegistry {
     instance: u64,
+    published: Vec<NodeId>,
     contacts: HashMap<PointerId, PointerState>,
     pub(super) modal: Option<NodeId>,
 }
@@ -16,6 +17,7 @@ impl Default for PointerRegistry {
     fn default() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
+            published: Vec::new(),
             instance: NEXT.fetch_add(1, Ordering::Relaxed),
             contacts: HashMap::new(),
             modal: None,
@@ -55,7 +57,7 @@ impl PointerState {
 }
 
 impl InstanceCore {
-    pub(super) fn publish_interactions(&self) {
+    pub(super) fn publish_interactions(&mut self) {
         let ids: Vec<_> = self
             .focused_node_id
             .into_iter()
@@ -66,12 +68,15 @@ impl InstanceCore {
                     .or_else(|| p.pressed.map(|h| h.node))
             }))
             .collect();
-        self.js.set_interaction_nodes(&ids);
+        if ids != self.pointers.published {
+            self.js.set_interaction_nodes(&ids);
+            self.pointers.published = ids;
+        }
     }
 
     pub(super) fn prepare_input(&mut self) -> InputResult {
         let result = self.tick();
-        if self.needs_paint {
+        if self.needs_layout {
             self.resolve_layout();
         }
         result.into()
@@ -181,7 +186,9 @@ impl InstanceCore {
         let reply =
             self.js
                 .dispatch_pointer_event(target.node, name, event, capture.map(|c| c.node));
-        self.needs_paint |= reply.result.needs_paint;
+        if reply.result.needs_paint {
+            self.invalidate_layout();
+        }
         *result = result.merge(reply.result.into());
         result.consumed |= reply.consumed;
         reply
@@ -270,7 +277,9 @@ impl InstanceCore {
         {
             result.needs_paint |= self.set_active_to_node(None);
         }
-        self.needs_paint |= result.needs_paint;
+        if result.needs_paint {
+            self.invalidate_layout();
+        }
         result
     }
 
@@ -303,7 +312,9 @@ impl InstanceCore {
         self.momentum = None;
         result.needs_paint |= self.set_active_to_node(None);
         result.needs_paint |= self.set_hover_to_node(-1., -1., None);
-        self.needs_paint |= result.needs_paint;
+        if result.needs_paint {
+            self.invalidate_layout();
+        }
         Ok(result)
     }
 
@@ -326,13 +337,22 @@ impl InstanceCore {
         self.dispatch_pointer(event.into())
     }
 
-    pub fn dispatch_pointer(&mut self, mut event: PointerEvent) -> Result<InputResult, InputError> {
+    pub fn dispatch_pointer(&mut self, event: PointerEvent) -> Result<InputResult, InputError> {
+        let previous = self.prepare_input();
+        Ok(previous.merge(self.dispatch_prepared_pointer(event)?))
+    }
+
+    fn dispatch_prepared_pointer(
+        &mut self,
+        mut event: PointerEvent,
+    ) -> Result<InputResult, InputError> {
         use PointerPhase::*;
-        let mut result = self.prepare_input();
+        let mut result = InputResult::default();
         if let Some(menu_input) = self.editor_menu_pointer(event) {
             return Ok(result.merge(menu_input));
         }
-        result.needs_paint |= self.needs_paint;
+        // Input preparation already resolved earlier work. Only new event
+        // effects should dirty that geometry again.
         let mut state = self.pointers.contacts.remove(&event.id).unwrap_or_default();
         if event.id == PointerEvent::MOUSE_ID
             && event.phase == Move
@@ -455,7 +475,9 @@ impl InstanceCore {
                             result = result.merge(tick.into());
                             result.consumed |= scrolled;
                         }
-                        self.needs_paint |= result.needs_paint;
+                        if result.needs_paint {
+                            self.invalidate_layout();
+                        }
                     }
                 }
             }
@@ -523,7 +545,9 @@ impl InstanceCore {
             self.pointers.contacts.insert(event.id, state);
         }
         self.prune_detached_pointers();
-        self.needs_paint |= result.needs_paint;
+        if result.needs_paint {
+            self.invalidate_layout();
+        }
         result.needs_paint = self.needs_paint;
         Ok(result)
     }

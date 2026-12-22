@@ -63,7 +63,7 @@ impl super::InstanceCore {
         // scrolling for free, and `next_wake_deadline()` keeps the loop awake
         // while a fling is coasting.
         if self.advance_touch_momentum() {
-            self.needs_paint = true;
+            self.refresh_scroll();
         }
 
         // Apply queued resources before checking whether images can fire load.
@@ -84,7 +84,7 @@ impl super::InstanceCore {
             };
             let r = self.js.dispatch_image_event(node_id, name);
             if r.needs_paint {
-                self.needs_paint = true;
+                self.invalidate_layout();
                 result.needs_paint = true;
             }
             if r.jobs_pending {
@@ -105,7 +105,7 @@ impl super::InstanceCore {
         self.prune_editor_menu();
         let needs_paint = result.needs_paint || self.needs_paint;
         if result.needs_paint {
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
         TickResult {
             needs_paint,
@@ -126,6 +126,11 @@ impl super::InstanceCore {
             .is_some_and(|state| state.tick_blink(web_time::Instant::now()))
     }
 
+    pub(super) fn invalidate_layout(&mut self) {
+        self.needs_layout = true;
+        self.needs_paint = true;
+    }
+
     pub(super) fn resolve_layout(&mut self) {
         // Resolve subscribers in the same frame as scrolling. Bound feedback
         // when a callback continually changes its own measured size.
@@ -144,21 +149,22 @@ impl super::InstanceCore {
         while doc.pop_pending_event().is_some() {}
         drop(doc);
         self.collect_controls();
+        self.needs_layout = false;
     }
 
     fn resolve_layout_pass(&mut self) {
         let _span = crate::profile::span("layout");
-        self.sync_input_render_text_before_layout();
+        #[cfg(test)]
+        {
+            self.layout_passes += 1;
+        }
+        self.sync_input_render_text();
         self.doc
             .borrow_mut()
             .resolve_frame(blitz_traits::time::Timestamp::from_duration(
                 self.animation_origin.elapsed(),
             ));
-        self.sync_input_render_text_before_layout();
 
-        // Compute scrollbar geometry from the resolved layout — final_layout
-        // and scroll_offset are now current. Reused by `dispatch_mouse` for
-        // scrollbar hit-testing this frame.
         self.pointers.modal = crate::focus::active_modal(&self.doc.borrow());
         if self.reconcile_focus() {
             // Focus callbacks and pseudo-classes can change layout.
@@ -168,6 +174,8 @@ impl super::InstanceCore {
                     self.animation_origin.elapsed(),
                 ));
         }
+        self.sync_input_render_text();
+        self.reveal_editor_cursor();
         let keyboard = self.keyboard_frame();
         if keyboard.visible
             && !self.pointers.is_user_scrolling()
@@ -216,7 +224,11 @@ impl super::InstanceCore {
     ///
     /// Returns an owned GPU [`wgpu::TextureView`] backing the paint.
     pub fn render(&mut self) -> wgpu::TextureView {
-        self.resolve_layout();
+        // An explicit render without a pending update still refreshes the document
+        // (synchronous hosts can drive animation and layout this way).
+        if self.needs_layout || !self.needs_paint || self.doc.borrow().is_animating() {
+            self.resolve_layout();
+        }
         self.paint_resolved_layout()
     }
 
@@ -402,7 +414,7 @@ impl super::InstanceCore {
 
         self.apply_viewport_environment_styles();
         self.js.publish_keyboard_frame(self.keyboard_frame());
-        self.needs_paint = true;
+        self.invalidate_layout();
     }
 
     /// Apply a fullscreen platform viewport if it changed since last sync.
@@ -452,7 +464,7 @@ impl super::InstanceCore {
                 );
             }
             self.js.publish_keyboard_frame(current);
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
         true
     }
@@ -466,7 +478,7 @@ impl super::InstanceCore {
                 self.apply_viewport_environment_styles();
                 self.js.publish_keyboard_frame(self.keyboard_frame());
             }
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
     }
 
@@ -664,7 +676,7 @@ impl super::InstanceCore {
         if self.doc.borrow().get_hover_node_id().is_none() {
             return Ok(None);
         }
-        if self.needs_paint {
+        if self.needs_layout {
             self.resolve_layout();
         }
         let doc = self.doc.borrow();
@@ -701,7 +713,7 @@ impl super::InstanceCore {
                     };
                     let target = drag.pointer_to_scroll(pointer);
                     self.set_node_scroll(drag.node_id, drag.axis, target);
-                    self.needs_paint = true;
+                    self.invalidate_layout();
                     return TickResult {
                         needs_paint: true,
                         jobs_pending: false,
@@ -721,7 +733,7 @@ impl super::InstanceCore {
                 MouseEvent::Move { x, y } => {
                     let (doc_x, _) = self.document_coords_for_client(x, y);
                     if let Some(result) = self.update_range_from_x(drag_id, doc_x) {
-                        self.needs_paint = true;
+                        self.invalidate_layout();
                         return result;
                     }
                     return TickResult::default();
@@ -749,7 +761,7 @@ impl super::InstanceCore {
                 let tick = self
                     .step_number_input(node_id, direction)
                     .unwrap_or_default();
-                self.needs_paint = true;
+                self.invalidate_layout();
                 return TickResult {
                     needs_paint: true,
                     jobs_pending: tick.jobs_pending,
@@ -782,7 +794,7 @@ impl super::InstanceCore {
                     let current = self.node_scroll(region.node_id, region.axis);
                     let target = (current + direction * step).clamp(0.0, region.max_scroll);
                     self.set_node_scroll(region.node_id, region.axis, target);
-                    self.needs_paint = true;
+                    self.invalidate_layout();
                     return TickResult {
                         needs_paint: true,
                         jobs_pending: false,
@@ -813,7 +825,7 @@ impl super::InstanceCore {
                         };
                         if changed {
                             self.sync_select_popup_highlights(sel_id);
-                            self.needs_paint = true;
+                            self.invalidate_layout();
                         }
                     }
                 }
@@ -828,7 +840,7 @@ impl super::InstanceCore {
                     && new_hover_id != Some(active)
                     && self.set_active_to_node(None)
                 {
-                    self.needs_paint = true;
+                    self.invalidate_layout();
                 }
 
                 let mut result = TickResult::default();
@@ -919,13 +931,15 @@ impl super::InstanceCore {
                 }
 
                 if hover_changed || result.needs_paint {
-                    self.needs_paint = true;
+                    self.invalidate_layout();
                     result.needs_paint = true;
                 }
                 return result;
             }
             MouseEvent::Up { .. } => {
-                self.needs_paint |= self.set_active_to_node(None);
+                if self.set_active_to_node(None) {
+                    self.invalidate_layout();
+                }
                 return TickResult::default();
             }
             MouseEvent::Down {
@@ -1005,7 +1019,7 @@ impl super::InstanceCore {
         // over `hit_id`. Repaint is needed so any matching CSS rule
         // re-evaluates.
         if self.set_active_to_node(hit_id) {
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
 
         let mut result = TickResult::default();
@@ -1021,7 +1035,7 @@ impl super::InstanceCore {
             None => {
                 result = combine_tick_result(result, self.set_focused_node(None, x, y));
                 if result.needs_paint {
-                    self.needs_paint = true;
+                    self.invalidate_layout();
                 }
                 return result;
             }
@@ -1045,7 +1059,9 @@ impl super::InstanceCore {
             pointer.range_drag_id = Some(hit_id);
             result.needs_paint = true;
         }
-        self.needs_paint |= result.needs_paint;
+        if result.needs_paint {
+            self.invalidate_layout();
+        }
         result
     }
 
@@ -1252,12 +1268,24 @@ impl super::InstanceCore {
             );
         }
 
-        if result.needs_paint || has_scrolled {
-            self.needs_paint = true;
+        if result.needs_paint {
+            self.invalidate_layout();
+        } else if has_scrolled {
+            self.refresh_scroll();
             result.needs_paint = true;
         }
 
         result
+    }
+
+    fn refresh_scroll(&mut self) {
+        // A scroll observer may adjust the mounted rows or change other styles.
+        if self.needs_layout || self.keyboard_frame().visible || self.js.notify_layout() {
+            self.invalidate_layout();
+        } else {
+            self.collect_controls();
+            self.needs_paint = true;
+        }
     }
 
     // ── Touch input ────────────────────────────────────────────────────────
@@ -1323,12 +1351,12 @@ impl super::InstanceCore {
         };
         let now = web_time::Instant::now();
         let (dx, dy) = momentum.step(now);
-        let scrolled = dx != 0.0 || dy != 0.0;
-        if scrolled {
-            self.doc
-                .borrow_mut()
-                .scroll_node_by(momentum.node_id, dx as f64, dy as f64);
-        }
+        let scrolled = (dx != 0.0 || dy != 0.0)
+            && self.doc.borrow_mut().scroll_node_by_has_changed(
+                momentum.node_id,
+                dx as f64,
+                dy as f64,
+            );
         if momentum.is_alive() {
             self.momentum = Some(momentum);
         }
@@ -1416,7 +1444,7 @@ impl super::InstanceCore {
         self.text_input_session =
             NEXT_TEXT_INPUT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.close_editor_menu();
-        self.needs_paint = true;
+        self.invalidate_layout();
         let mut result = TickResult {
             needs_paint: true,
             ..Default::default()
@@ -1439,7 +1467,7 @@ impl super::InstanceCore {
             }
             if self.js.inputs.borrow().contains_key(&previous) {
                 self.refresh_input_text(previous);
-                self.needs_paint = true;
+                self.invalidate_layout();
             }
             self.doc.borrow_mut().clear_focus();
             self.focused_node_id = None;
@@ -1447,7 +1475,7 @@ impl super::InstanceCore {
 
         let Some(focus_id) = next_focus else {
             if result.needs_paint {
-                self.needs_paint = true;
+                self.invalidate_layout();
             }
             return result;
         };
@@ -1464,11 +1492,11 @@ impl super::InstanceCore {
                 state.place_caret_at_end();
             }
             self.refresh_input_text(focus_id);
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
         result = combine_tick_result(result, self.js.dispatch_event(focus_id, "focus", x, y));
         if result.needs_paint {
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
 
         result
@@ -1620,7 +1648,7 @@ impl super::InstanceCore {
             }
         }
         if result.needs_paint {
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
 
         if let Some(next_focus) = focus_target {
@@ -1632,7 +1660,7 @@ impl super::InstanceCore {
             let target_id = focus_target.unwrap_or(focused_id);
             self.refresh_input_text(target_id);
             self.refresh_select_text(target_id);
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
 
         if emits_input_event {
@@ -1750,24 +1778,80 @@ impl super::InstanceCore {
         );
     }
 
-    fn sync_input_render_text_before_layout(&self) {
+    // Blitz may clamp text offsets while resolving a frame, even when the
+    // committed text, dimensions and selection are unchanged.
+    fn reveal_editor_cursor(&self) {
+        let Some(id) = self.focused_node_id else {
+            return;
+        };
+        let mut doc = self.doc.borrow_mut();
+        let Some(node) = doc.get_node_mut(id) else {
+            return;
+        };
+        let Some(data) = node.element_data().and_then(|e| e.text_input_data()) else {
+            return;
+        };
+        let Some(cursor) = data.editor.cursor_geometry(1.5) else {
+            return;
+        };
+        let multiline = data.is_multiline;
+        let scale = self.scale_factor;
+        let width = node.final_layout().content_box_width().max(1.);
+        let height = node.final_layout().content_box_height().max(1.);
+        let reveal = |offset: f64, start: f64, end: f64, extent: f32| {
+            let min = end / scale - extent as f64;
+            let max = start / scale;
+            offset.max(min).min(max).max(0.)
+        };
+        node.scroll_offset_mut().x = reveal(node.scroll_offset().x, cursor.x0, cursor.x1, width);
+        if multiline {
+            node.scroll_offset_mut().y =
+                reveal(node.scroll_offset().y, cursor.y0, cursor.y1, height);
+        }
+    }
+
+    fn sync_input_render_text(&self) {
         let _span = crate::profile::span("inputs");
         let focused_id = self.focused_node_id;
         let inputs = self.js.inputs.borrow();
         let mut doc = self.doc.borrow_mut();
         for (&input_id, state) in inputs.iter() {
             let focused = focused_id == Some(input_id);
-            let (mut text, mut placeholder) = state.render(focused);
             let Some(node) = doc.get_node(input_id) else {
                 continue;
             };
             let data = node.element_data().and_then(|e| e.text_input_data());
-            if data.is_some() {
+            let placeholder = if let Some(data) = data {
                 let scale = self.scale_factor as f32;
                 let layout = node.final_layout();
                 let width = layout.content_box_width().max(1.);
                 let height = layout.content_box_height().max(1.);
                 let multiline = state.editing.multiline;
+                let mut projection = crate::input::Projection {
+                    focused,
+                    width,
+                    height,
+                    scale,
+                    multiline,
+                    selection: (
+                        data.editor.selection_anchor(),
+                        data.editor.selection_focus(),
+                    ),
+                    anchor: state.anchor(),
+                    caret: state.caret(),
+                    password: state.is_password(),
+                    placeholder: state.value().is_empty() && state.placeholder().is_some(),
+                };
+                if state.projection.get() == Some(projection)
+                    && state.editing.preedit.is_none()
+                    && !data.editor.is_composing()
+                    && data.editor.try_layout().is_some()
+                    && state.matches_projection(data.editor.raw_text())
+                {
+                    continue;
+                }
+                let _sync = crate::profile::span("editor_sync");
+                let (mut text, mut placeholder) = state.render(focused);
                 let preedit = state.editing.preedit.as_ref().filter(|_| focused);
                 if preedit.is_some() && placeholder {
                     text.clear();
@@ -1775,7 +1859,6 @@ impl super::InstanceCore {
                 }
                 let anchor = char_index_to_byte_index(&text, state.anchor());
                 let focus = state.display_caret_byte_index();
-                let mut cursor = None;
                 doc.with_text_input(input_id, |mut driver| {
                     if driver.editor().is_composing() {
                         driver.clear_compose();
@@ -1803,31 +1886,26 @@ impl super::InstanceCore {
                             driver.set_compose(marked, *range);
                         }
                     }
-                    cursor = driver.editor().cursor_geometry(1.5);
+                    projection.selection = (
+                        driver.editor().selection_anchor(),
+                        driver.editor().selection_focus(),
+                    );
                 });
-                if let Some(node) = doc.get_node_mut(input_id) {
-                    if !focused {
-                        *node.scroll_offset_mut() = blitz_dom::Point { x: 0.0, y: 0.0 };
-                    } else if let Some(cursor) = cursor {
-                        let reveal = |offset: f64, start: f64, end: f64, extent: f32| {
-                            let min = end / scale as f64 - extent as f64;
-                            let max = start / scale as f64;
-                            offset.max(min).min(max).max(0.)
-                        };
-                        node.scroll_offset_mut().x =
-                            reveal(node.scroll_offset().x, cursor.x0, cursor.x1, width);
-                        if multiline {
-                            node.scroll_offset_mut().y =
-                                reveal(node.scroll_offset().y, cursor.y0, cursor.y1, height);
-                        }
-                    }
+                state.projection.set(Some(projection));
+                if !focused && let Some(node) = doc.get_node_mut(input_id) {
+                    *node.scroll_offset_mut() = blitz_dom::Point { x: 0.0, y: 0.0 };
                 }
-            } else if let Some(element) = doc
-                .get_node_mut(input_id)
-                .and_then(|node| node.element_data_mut())
-            {
-                element.attrs.set(attr_qual("value"), &text);
-            }
+                placeholder
+            } else {
+                let (text, placeholder) = state.render(focused);
+                if let Some(element) = doc
+                    .get_node_mut(input_id)
+                    .and_then(|node| node.element_data_mut())
+                {
+                    element.attrs.set(attr_qual("value"), &text);
+                }
+                placeholder
+            };
 
             if let Some(element) = doc
                 .get_node_mut(input_id)
@@ -2069,7 +2147,7 @@ impl super::InstanceCore {
     pub(crate) fn dispatch_event_envelope(&mut self, event: HostEventEnvelope) -> TickResult {
         let result = self.js.dispatch_runtime_event(&event.name, &event.payload);
         if result.needs_paint {
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
         result
     }
@@ -2453,7 +2531,9 @@ impl super::InstanceCore {
             result = self.set_focused_node(Some(node_id), cx, cy);
         }
         let result = combine_tick_result(result, self.js.dispatch_event(node_id, "click", cx, cy));
-        self.needs_paint |= result.needs_paint;
+        if result.needs_paint {
+            self.invalidate_layout();
+        }
         result
     }
 
@@ -2496,7 +2576,7 @@ impl super::InstanceCore {
         let Some((value, checked, sel_start, sel_end)) = snapshot else {
             return TickResult::default();
         };
-        self.needs_paint = true;
+        self.invalidate_layout();
         let mut result = self
             .js
             .dispatch_input_event(node_id, &value, checked, sel_start, sel_end);
@@ -2527,7 +2607,7 @@ impl super::InstanceCore {
             .borrow_mut()
             .add_user_agent_stylesheet(sheet.clone());
         self.stylesheets.insert(id, sheet);
-        self.needs_paint = true;
+        self.invalidate_layout();
         id
     }
 
@@ -2544,7 +2624,7 @@ impl super::InstanceCore {
         *old = UserAgentStylesheet::parse(css);
         doc.add_user_agent_stylesheet(old.clone());
         drop(doc);
-        self.needs_paint = true;
+        self.invalidate_layout();
         true
     }
 
@@ -2557,7 +2637,7 @@ impl super::InstanceCore {
             return false;
         };
         self.doc.borrow_mut().remove_user_agent_stylesheet(&old);
-        self.needs_paint = true;
+        self.invalidate_layout();
         true
     }
 
@@ -2605,7 +2685,7 @@ impl super::InstanceCore {
             }
         }
         if changed {
-            self.needs_paint = true;
+            self.invalidate_layout();
         }
         changed
     }
@@ -2638,7 +2718,7 @@ impl super::InstanceCore {
         state.set_value(value);
         drop(map);
         self.refresh_input_text(node_id);
-        self.needs_paint = true;
+        self.invalidate_layout();
         true
     }
 

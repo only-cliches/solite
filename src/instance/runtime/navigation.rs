@@ -48,7 +48,7 @@ impl InstanceCore {
             self.focus.keyboard = keyboard;
             if let Some(id) = self.focused_node_id {
                 self.focus.apply_visibility(&mut self.doc.borrow_mut(), id);
-                self.needs_paint = true;
+                self.invalidate_layout();
             }
         }
     }
@@ -117,7 +117,7 @@ impl InstanceCore {
         self.set_keyboard_mode(true);
         let tick = self.set_focused_node(Some(id), 0., 0.);
         navigation::reveal(&mut self.doc.borrow_mut(), id);
-        self.needs_paint = true;
+        self.invalidate_layout();
         InputResult {
             consumed: true,
             needs_paint: true,
@@ -167,7 +167,7 @@ impl InstanceCore {
         let mut result = self.navigate(action)?;
         // Dialog handlers may open another scope or remove the focused node.
         // Complete the focus transition before reporting consumption.
-        if self.needs_paint {
+        if self.needs_layout {
             self.resolve_layout();
             result.needs_paint = true;
         }
@@ -194,7 +194,9 @@ impl InstanceCore {
                 Cancel => "cancel",
             },
         );
-        self.needs_paint |= tick.needs_paint || consumed;
+        if tick.needs_paint || consumed {
+            self.invalidate_layout();
+        }
         *result = result.merge(tick.into());
         if consumed {
             result.consumed = true;
@@ -276,7 +278,9 @@ impl InstanceCore {
             });
             if let Some(id) = target {
                 let tick = self.js.dispatch_event(id, name, 0., 0.);
-                self.needs_paint |= tick.needs_paint;
+                if tick.needs_paint {
+                    self.invalidate_layout();
+                }
                 result.consumed = true;
                 result = result.merge(tick.into());
             }
